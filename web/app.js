@@ -406,10 +406,35 @@ function updateAvail(){
   $('#go').disabled = !avail;
 }
 
+// 手动刷新节点列表：调 POST /api/refresh，成功后重拉地区并提示拉到了多少个节点，
+// 失败时把错误原样显示出来。
+async function refreshNodeList(){
+  const btn = $('#rgRefresh');
+  if(btn){ btn.disabled = true; btn.textContent = '刷新中…'; }
+  try{
+    const d = await api('/api/refresh', {method:'POST'});
+    regions = await api('/api/regions') || [];
+    regionsLoaded = true;
+    renderRegions();
+    toast('已拉取 ' + (d.count || 0) + ' 个节点');
+  }catch(e){ toast(e.message, true); }
+  finally{ if(btn){ btn.disabled = false; btn.textContent = '刷新节点列表'; } }
+}
+$('#rgRefresh').onclick = refreshNodeList;
+
 async function loadWizard(){
   try{
     regions = await api('/api/regions') || [];
     regionsLoaded = true;
+    if(!regions.length){
+      // 节点池是空的（多半是启动时拉取失败）：自动重试拉一次，别让用户对着空列表发呆
+      $('#regions').innerHTML = '<div class="empty small">正在拉取节点…</div>';
+      try{
+        const d = await api('/api/refresh', {method:'POST'});
+        regions = await api('/api/regions') || [];
+        if(regions.length) toast('已拉取 ' + (d.count || 0) + ' 个节点');
+      }catch(e){ toast('拉取节点失败: ' + e.message, true); }
+    }
     renderRegions();
   }catch(e){ toast('读取地区失败: ' + e.message, true); }
 

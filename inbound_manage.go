@@ -80,6 +80,7 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 		"cert_domains":  certDomains,
 		"quick":         listQuickTunnels(),
 		"public_ip":     hostPublicIP(),
+		"ips":           certIPOptions(),
 	})
 }
 

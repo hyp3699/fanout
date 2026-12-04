@@ -277,16 +277,68 @@ func certIssueKind(item certItem) (kind, tip string) {
 	return "unknown", "无法判断签发方式（不是自签、Origin CA，也不在 acme.sh 里）"
 }
 
-// acmeCertDir 找 acme.sh 里这个域名的配置目录。
+// acmeHomeFromPath 由 acme.sh 二进制路径推它的家目录。
+// acme.sh 永远装在 <家目录>/.acme.sh/acme.sh，所以家目录就是二进制上两级；
+// 路径不符合这个布局时退回 homeDir()（$HOME，空时 /root）。
+func acmeHomeFromPath(acmePath string) string {
+	dir := filepath.Dir(acmePath)
+	if filepath.Base(dir) == ".acme.sh" {
+		return filepath.Dir(dir)
+	}
+	return homeDir()
+}
+
+// acmeCandidates 是找 acme.sh 的候选路径（按优先级）：$HOME 下的、/root 下的、PATH 里的。
+// 面板跑在 root 下，acme.sh 正常在 /root/.acme.sh；但面板进程的 $HOME 一旦指错地方，
+// 只认 $HOME 就会找不到真正的 acme.sh（还会现装一个全新的、里面没有任何已签发域名），
+// 所以多留 /root 这条候选兜底。
+func acmeCandidates() []string {
+	cands := []string{panelPaths().AcmeSh, "/root/.acme.sh/acme.sh"}
+	if p, err := exec.LookPath("acme.sh"); err == nil && p != "" {
+		cands = append(cands, p)
+	}
+	return cands
+}
+
+// findAcmeShIn 在候选里找第一个存在的 acme.sh，返回路径与家目录；都没找到返回空。
+func findAcmeShIn(cands []string) (path, home string) {
+	for _, p := range cands {
+		if p == "" || !pathExists(p) {
+			continue
+		}
+		return p, acmeHomeFromPath(p)
+	}
+	return "", ""
+}
+
+// locateAcmeSh 用默认候选找 acme.sh（只找，不安装）。
+func locateAcmeSh() (path, home string) {
+	return findAcmeShIn(acmeCandidates())
+}
+
+// resolveAcmeHome 返回 acme.sh 家目录：优先从找到的 acme.sh 二进制推；
+// 找不到二进制时，用 panelPaths 里配的 acme.sh 路径推（生产是 $HOME，
+// 单测是临时目录），不要直接用 homeDir()。
+func resolveAcmeHome() string {
+	if _, home := locateAcmeSh(); home != "" {
+		return home
+	}
+	return acmeHomeFromPath(panelPaths().AcmeSh)
+}
+
+// acmeCertDir 找 acme.sh 里这个域名的配置目录。家目录 home 由调用方从实际的
+// acme.sh 二进制路径推出来，不要在这里再按 $HOME 猜。
 // ECC 证书的目录名带 _ecc 后缀（如 example.com_ecc），RSA 的不带；
 // 任一存在即算认识，返回目录与是不是 ECC。
-func acmeCertDir(domain string) (dir string, ecc bool, ok bool) {
-	lp := panelPaths()
-	home := filepath.Dir(lp.AcmeSh)
-	if d := filepath.Join(home, domain+"_ecc"); pathExists(d) {
+func acmeCertDir(home, domain string) (dir string, ecc bool, ok bool) {
+	if strings.TrimSpace(home) == "" {
+		home = homeDir()
+	}
+	base := filepath.Join(home, ".acme.sh")
+	if d := filepath.Join(base, domain+"_ecc"); pathExists(d) {
 		return d, true, true
 	}
-	if d := filepath.Join(home, domain); pathExists(d) {
+	if d := filepath.Join(base, domain); pathExists(d) {
 		return d, false, true
 	}
 	return "", false, false
@@ -294,7 +346,7 @@ func acmeCertDir(domain string) (dir string, ecc bool, ok bool) {
 
 // acmeKnowsDomain 检查 acme.sh 有没有这个域名的配置目录（RSA 或 _ecc 都算）。
 func acmeKnowsDomain(domain string) bool {
-	_, _, ok := acmeCertDir(domain)
+	_, _, ok := acmeCertDir(resolveAcmeHome(), domain)
 	return ok
 }
 
@@ -407,10 +459,14 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 	if err != nil {
 		return err
 	}
+	// 家目录从实际的 acme.sh 二进制路径推出来，不要再只依赖 $HOME：
+	// 面板进程的 $HOME 一旦指错地方，_ecc 目录就找不到了，--ecc 漏带，
+	// acme.sh 就会去 <域名>/（RSA 目录）找配置、报 "is not an issued domain"。
+	acmeHome := acmeHomeFromPath(acme)
 	// ECC 证书在 acme.sh 里的配置目录是 <域名>_ecc，--renew/--installcert 都要加 --ecc
 	// 才会去那个目录找配置；不加会去 <域名>/（RSA 目录）找，找不到就失败。
 	// 以 acme.sh 配置目录的后缀为准；没有配置目录时以证书密钥类型为准。
-	_, ecc, ok := acmeCertDir(item.Domain)
+	_, ecc, ok := acmeCertDir(acmeHome, item.Domain)
 	if !ok {
 		ecc = item.KeyEC
 	}
@@ -421,7 +477,13 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 	if !isIP {
 		args = append(args, "--dns", "dns_cf")
 	}
-	out, err := runWithTimeout(env, 300*time.Second, acme, args...)
+	// 给 acme.sh 显式传 HOME：它按 $HOME 找自己的配置目录，面板进程的 $HOME
+	// 指错时不传就还是错。runWithTimeout 里后面的同名环境变量会覆盖前面的。
+	acmeEnv := append(append([]string{}, env...), "HOME="+acmeHome)
+	// 把实际跑的命令记进日志（只含域名与参数，凭证在环境变量里、不进日志），
+	// 以后续期失败能一眼看出 --ecc 带没带、--dns 带没带。
+	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(args, " ")) + "\n")
+	out, err := runWithTimeout(acmeEnv, 300*time.Second, acme, args...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return fmt.Errorf("acme.sh 续期失败: %s", tailLines(trimOut(out), 5))
@@ -434,7 +496,8 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 		"--key-file", item.KeyPath,
 		"--fullchain-file", item.CertPath,
 		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true")
-	out, err = runWithTimeout(env, 120*time.Second, acme, installArgs...)
+	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
+	out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return fmt.Errorf("证书安装失败")
@@ -516,8 +579,11 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 	if err != nil {
 		return nil, log.String(), "", err
 	}
-	// 续期成功：把本次用的命名凭证记为该域名的默认
-	if namedID != "" {
+	// 续期成功：把本次用的命名凭证记为该域名的默认；
+	// 显式选了全局凭证（namedID == "global"）时清掉域名默认，以后默认走全局。
+	if namedID == "global" {
+		_ = setDefaultCred(domain, "")
+	} else if namedID != "" {
 		_ = setDefaultCred(domain, namedID)
 	}
 	if err := reloadCertServices(); err != nil {
@@ -695,23 +761,29 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 		} else {
 			env = append(env, "CF_Email="+creds.Email, "CF_Key="+creds.Key)
 		}
-		_, _ = runWithTimeout(env, 60*time.Second, acme, "--set-default-ca", "--server", "letsencrypt")
-		out, err := runWithTimeout(env, 300*time.Second, acme,
-			"--issue", "--dns", "dns_cf", "-d", domain, "--keylength", "ec-256", "--force")
+		acmeHome := acmeHomeFromPath(acme)
+		// 给 acme.sh 显式传 HOME（见 renewAcmeCert：面板进程的 $HOME 指错时，
+		// acme.sh 会去错的地方找配置；后面的同名环境变量会覆盖前面的）。
+		acmeEnv := append(append([]string{}, env...), "HOME="+acmeHome)
+		_, _ = runWithTimeout(acmeEnv, 60*time.Second, acme, "--set-default-ca", "--server", "letsencrypt")
+		issueArgs := []string{"--issue", "--dns", "dns_cf", "-d", domain, "--keylength", "ec-256", "--force"}
+		log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(issueArgs, " ")) + "\n")
+		out, err := runWithTimeout(acmeEnv, 300*time.Second, acme, issueArgs...)
 		log.WriteString(trimOut(out))
 		if err != nil {
 			return nil, log.String(), fmt.Errorf("acme.sh 申请失败（检查 Token 是否有 DNS 编辑权限）")
 		}
-		out, err = runWithTimeout(env, 120*time.Second, acme,
-			"--installcert", "-d", domain, "--ecc",
+		installArgs := []string{"--installcert", "-d", domain, "--ecc",
 			"--key-file", filepath.Join(saveDir, "privkey.pem"),
 			"--fullchain-file", filepath.Join(saveDir, "fullchain.pem"),
-			"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true")
+			"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true"}
+		log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
+		out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
 		log.WriteString(trimOut(out))
 		if err != nil {
 			return nil, log.String(), fmt.Errorf("证书安装失败")
 		}
-		_, _ = runWithTimeout(env, 60*time.Second, acme, "--upgrade", "--auto-upgrade")
+		_, _ = runWithTimeout(acmeEnv, 60*time.Second, acme, "--upgrade", "--auto-upgrade")
 	}
 	if !pathExists(filepath.Join(saveDir, "fullchain.pem")) || !pathExists(filepath.Join(saveDir, "privkey.pem")) {
 		return nil, log.String(), fmt.Errorf("证书文件没有生成")
@@ -738,7 +810,13 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 }
 
 // ensureAcmeSh 保证 acme.sh 可用，返回路径。
+// 先找现成的（$HOME 下的、/root 下的、PATH 里的，见 locateAcmeSh）：
+// 只认 $HOME 时，一旦面板进程的 $HOME 指错，就会现装一个全新的 acme.sh，
+// 里面没有任何已签发域名，续期必报 "is not an issued domain"。
 func ensureAcmeSh(log *strings.Builder) (string, error) {
+	if p, _ := locateAcmeSh(); p != "" {
+		return p, nil
+	}
 	lp := panelPaths()
 	if pathExists(lp.AcmeSh) {
 		return lp.AcmeSh, nil
@@ -828,6 +906,10 @@ func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 	if err != nil {
 		return nil, log.String(), err
 	}
+	acmeHome := acmeHomeFromPath(acme)
+	// 给 acme.sh 显式传 HOME（见 renewAcmeCert：面板进程的 $HOME 指错时，
+	// acme.sh 会去错的地方找配置；后面的同名环境变量会覆盖前面的）。
+	acmeEnv := []string{"HOME=" + acmeHome}
 	rel, res := "/root/release_80.sh", "/root/restore_80.sh"
 	if err := writeFileAtomic(rel, []byte(release80Script), 0755); err != nil {
 		return nil, log.String(), err
@@ -839,26 +921,28 @@ func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 	if err := os.MkdirAll(saveDir, 0755); err != nil {
 		return nil, log.String(), err
 	}
-	_, _ = runWithTimeout(nil, 60*time.Second, acme, "--set-default-ca", "--server", "letsencrypt")
-	out, err := runWithTimeout(nil, 300*time.Second, acme,
-		"--issue", "-d", ip, "--standalone", "--httpport", "80", "-k", "ec-256",
+	_, _ = runWithTimeout(acmeEnv, 60*time.Second, acme, "--set-default-ca", "--server", "letsencrypt")
+	issueArgs := []string{"--issue", "-d", ip, "--standalone", "--httpport", "80", "-k", "ec-256",
 		"--server", "letsencrypt", "--cert-profile", "shortlived", "--days", "3", "--force",
-		"--pre-hook", rel, "--post-hook", res)
+		"--pre-hook", rel, "--post-hook", res}
+	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(issueArgs, " ")) + "\n")
+	out, err := runWithTimeout(acmeEnv, 300*time.Second, acme, issueArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		_, _ = adminExec("bash", res)
 		return nil, log.String(), fmt.Errorf("IP 证书申请失败（80 端口要能从外网访问）")
 	}
-	out, err = runWithTimeout(nil, 120*time.Second, acme,
-		"--installcert", "-d", ip, "--ecc",
+	installArgs := []string{"--installcert", "-d", ip, "--ecc",
 		"--key-file", filepath.Join(saveDir, "privkey.pem"),
 		"--fullchain-file", filepath.Join(saveDir, "fullchain.pem"),
-		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1; true")
+		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1; true"}
+	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
+	out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return nil, log.String(), fmt.Errorf("证书安装失败")
 	}
-	_, _ = runWithTimeout(nil, 60*time.Second, acme, "--upgrade", "--auto-upgrade")
+	_, _ = runWithTimeout(acmeEnv, 60*time.Second, acme, "--upgrade", "--auto-upgrade")
 	if !pathExists(filepath.Join(saveDir, "fullchain.pem")) {
 		return nil, log.String(), fmt.Errorf("证书文件没有生成")
 	}

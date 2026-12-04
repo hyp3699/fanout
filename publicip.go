@@ -79,3 +79,63 @@ func probePublicIP() string {
 	}
 	return ""
 }
+
+// localIPAddrs 是 net.InterfaceAddrs 的薄包装，单测可替换成假网卡数据。
+var localIPAddrs = net.InterfaceAddrs
+
+// filterLocalIPs 从网卡地址里挑出能用的地址：IPv4 与全局单播 IPv6 都要；
+// 回环（127.0.0.1/::1）、链路本地（fe80::/10、169.254/16）与多播不要——
+// IP 证书签了这些也用不上，还会干扰选择。去重；IPv4 在前、IPv6 在后。
+func filterLocalIPs(addrs []net.Addr) []string {
+	var v4, v6 []string
+	seen := map[string]bool{}
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipnet.IP
+		if ip == nil || ip.IsUnspecified() || ip.IsLoopback() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			continue
+		}
+		s := ip.String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if ip.To4() != nil {
+			v4 = append(v4, s)
+		} else if ip.To16() != nil {
+			v6 = append(v6, s)
+		}
+	}
+	return append(v4, v6...)
+}
+
+// localIPs 返回本机全部网卡上的可用地址（IPv4 + 全局 IPv6）。
+func localIPs() []string {
+	addrs, err := localIPAddrs()
+	if err != nil {
+		return nil
+	}
+	return filterLocalIPs(addrs)
+}
+
+// certIPOptions 是申请 IP 证书下拉的候选：公网 IP 排最前，后面是本机全部
+// 网卡地址（去重）。以前只给公网 IPv4，现在 IPv6 也能选。
+func certIPOptions() []string {
+	out := []string{}
+	seen := map[string]bool{}
+	if pub := hostPublicIP(); pub != "" {
+		out = append(out, pub)
+		seen[pub] = true
+	}
+	for _, ip := range localIPs() {
+		if !seen[ip] {
+			seen[ip] = true
+			out = append(out, ip)
+		}
+	}
+	return out
+}

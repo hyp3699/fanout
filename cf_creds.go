@@ -353,10 +353,20 @@ func setDefaultCred(domain, id string) error {
 
 // resolveRenewCreds 决定续期/申请时用哪套凭证，优先级：
 // 显式指定的 credID > 该域名的默认凭证 > 全局凭证；都没有返回错误。
-// 返回可用的 *cfCreds、用于日志的凭证名字、以及命名凭证的 id（全局凭证时为 ""）。
+// credID == "global" 表示调用方显式选了全局凭证（续期弹窗里全局选项的 value）：
+// 用全局凭证，并返回 namedID "global"，调用方凭此清掉该域名的默认凭证，
+// 否则下次不指定时又会回到旧的域名默认，等于换不回去。
+// 返回可用的 *cfCreds、用于日志的凭证名字、以及命名凭证的 id（全局凭证时为 ""，
+// 显式选全局时为 "global"）。
 func resolveRenewCreds(domain, credID string) (*cfCreds, string, string, error) {
 	domain = strings.TrimSpace(domain)
 	credID = strings.TrimSpace(credID)
+	if credID == "global" {
+		if c := loadCFCreds(); c != nil {
+			return c, "全局凭证", "global", nil
+		}
+		return nil, "", "", fmt.Errorf("先填好 Cloudflare 凭证")
+	}
 	if credID != "" {
 		if c := namedCredByID(credID); c != nil {
 			return c.toCF(), c.Name, c.ID, nil

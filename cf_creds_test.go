@@ -297,6 +297,64 @@ func TestRenewFallsBackToGlobal(t *testing.T) {
 	}
 }
 
+// ---- 续期显式选全局：用全局凭证，并清掉域名默认（换得回去） ----
+
+func TestRenewExplicitGlobalClearsDefault(t *testing.T) {
+	lp, _ := setupPanel(t)
+	const (
+		globalTok = "global-token-1234567890abcdef"
+		namedTok  = "named-token-1234567890abcdef"
+	)
+	domain := "acme.example.com"
+	certPEM, keyPEM := makeCAIssuedCert(t, domain, "Test CA")
+	dir := writeTestCertDir(t, lp, domain, certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, domain), 0755); err != nil {
+		t.Fatal(err)
+	}
+	newCert, newKey := makeCAIssuedCert(t, domain, "Test CA")
+	writeFakeAcme(t, lp, newCert, newKey)
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: globalTok}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := addNamedCred(&namedCred{Name: "主站", Kind: "token", Token: namedTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 先把域名默认记成命名凭证（模拟用户之前选过它）
+	if err := setDefaultCred(domain, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 显式选全局：解析应用全局凭证
+	creds, credName, namedID, err := resolveRenewCreds(domain, "global")
+	if err != nil || creds == nil || creds.Token != globalTok || credName != "全局凭证" || namedID != "global" {
+		t.Fatalf("显式选全局应走全局凭证，实际 creds=%+v name=%q id=%q err=%v", creds, credName, namedID, err)
+	}
+	// 走一次完整续期：应用全局 token，成功后域名默认被清掉
+	if _, _, _, err := renewCert(domain, "global"); err != nil {
+		t.Fatalf("显式选全局续期失败: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是新签发的那张")
+	}
+	envBlob, err := os.ReadFile(filepath.Join(home, "acme-env.log"))
+	if err != nil {
+		t.Fatalf("读不到 acme-env.log: %v", err)
+	}
+	if strings.Contains(string(envBlob), namedTok) {
+		t.Errorf("显式选全局时 acme.sh 不应收到命名凭证的 token，实际环境日志: %s", envBlob)
+	}
+	if got := defaultCredID(domain); got != "" {
+		t.Errorf("显式选全局续期成功后，域名默认应被清掉（以后默认走全局），实际 %q", got)
+	}
+	// 下次不指定也走全局，不再回到旧的命名凭证
+	creds, _, id, err := resolveRenewCreds(domain, "")
+	if err != nil || creds == nil || creds.Token != globalTok || id != "" {
+		t.Errorf("清掉默认后不指定时应走全局，实际 creds=%+v id=%q err=%v", creds, id, err)
+	}
+}
+
 // ---- 凭证值不出现在任何返回与日志里 ----
 
 func TestCredSecretNotLeaked(t *testing.T) {

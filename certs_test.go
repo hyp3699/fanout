@@ -368,6 +368,7 @@ func writeFakeAcme(t *testing.T, lp panelLayout, certPEM, keyPEM []byte) string 
 	script := "#!/bin/bash\n" +
 		"echo \"$@\" >> \"" + filepath.Join(home, "acme.log") + "\"\n" +
 		"echo \"CF_Token=$CF_Token CF_Key=$CF_Key CF_Email=$CF_Email\" >> \"" + filepath.Join(home, "acme-env.log") + "\"\n" +
+		"echo \"HOME=$HOME\" >> \"" + filepath.Join(home, "acme-env.log") + "\"\n" +
 		"if [ \"$1\" = \"--renew\" ]; then exit 0; fi\n" +
 		"if [ \"$1\" = \"--installcert\" ]; then\n" +
 		"  keyf=\"\"; full=\"\"; prev=\"\"\n" +
@@ -456,6 +457,139 @@ func TestRenewAcmeECC(t *testing.T) {
 	}
 	if item == nil || !item.Renewable {
 		t.Errorf("续期后证书应该可续期: %+v", item)
+	}
+}
+
+// TestAcmeHomeFromPath：acme.sh 家目录从二进制路径推（上两级），
+// 路径不在 .acme.sh 布局里时退回 homeDir()。
+func TestAcmeHomeFromPath(t *testing.T) {
+	if got := acmeHomeFromPath("/root/.acme.sh/acme.sh"); got != "/root" {
+		t.Errorf("应为 /root，实际 %q", got)
+	}
+	if got := acmeHomeFromPath("/tmp/x/.acme.sh/acme.sh"); got != "/tmp/x" {
+		t.Errorf("应为 /tmp/x，实际 %q", got)
+	}
+	if got := acmeHomeFromPath("/usr/local/bin/acme.sh"); got != homeDir() {
+		t.Errorf("非 .acme.sh 布局应退回 homeDir()，实际 %q", got)
+	}
+}
+
+// TestFindAcmeShIn：第一个候选不存在时顺延到下一个，并从二进制路径推家目录。
+func TestFindAcmeShIn(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "realhome")
+	acmeDir := filepath.Join(realHome, ".acme.sh")
+	if err := os.MkdirAll(acmeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(acmeDir, "acme.sh")
+	if err := os.WriteFile(bin, []byte("#!/bin/bash\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	p, home := findAcmeShIn([]string{
+		filepath.Join(base, "wronghome", ".acme.sh", "acme.sh"),
+		bin,
+	})
+	if p != bin || home != realHome {
+		t.Errorf("应找到 %q（家目录 %q），实际 %q / %q", bin, realHome, p, home)
+	}
+	if p, home := findAcmeShIn([]string{filepath.Join(base, "nope", "acme.sh")}); p != "" || home != "" {
+		t.Errorf("候选都不存在时应返回空，实际 %q / %q", p, home)
+	}
+}
+
+// TestAcmeCertDirFromBinaryPath：$HOME 指错地方时，家目录必须从 acme.sh
+// 二进制路径推（而不是按 $HOME 猜），否则 _ecc 目录找不到了、--ecc 漏带，
+// acme.sh 就会报 "is not an issued domain"（cloudnium.110026.xyz 真机故障）。
+func TestAcmeCertDirFromBinaryPath(t *testing.T) {
+	lp, _ := setupPanel(t)
+	// 模拟面板进程 $HOME 指错：错的家目录里没有任何配置
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "wronghome"))
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, "ecc2.example.com_ecc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// 按错的 $HOME 猜找不到；从二进制路径推能找到
+	if _, _, ok := acmeCertDir(homeDir(), "ecc2.example.com"); ok {
+		t.Error("按错的 $HOME 找不该找到配置目录")
+	}
+	dir, ecc, ok := acmeCertDir(acmeHomeFromPath(lp.AcmeSh), "ecc2.example.com")
+	if !ok || !ecc || dir == "" {
+		t.Errorf("从 acme.sh 二进制路径推家目录时应找到 _ecc 配置，实际 dir=%q ecc=%v ok=%v", dir, ecc, ok)
+	}
+	// 二进制存在时，acmeKnowsDomain 也要走二进制推导的家目录找到它
+	if err := os.WriteFile(lp.AcmeSh, []byte("#!/bin/bash\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if !acmeKnowsDomain("ecc2.example.com") {
+		t.Error("acme.sh 二进制存在时，acmeKnowsDomain 应通过二进制推导的家目录找到 _ecc 配置")
+	}
+}
+
+// TestRenewAcmeECCWrongHome：$HOME 指错时完整续期仍要带 --ecc、
+// 给 acme.sh 传正确的 HOME，续期日志里要出现实际跑的命令且不含凭证值。
+func TestRenewAcmeECCWrongHome(t *testing.T) {
+	lp, _ := setupPanel(t)
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "wronghome"))
+	certPEM, keyPEM := makeCAIssuedCertOrg(t, "wronghome.example.com", "YE2", "Let's Encrypt")
+	dir := writeTestCertDir(t, lp, "wronghome.example.com", certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, "wronghome.example.com_ecc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	newCert, newKey := makeCAIssuedCertOrg(t, "wronghome.example.com", "YE2", "Let's Encrypt")
+	writeFakeAcme(t, lp, newCert, newKey)
+	const tok = "test-token-1234567890abcdef"
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: tok}); err != nil {
+		t.Fatal(err)
+	}
+	_, logs, _, err := renewCert("wronghome.example.com", "")
+	if err != nil {
+		t.Fatalf("$HOME 指错时续期失败: %v 日志: %s", err, logs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是 --installcert 装的那张")
+	}
+	logBlob, _ := os.ReadFile(filepath.Join(home, "acme.log"))
+	if !strings.Contains(string(logBlob), "--renew -d wronghome.example.com --force --ecc") {
+		t.Errorf("$HOME 指错时 --renew 仍必须带 --ecc，实际调用：%s", logBlob)
+	}
+	envBlob, _ := os.ReadFile(filepath.Join(home, "acme-env.log"))
+	if !strings.Contains(string(envBlob), "HOME="+acmeHomeFromPath(lp.AcmeSh)) {
+		t.Errorf("应给 acme.sh 传二进制路径推出的 HOME=%s，实际环境日志: %s", acmeHomeFromPath(lp.AcmeSh), envBlob)
+	}
+	if !strings.Contains(logs, "acme.sh") || !strings.Contains(logs, "--renew -d wronghome.example.com --force --ecc") {
+		t.Errorf("续期日志应记下实际跑的 acme.sh 命令（含 --ecc），实际: %s", logs)
+	}
+	if strings.Contains(logs, tok) {
+		t.Errorf("续期日志里出现了完整凭证值: %s", logs)
+	}
+}
+
+// TestRenewAcmeKeyECFallback：没有任何 acme.sh 配置目录时，--ecc 的判定
+// 回退到证书密钥类型——ECDSA 证书仍要带 --ecc。
+func TestRenewAcmeKeyECFallback(t *testing.T) {
+	lp, _ := setupPanel(t)
+	certPEM, keyPEM := makeCAIssuedCertOrg(t, "keyec.example.com", "YE2", "Let's Encrypt")
+	dir := writeTestCertDir(t, lp, "keyec.example.com", certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	// 故意不建任何配置目录
+	newCert, newKey := makeCAIssuedCertOrg(t, "keyec.example.com", "YE2", "Let's Encrypt")
+	writeFakeAcme(t, lp, newCert, newKey)
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := renewCert("keyec.example.com", ""); err != nil {
+		t.Fatalf("无配置目录时 EC 证书续期失败: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是 --installcert 装的那张")
+	}
+	logBlob, _ := os.ReadFile(filepath.Join(home, "acme.log"))
+	if !strings.Contains(string(logBlob), "--renew -d keyec.example.com --force --ecc") {
+		t.Errorf("无配置目录时 EC 证书 --renew 仍须带 --ecc（KeyEC 回退），实际调用：%s", logBlob)
 	}
 }
 

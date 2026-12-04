@@ -209,6 +209,7 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="f">
         <span>地区</span>
         <input type="search" id="rgfilter" placeholder="筛选地区">
+        <div style="margin-top:6px"><button type="button" id="rgRefresh">刷新节点列表</button></div>
         <div class="regions" id="regions" style="margin-top:6px"></div>
       </label>
       <label class="f">
@@ -791,8 +792,8 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="body">
       <div class="sub" id="rnDomain"></div>
       <div id="rnList" style="margin-top:10px"></div>
+      <div class="acts" style="margin-top:10px"><button type="button" id="rnAddBtn" hidden>添加凭证</button></div>
       <div id="rnAdd" hidden>
-        <div class="hintline" style="margin-top:10px">还没有凭证，先加一个（只存本机）：</div>
         <label class="field" style="margin-top:10px"><span>名字</span>
           <input id="rnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
         <label class="field"><span>认证方式</span>
@@ -810,6 +811,7 @@ const indexTemplate = `<!DOCTYPE html>
           <label class="field"><span>Global API Key</span>
             <input id="rnKey" type="password" autocomplete="new-password" spellcheck="false"></label>
         </div>
+        <div class="acts" style="margin-top:10px"><button type="button" class="primary" id="rnAddSave">保存凭证</button></div>
       </div>
     </div>
     <div class="foot">

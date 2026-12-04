@@ -869,13 +869,12 @@ function renderCF(){
   $('#cfbox').innerHTML = '<div class="card"><div class="top"><span class="name">设置凭证</span>'
     + (cf.valid === false ? tag('bad', '凭证无效')
       : rows.length ? tag('ok', '已配置 ' + rows.length + ' 个') : tag('', '未配置')) + '</div>'
-    + '<div class="sub">每个凭证起个名字（比如按域名），续期时按名字选，选后该域名以后默认用它；全局凭证仍可作兜底。</div>'
     + '<div class="dlist" style="margin-top:9px">'
     + (rows.map(c => '<div class="drow"><span class="grow">' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span></span>'
       + (c.global ? tag('', '全局') : '')
       + '<button data-cred="rename" data-id="' + esc(c.id) + '">修改</button>'
       + '<button class="danger" data-cred="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
-      || '<div class="hintline">还没有凭证</div>')
+      || '')
     + '</div><div class="acts"><button id="cfCredAdd">添加凭证</button></div>'
     + (cf.error ? '<div class="errline">' + esc(cf.error) + '</div>' : '')
     + ((cf.zones || []).length ? '<div class="sub">域名：' + esc((cf.zones || []).map(z => z.name).join('、')) + '</div>' : '')
@@ -977,14 +976,20 @@ function renderRenewCreds(domain, store){
   const globalName = (store && store.global && store.global.name) || '全局凭证';
   let html = '';
   if(global){
-    html += '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value=""' + (defId === '' ? ' checked' : '') + '> ' + esc(globalName) + ' <span class="dim">' + esc(store.global_hint || '') + '</span>' + (defId === '' ? ' <span class="dim">（当前默认）</span>' : '') + '</label>';
+    // 全局选项的 value 是 "global"（不是空串）：选全局提交时要发 cred_id="global"，
+    // 否则后端收不到显式选择、又按域名默认走，等于换不回全局。
+    const globalChecked = (defId === '' || defId === 'global');
+    html += '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value="global"' + (globalChecked ? ' checked' : '') + '> ' + esc(globalName) + ' <span class="dim">' + esc(store.global_hint || '') + '</span>' + (globalChecked ? ' <span class="dim">（当前默认）</span>' : '') + '</label>';
   }
   html += named.map(c => '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value="' + esc(c.id) + '"' + (defId === c.id ? ' checked' : '') + '> ' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span>' + (defId === c.id ? ' <span class="dim">（当前默认）</span>' : '') + '</label>').join('');
   if(!named.length && !global){
-    html = '<div class="hintline">还没有任何凭证，先加一个。</div>';
+    html = '';
     $('#rnAdd').hidden = false;
   }
   $('#rnList').innerHTML = html;
+  // 已有凭证时也允许在弹窗里再加一个（加完可直接选它续期，不用先去设置凭证区）
+  const addBtn = $('#rnAddBtn');
+  if(addBtn) addBtn.hidden = !(global || named.length);
   const radios = document.querySelectorAll('#rnList input[name="rnCred"]');
   let checked = false;
   radios.forEach(r => { if(r.checked) checked = true; });
@@ -1029,6 +1034,9 @@ async function submitRenewAdd(){
     radios.forEach(r => { r.checked = (r.value === d.cred.id); });
   }
   $('#rnAdd').hidden = true;
+  // 设置凭证区也要立刻刷新：之前只刷了弹窗里的列表，背后的设置区还停在添加前，
+  // 加完回头看就以为没加上（尤其续期失败、没走 loadInfra 时）。
+  renderCF();
 }
 
 document.addEventListener('click', async e => {
@@ -1170,10 +1178,12 @@ function syncCertMode(){
   $('#ciCredWrap').hidden = ip || named || ready;
   $('#ciTokWrap').hidden = auth !== 'token';
   $('#ciGlobWrap').hidden = auth !== 'global';
-  $('#ciDomWrap').hidden = !ready;
+  // 模式、Cloudflare 域名、前缀、泛域名都只对域名证书有意义：
+  // 选 IP 证书时整个域名区隐藏，切回域名证书时再恢复显示。
+  $('#ciDomWrap').hidden = ip || !ready;
   const m = $('#ciMode').value;
-  $('#ciPrefixWrap').hidden = m !== 'sub';
-  $('#ciWildWrap').hidden = m !== 'origin_ca';
+  $('#ciPrefixWrap').hidden = ip || m !== 'sub';
+  $('#ciWildWrap').hidden = ip || m !== 'origin_ca';
   $('#ciGo').disabled = !(ip || ready);
   // 选了命名凭证时用该凭证拉域名
   if(named && ciCredLoadedFor !== sel){
@@ -1225,8 +1235,10 @@ async function ciVerify(){
   } finally { btn.disabled = false; btn.textContent = '验证'; }
 }
 function openCertIssue(){
-  const ip = nodesState.public_ip || '';
-  $('#ciIP').innerHTML = ip ? '<option>' + esc(ip) + '</option>' : '<option value="">（没读到公网 IP）</option>';
+  // IP 证书下拉：本机全部网卡地址（IPv4 + 全局 IPv6，公网 IP 在最前）；
+  // 老版本接口没有 ips 时退回只显示公网 IP。
+  const ips = (nodesState.ips && nodesState.ips.length ? nodesState.ips : (nodesState.public_ip ? [nodesState.public_ip] : []));
+  $('#ciIP').innerHTML = ips.length ? ips.map(ip => '<option>' + esc(ip) + '</option>').join('') : '<option value="">（没读到公网 IP）</option>';
   $('#ciAuth').value = (infraState.cf && infraState.cf.configured && infraState.cf.kind) || 'token';
   $('#ciAuth').onchange = ciReset;
   $('#ciCred').onchange = () => { ciOK = false; clearCFOnce('ci'); syncCertMode(); };
@@ -1651,6 +1663,9 @@ function initAdmin(){
   $('#rnKind').onchange = syncRnKind;
   $('#rnCancel').onclick = () => closeModal('certrenew');
   $('#rnGo').onclick = submitRenew;
+  // 续期弹窗里已有凭证时也能再加一个：点“添加凭证”展开内嵌表单，点“保存凭证”保存
+  $('#rnAddBtn').onclick = () => { $('#rnAdd').hidden = false; };
+  $('#rnAddSave').onclick = submitRenewAdd;
 
   $('#sysRefresh').onclick = () => loadSystem();
   $('#fwSync').onclick = openFwAllow;

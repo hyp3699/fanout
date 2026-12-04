@@ -43,6 +43,7 @@ const document = {
   readyState: 'complete',
   querySelector: (sel) => el(sel),
   querySelectorAll: () => [],
+  getElementById: (id) => el(id),
   addEventListener: () => {},
   createElement: () => new El(),
   activeElement: null,
@@ -261,9 +262,10 @@ assert(rnHTML.includes('Token abcd'), '续期弹窗显示凭证掩码');
 assert(!rnHTML.includes('named-token-1234567890abcdef'), '续期弹窗不出现完整凭证值');
 assert(rnHTML.includes('checked'), '域名默认凭证被默认选中');
 assert(rnHTML.includes('全局凭证'), '续期弹窗列出全局凭证选项');
-// 空凭证时提示先加凭证
+// 空凭证时直接展开新增表单，不再显示“还没有任何凭证”之类的提示
 ctx.renderRenewCreds('b.example.com', { creds: [], defaults: {}, global_configured: false });
-assert(el('#rnList').innerHTML.includes('还没有任何凭证'), '没有任何凭证时续期弹窗提示先加凭证');
+assert(!el('#rnList').innerHTML.includes('还没有任何凭证'), '续期弹窗不再显示“还没有任何凭证”');
+assert(el('#rnAdd').hidden === false, '没有任何凭证时续期弹窗直接展开新增表单');
 // 凭证设置统一成一个“设置凭证”区：只一个添加凭证入口，每行有修改与删除
 ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true, global_kind: 'token', global_hint: 'Token 9abc…defg' };
 ctx.renderCF();
@@ -291,3 +293,119 @@ assert(pwRule.slice(0, pwRule.indexOf('}')).includes('background:#0e1116'), 'pas
 assert(css.includes('input::placeholder'), 'placeholder 有可见样式');
 assert(css.includes('input:-webkit-autofill'), '自动填充不被白底覆盖');
 assert(css.includes('input:disabled'), 'disabled 输入框有区分样式');
+
+// ---- 两句提示已删（静态检查 admin.js 与 web.go） ----
+const adminJs = fs.readFileSync('web/admin.js', 'utf8');
+assert(!adminJs.includes('每个凭证起个名字'), '凭证设置区已删掉“每个凭证起个名字”提示');
+assert(!adminJs.includes('还没有凭证'), '凭证设置区与续期弹窗不再显示“还没有凭证”');
+assert(!webGo.includes('还没有凭证'), '续期弹窗 HTML 里不再有“还没有凭证”');
+
+// ---- 续期弹窗改小：居中小对话框，不占满手机屏幕 ----
+assert(css.includes('#certrenew .sheet'), '续期弹窗有独立的尺寸样式');
+const rnSheetRule = css.slice(css.indexOf('#certrenew .sheet'));
+assert(rnSheetRule.slice(0, rnSheetRule.indexOf('}')).includes('480px'), '续期弹窗宽度不超过 480px');
+assert(rnSheetRule.slice(0, rnSheetRule.indexOf('}')).includes('max-height:72vh'), '续期弹窗高度受限、内容内部滚动');
+
+// ---- 续期改选凭证：全局选项有真实 value，选中全局提交时发 cred_id="global" ----
+let lastRenewBody = null;
+const realFetch = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/certs/renew' && opts && opts.body) lastRenewBody = opts.body;
+  const r = await realFetch(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+responses['api/cf/creds'] = {
+  creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }],
+  defaults: { 'a.example.com': 'aaaabbbbccccdddd' },
+  global_configured: true, global_hint: 'Token 9abc…defg',
+};
+responses['api/certs/renew'] = { cert: { not_after: '2027-01-01' } };
+await ctx.openRenewModal('a.example.com');
+const rnHTML2 = el('#rnList').innerHTML;
+assert(rnHTML2.includes('value="global"'), '续期弹窗全局选项有真实 value（可改选回全局）');
+assert(rnHTML2.includes('value="aaaabbbbccccdddd" checked'), '域名默认凭证仍被默认选中');
+assert(el('#rnAddBtn').hidden === false, '已有凭证时续期弹窗里也能再添加凭证');
+el('#rnList input[name="rnCred"]:checked').value = 'global';
+await ctx.submitRenew();
+assert(lastRenewBody && JSON.parse(lastRenewBody).cred_id === 'global', '选中全局提交时 cred_id 发 "global"');
+assert(lastRenewBody && JSON.parse(lastRenewBody).domain === 'a.example.com', '续期提交带域名');
+ctx.fetch = realFetch;
+
+// ---- 续期弹窗里添加的凭证，设置凭证区能立刻看到 ----
+let rnStore = { creds: [], defaults: {}, global_configured: false };
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/cf/creds' && opts && opts.method === 'POST') {
+    const body = JSON.parse(opts.body);
+    rnStore = { creds: [{ id: 'newcredid12345678', name: body.name, kind: body.kind, hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: false };
+    return { ok: true, status: 200, json: async () => ({ cred: { id: 'newcredid12345678' } }) };
+  }
+  if (url === 'api/cf/creds') return { ok: true, status: 200, json: async () => rnStore };
+  const r = await realFetch(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+await ctx.openRenewModal('a.example.com');
+assert(el('#rnAdd').hidden === false, '没有任何凭证时续期弹窗展开新增表单');
+el('#rnName').value = '新凭证';
+el('#rnToken').value = 'named-token-1234567890abcdef';
+el('#rnKind').value = 'token';
+await ctx.submitRenewAdd();
+assert(el('#cfbox').innerHTML.includes('新凭证'), '续期弹窗里添加的凭证会出现在设置凭证区');
+ctx.fetch = realFetch;
+
+// ---- 申请证书：选 IP 证书时域名相关字段隐藏，切回域名证书时恢复 ----
+el('#ciAuth').value = 'ip';
+el('#ciMode').value = 'sub';
+ctx.syncCertMode();
+assert(el('#ciDomWrap').hidden === true, '选 IP 证书时域名区（模式/域名/前缀）隐藏');
+assert(el('#ciPrefixWrap').hidden === true, '选 IP 证书时子域名前缀隐藏');
+assert(el('#ciIPWrap').hidden === false, '选 IP 证书时 IP 选择显示');
+ctx.infraState.cf = { configured: true, valid: true, kind: 'token' };
+el('#ciAuth').value = 'token';
+ctx.syncCertMode();
+assert(el('#ciDomWrap').hidden === false, '切回域名证书时域名区恢复显示');
+assert(el('#ciPrefixWrap').hidden === false, '切回域名证书时子域名前缀恢复显示');
+
+// ---- 申请证书 IP 下拉：IPv4 与 IPv6 都列出 ----
+ctx.nodesState.ips = ['203.0.113.9', '2001:db8::1', '2400:cb00::1'];
+ctx.nodesState.public_ip = '203.0.113.9';
+ctx.infraState.cf = { configured: false };
+ctx.openCertIssue();
+assert(el('#ciIP').innerHTML.includes('2001:db8::1'), 'IP 证书下拉列出 IPv6 地址');
+assert(el('#ciIP').innerHTML.includes('2400:cb00::1'), 'IP 证书下拉列出多个 IPv6 地址');
+assert(el('#ciIP').innerHTML.includes('203.0.113.9'), 'IP 证书下拉列出 IPv4 地址');
+
+// ---- 新建出口：向导里有刷新节点列表按钮；空池时打开自动重试拉取 ----
+// （用包装的 fetch 控制 /api/regions 先后两次的返回：第一次空、第二次有日本）
+assert(webGo.includes('id="rgRefresh"'), '新建出口向导里有刷新节点列表按钮');
+const realFetch2 = ctx.fetch;
+let regionCalls = 0;
+const regionSets = [[], [{ code: 'JP', name: '日本', available: 3, best_speed_mbps: 50 }]];
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/regions') {
+    const set = regionSets[Math.min(regionCalls++, regionSets.length - 1)];
+    return { ok: true, status: 200, json: async () => set };
+  }
+  if (url === 'api/refresh') return { ok: true, status: 200, json: async () => ({ count: 12 }) };
+  const r = await realFetch2(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+await ctx.loadWizard();
+assert(el('#regions').innerHTML.includes('日本'), '空节点池时打开向导自动刷新并列出地区');
+assert(el('#toast').textContent.includes('已拉取 12 个节点'), '自动刷新成功后提示拉到的节点数');
+// 手动点刷新按钮：地区列表更新（序号从 1 起，这次 /api/regions 直接返回有数据的那组）
+regionCalls = 1;
+await ctx.refreshNodeList();
+assert(el('#regions').innerHTML.includes('日本'), '点刷新节点列表后地区列表更新');
+assert(el('#toast').textContent.includes('已拉取 12 个节点'), '手动刷新成功后提示节点数');
+ctx.fetch = realFetch2;
+
+// ---- 刷新失败时错误原样显示 ----
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/refresh') return { ok: false, status: 502, json: async () => ({ error: '拉取失败：dial tcp: i/o timeout' }) };
+  if (url === 'api/regions') return { ok: true, status: 200, json: async () => [] };
+  const r = await realFetch2(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+await ctx.refreshNodeList();
+assert(el('#toast').textContent.includes('拉取失败'), '刷新失败时错误原样显示');
+ctx.fetch = realFetch2;
