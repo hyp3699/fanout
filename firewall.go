@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -140,7 +142,7 @@ func saveNftRules() error {
 		}
 	}
 	body := "flush ruleset\n" + strings.Join(kept, "\n") + "\n"
-	tmp := "/etc/nftables.conf.tmp"
+	tmp := nftablesConfPath + ".tmp"
 	if err := writeFileAtomic(tmp, []byte(body), 0644); err != nil {
 		return err
 	}
@@ -154,7 +156,7 @@ func saveNftRules() error {
 		return err
 	}
 	_ = os.Remove(tmp)
-	return writeFileAtomic("/etc/nftables.conf", blob, 0644)
+	return writeFileAtomic(nftablesConfPath, blob, 0644)
 }
 
 // firewallPolicy 返回 input 链的默认策略（accept / drop）。
@@ -170,4 +172,704 @@ func firewallPolicy() string {
 		return strings.TrimSpace(f)
 	}
 	return ""
+}
+
+// ---- 已放行端口（解析 + IP 限制）----
+//
+// 放行规则都在 inet filter script_input 链，IP 限制与 sing-box-08.sh 同一套：
+//   不限制：tcp dport <port> accept
+//   特定 IP：ip saddr <ip> tcp dport <port> accept（IPv6 用 ip6 saddr）
+//   仅 IPv4：meta nfproto ipv4 tcp dport <port> accept
+//   仅 IPv6：meta nfproto ipv6 tcp dport <port> accept
+//   仅 CDN：ip saddr @cf_ipv4 tcp dport <port> accept（同理 gcore/aws，v6 用 ip6 saddr）
+
+// IP 限制方式。
+const (
+	ipModeNone   = "none"
+	ipModeCustom = "custom"
+	ipModeIPv4   = "ipv4"
+	ipModeIPv6   = "ipv6"
+	ipModeCDN    = "cdn"
+)
+
+// ipRestrict 是一条放行规则的 IP 限制。
+type ipRestrict struct {
+	Mode   string `json:"mode"`   // none | custom | ipv4 | ipv6 | cdn
+	Detail string `json:"detail"` // custom：IP/CIDR 空格分隔；cdn：厂商名（+ 连接）；其它为空
+}
+
+// allowedPort 是一组已放行端口（按端口分组）。
+type allowedPort struct {
+	Port  int        `json:"port"`
+	TCP   bool       `json:"tcp"`
+	UDP   bool       `json:"udp"`
+	TCPIP ipRestrict `json:"tcp_ip"`
+	UDPIP ipRestrict `json:"udp_ip"`
+}
+
+// cdnVendor 是一家 CDN 的两个集合。
+type cdnVendor struct {
+	key, label, set4, set6 string
+}
+
+var cdnVendors = []cdnVendor{
+	{"cloudflare", "Cloudflare", "cf_ipv4", "cf_ipv6"},
+	{"gcore", "Gcore", "gcore_ipv4", "gcore_ipv6"},
+	{"aws", "AWS", "aws_ipv4", "aws_ipv6"},
+}
+
+// cdnVendorBySet 按集合名找厂商（返回厂商 key 与 v4/v6）。
+func cdnVendorBySet(set string) (key, family string, ok bool) {
+	for _, v := range cdnVendors {
+		if set == v.set4 {
+			return v.key, "IPv4", true
+		}
+		if set == v.set6 {
+			return v.key, "IPv6", true
+		}
+	}
+	return "", "", false
+}
+
+// cdnVendorLabel 厂商 key → 显示名。
+func cdnVendorLabel(key string) string {
+	for _, v := range cdnVendors {
+		if v.key == key {
+			return v.label
+		}
+	}
+	return key
+}
+
+// parseAcceptRule 解析 script_input 链里的一行 accept 规则。
+// 返回端口、协议、IP 限制与规则原文（accept 之前的部分）；不是 accept 规则返回 ok=false。
+func parseAcceptRule(line string) (port int, proto string, mode ipRestrict, spec string, ok bool) {
+	f := strings.Fields(line)
+	acc, dp := -1, -1
+	for i, tok := range f {
+		if tok == "accept" && acc < 0 {
+			acc = i
+		}
+		if tok == "dport" && dp < 0 {
+			dp = i
+		}
+	}
+	if acc < 0 || dp < 0 || dp+1 >= len(f) || dp == 0 {
+		return 0, "", ipRestrict{}, "", false
+	}
+	p, err := strconv.Atoi(f[dp+1])
+	if err != nil || !validPort(p) {
+		return 0, "", ipRestrict{}, "", false
+	}
+	proto = f[dp-1]
+	if proto != "tcp" && proto != "udp" {
+		return 0, "", ipRestrict{}, "", false
+	}
+	spec = strings.Join(f[:acc], " ")
+	mode = ipRestrict{Mode: ipModeNone}
+	for i := 0; i < dp-1; i++ {
+		switch f[i] {
+		case "saddr":
+			if i+1 >= dp-1 {
+				continue
+			}
+			v := f[i+1]
+			switch {
+			case strings.HasPrefix(v, "@"):
+				if key, family, ok := cdnVendorBySet(strings.TrimPrefix(v, "@")); ok {
+					mode.Mode = ipModeCDN
+					mode.Detail = cdnVendorLabel(key) + " " + family
+				}
+			case v == "0.0.0.0/0":
+				mode.Mode = ipModeIPv4
+			case v == "::/0":
+				mode.Mode = ipModeIPv6
+			case v == "{":
+				// saddr { ip1, ip2 } 集合写法，取括号里的内容
+				var ips []string
+				for j := i + 2; j < dp-1 && f[j] != "}"; j++ {
+					ips = append(ips, strings.TrimSuffix(f[j], ","))
+				}
+				if len(ips) > 0 {
+					mode.Mode = ipModeCustom
+					mode.Detail = strings.Join(ips, " ")
+				}
+			default:
+				mode.Mode = ipModeCustom
+				mode.Detail = v
+			}
+		case "nfproto":
+			if i+1 < dp-1 {
+				if f[i+1] == "ipv4" {
+					mode.Mode = ipModeIPv4
+				} else if f[i+1] == "ipv6" {
+					mode.Mode = ipModeIPv6
+				}
+			}
+		}
+	}
+	return p, proto, mode, spec, true
+}
+
+// portProtoAcc 是同一个（端口，协议）的规则汇总。
+type portProtoAcc struct {
+	hasNone bool
+	custom  map[string]bool
+	cdn     map[string]map[string]bool // 厂商 -> IPv4/IPv6 -> 有
+	ipv4    bool
+	ipv6    bool
+}
+
+// resolve 把汇总转成一条 IP 限制（不限制优先，其次特定 IP、CDN、仅 v4、仅 v6）。
+func (a *portProtoAcc) resolve() ipRestrict {
+	if a.hasNone {
+		return ipRestrict{Mode: ipModeNone}
+	}
+	if len(a.custom) > 0 {
+		var ips []string
+		for ip := range a.custom {
+			ips = append(ips, ip)
+		}
+		sort.Strings(ips)
+		return ipRestrict{Mode: ipModeCustom, Detail: strings.Join(ips, " ")}
+	}
+	if len(a.cdn) > 0 {
+		var parts []string
+		for _, v := range cdnVendors {
+			fams, ok := a.cdn[v.key]
+			if !ok {
+				continue
+			}
+			switch {
+			case fams["IPv4"] && fams["IPv6"]:
+				parts = append(parts, v.label)
+			case fams["IPv4"]:
+				parts = append(parts, v.label+" IPv4")
+			case fams["IPv6"]:
+				parts = append(parts, v.label+" IPv6")
+			}
+		}
+		return ipRestrict{Mode: ipModeCDN, Detail: strings.Join(parts, " + ")}
+	}
+	if a.ipv4 {
+		return ipRestrict{Mode: ipModeIPv4}
+	}
+	if a.ipv6 {
+		return ipRestrict{Mode: ipModeIPv6}
+	}
+	return ipRestrict{Mode: ipModeNone}
+}
+
+// parseAllowedPorts 解析链输出里的全部 accept 放行规则，按端口分组。
+func parseAllowedPorts(chain string) []allowedPort {
+	byPort := map[int]*allowedPort{}
+	acc := map[int]map[string]*portProtoAcc{}
+	add := func(port int, proto string, mode ipRestrict) {
+		ap, ok := byPort[port]
+		if !ok {
+			ap = &allowedPort{Port: port}
+			byPort[port] = ap
+			acc[port] = map[string]*portProtoAcc{}
+		}
+		pa, ok := acc[port][proto]
+		if !ok {
+			pa = &portProtoAcc{custom: map[string]bool{}, cdn: map[string]map[string]bool{}}
+			acc[port][proto] = pa
+		}
+		switch mode.Mode {
+		case ipModeNone:
+			pa.hasNone = true
+		case ipModeCustom:
+			for _, ip := range strings.Fields(mode.Detail) {
+				pa.custom[ip] = true
+			}
+		case ipModeCDN:
+			// Detail 形如 "Cloudflare IPv4" 或 "Gcore IPv6"，拆回厂商+版本
+			for _, part := range strings.Split(mode.Detail, " + ") {
+				for _, v := range cdnVendors {
+					if part == v.label {
+						if pa.cdn[v.key] == nil {
+							pa.cdn[v.key] = map[string]bool{}
+						}
+						pa.cdn[v.key]["IPv4"] = true
+						pa.cdn[v.key]["IPv6"] = true
+					} else if part == v.label+" IPv4" || part == v.label+" IPv6" {
+						if pa.cdn[v.key] == nil {
+							pa.cdn[v.key] = map[string]bool{}
+						}
+						pa.cdn[v.key][strings.TrimPrefix(part, v.label+" ")] = true
+					}
+				}
+			}
+		case ipModeIPv4:
+			pa.ipv4 = true
+		case ipModeIPv6:
+			pa.ipv6 = true
+		}
+	}
+	for _, line := range strings.Split(chain, "\n") {
+		port, proto, mode, _, ok := parseAcceptRule(line)
+		if !ok {
+			continue
+		}
+		add(port, proto, mode)
+	}
+	var out []allowedPort
+	for port, ap := range byPort {
+		if pa := acc[port]["tcp"]; pa != nil {
+			ap.TCP = true
+			ap.TCPIP = pa.resolve()
+		}
+		if pa := acc[port]["udp"]; pa != nil {
+			ap.UDP = true
+			ap.UDPIP = pa.resolve()
+		}
+		out = append(out, *ap)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
+	return out
+}
+
+// listAllowedPorts 列出 script_input 链里已放行的全部端口。
+func listAllowedPorts() []allowedPort {
+	return parseAllowedPorts(nftChain("inet filter script_input"))
+}
+
+// nftablesConfPath 是持久化规则集的文件路径（测试可改到临时目录）。
+var nftablesConfPath = "/etc/nftables.conf"
+
+// ruleHandle 从 nft -a 输出的一行里取 handle 号。
+func ruleHandle(line string) string {
+	f := strings.Fields(line)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "handle" {
+			return f[i+1]
+		}
+	}
+	return ""
+}
+
+// deletePortProtoRules 删掉两条链里该端口+协议的 accept 放行规则，
+// 返回删掉的规则原文（供回滚；只含实际删掉的，不含删失败的）。
+func deletePortProtoRules(port int, proto string) ([]string, error) {
+	var deleted []string
+	for _, chain := range []string{"script_input", "input"} {
+		out, err := adminExec("nft", "-a", "list", "chain", "inet", "filter", chain)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(out, "\n") {
+			p, pr, _, spec, ok := parseAcceptRule(line)
+			if !ok || p != port || pr != proto {
+				continue
+			}
+			if h := ruleHandle(line); h != "" {
+				if _, err := adminExec("nft", "delete", "rule", "inet", "filter", chain, "handle", h); err != nil {
+					return deleted, fmt.Errorf("删除规则失败: %s", trimOut(err.Error()))
+				}
+				deleted = append(deleted, spec)
+			}
+		}
+	}
+	return deleted, nil
+}
+
+// nftAddSpec 在 script_input 链追加一条 accept 规则（spec 是 accept 之前的部分）。
+func nftAddSpec(spec string) error {
+	args := append([]string{"add", "rule", "inet", "filter", "script_input"}, strings.Fields(spec)...)
+	args = append(args, "accept", "comment", "ScriptManaged")
+	out, err := adminExec("nft", args...)
+	if err != nil {
+		return fmt.Errorf("nft 添加规则失败: %s", trimOut(out))
+	}
+	return nil
+}
+
+// restoreSpecs 把一批规则原文重新加回 script_input 链（失败回滚用）。
+func restoreSpecs(specs []string) {
+	for _, spec := range specs {
+		_ = nftAddSpec(spec)
+	}
+}
+
+// parseProtoList 把 tcp/udp/both 转成协议列表（空默认 both）。
+func parseProtoList(proto string) ([]string, error) {
+	switch proto {
+	case "tcp":
+		return []string{"tcp"}, nil
+	case "udp":
+		return []string{"udp"}, nil
+	case "", "both":
+		return []string{"tcp", "udp"}, nil
+	}
+	return nil, fmt.Errorf("协议无效: %s（只能是 tcp / udp / both）", proto)
+}
+
+// validIPOrCIDR 判断单个 IP 或 CIDR 是否合法。
+func validIPOrCIDR(s string) bool {
+	if net.ParseIP(s) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(s)
+	return err == nil
+}
+
+// validCDNVendor 判断厂商 key 是否合法。
+func validCDNVendor(v string) bool {
+	for _, c := range cdnVendors {
+		if c.key == v {
+			return true
+		}
+	}
+	return false
+}
+
+// validateIPMode 校验 IP 模式与参数。
+func validateIPMode(ipMode string, customIPs, cdn []string) error {
+	switch ipMode {
+	case "", ipModeNone, ipModeIPv4, ipModeIPv6:
+	case ipModeCustom:
+		for _, ip := range customIPs {
+			if !validIPOrCIDR(ip) {
+				return fmt.Errorf("IP/CIDR 无效: %s", ip)
+			}
+		}
+	case ipModeCDN:
+		for _, v := range cdn {
+			if !validCDNVendor(v) {
+				return fmt.Errorf("CDN 厂商无效: %s", v)
+			}
+		}
+	default:
+		return fmt.Errorf("IP 模式无效: %s", ipMode)
+	}
+	return nil
+}
+
+// splitIPs 把空格/逗号分隔的 IP 串拆成列表。
+func splitIPs(s string) []string {
+	return strings.Fields(strings.ReplaceAll(s, ",", " "))
+}
+
+// buildAllowSpecs 生成放行某端口+协议的规则原文（accept 之前部分）。
+// cdn 为空表示全部三家都选。
+func buildAllowSpecs(port int, proto, ipMode string, customIPs, cdn []string) ([]string, error) {
+	base := proto + " dport " + strconv.Itoa(port)
+	switch ipMode {
+	case "", ipModeNone:
+		return []string{base}, nil
+	case ipModeCustom:
+		if len(customIPs) == 0 {
+			return []string{base}, nil
+		}
+		var out []string
+		for _, ip := range customIPs {
+			if strings.Contains(ip, ":") {
+				out = append(out, "ip6 saddr "+ip+" "+base)
+			} else {
+				out = append(out, "ip saddr "+ip+" "+base)
+			}
+		}
+		return out, nil
+	case ipModeIPv4:
+		return []string{"meta nfproto ipv4 " + base}, nil
+	case ipModeIPv6:
+		return []string{"meta nfproto ipv6 " + base}, nil
+	case ipModeCDN:
+		vendors := cdn
+		if len(vendors) == 0 {
+			for _, v := range cdnVendors {
+				vendors = append(vendors, v.key)
+			}
+		}
+		var out []string
+		for _, key := range vendors {
+			for _, v := range cdnVendors {
+				if v.key != key {
+					continue
+				}
+				out = append(out, "ip saddr @"+v.set4+" "+base)
+				out = append(out, "ip6 saddr @"+v.set6+" "+base)
+			}
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("IP 模式无效: %s", ipMode)
+}
+
+// ensureCDNSets 保证 6 个 CDN 集合存在（不存在就建空集合）。
+func ensureCDNSets() error {
+	for _, v := range cdnVendors {
+		for _, set := range []struct{ name, typ string }{{v.set4, "ipv4_addr"}, {v.set6, "ipv6_addr"}} {
+			if _, err := adminExec("nft", "list", "set", "inet", "filter", set.name); err != nil {
+				if _, err := adminExec("nft", "add", "set", "inet", "filter", set.name,
+					"{ type "+set.typ+"; flags interval; }"); err != nil {
+					return fmt.Errorf("创建 CDN 集合 %s 失败: %s", set.name, trimOut(err.Error()))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// cdnStatus 是 CDN 集合的状态。
+type cdnStatus struct {
+	Ready bool           `json:"ready"` // 6 个集合都在且元素总数 > 0
+	Total int            `json:"total"` // 元素总数
+	Sets  map[string]int `json:"sets"`  // 集合名 -> 元素数
+}
+
+// countSetElements 数 nft list set 输出里 elements = { ... } 的元素个数。
+func countSetElements(out string) int {
+	i := strings.Index(out, "elements")
+	if i < 0 {
+		return 0
+	}
+	j := strings.Index(out[i:], "{")
+	if j < 0 {
+		return 0
+	}
+	k := strings.Index(out[i+j:], "}")
+	if k < 0 {
+		return 0
+	}
+	body := out[i+j+1 : i+j+k]
+	n := 0
+	for _, part := range strings.Split(body, ",") {
+		if strings.TrimSpace(part) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// cdnSetsStatus 统计 6 个 CDN 集合的元素数。
+func cdnSetsStatus() cdnStatus {
+	st := cdnStatus{Sets: map[string]int{}}
+	if !haveCmd("nft") {
+		return st
+	}
+	for _, v := range cdnVendors {
+		for _, set := range []string{v.set4, v.set6} {
+			out, err := adminExec("nft", "list", "set", "inet", "filter", set)
+			if err != nil {
+				continue
+			}
+			n := countSetElements(out)
+			st.Sets[set] = n
+			st.Total += n
+		}
+	}
+	st.Ready = len(st.Sets) == 6 && st.Total > 0
+	return st
+}
+
+// allowPortIP 放行端口，可选协议与 IP 限制。先删该端口+协议的旧规则再写新规则，
+// 写完 saveNftRules；失败回滚到操作前。
+func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error {
+	if !validPort(port) {
+		return fmt.Errorf("端口无效: %d", port)
+	}
+	protos, err := parseProtoList(proto)
+	if err != nil {
+		return err
+	}
+	if err := validateIPMode(ipMode, customIPs, cdn); err != nil {
+		return err
+	}
+	if !haveCmd("nft") {
+		return fmt.Errorf("没有 nft 命令，无法放行端口")
+	}
+	if err := ensureNftBase(); err != nil {
+		return err
+	}
+	if ipMode == ipModeCDN {
+		if err := ensureCDNSets(); err != nil {
+			return err
+		}
+		if st := cdnSetsStatus(); !st.Ready {
+			return fmt.Errorf("CDN IP 集合是空的（还没同步过），请先在脚本菜单里同步 CDN IP 再用“仅 CDN IP”")
+		}
+	}
+	rollback := func(prev []string, protos []string) {
+		for _, pr := range protos {
+			_, _ = deletePortProtoRules(port, pr)
+		}
+		restoreSpecs(prev)
+		_ = saveNftRules()
+	}
+	// 先把新规则都算好，再删旧规则（算规则失败时旧规则不动）。
+	var newSpecs map[string][]string = map[string][]string{}
+	for _, pr := range protos {
+		specs, err := buildAllowSpecs(port, pr, ipMode, customIPs, cdn)
+		if err != nil {
+			return err
+		}
+		newSpecs[pr] = specs
+	}
+	var prev []string
+	for _, pr := range protos {
+		specs, err := deletePortProtoRules(port, pr)
+		if err != nil {
+			restoreSpecs(prev)
+			_ = saveNftRules()
+			return err
+		}
+		prev = append(prev, specs...)
+	}
+	for _, pr := range protos {
+		for _, spec := range newSpecs[pr] {
+			if err := nftAddSpec(spec); err != nil {
+				rollback(prev, protos)
+				return err
+			}
+		}
+	}
+	if err := saveNftRules(); err != nil {
+		rollback(prev, protos)
+		return fmt.Errorf("保存 nft 规则失败，已回滚: %w", err)
+	}
+	return nil
+}
+
+// closePortProto 关闭端口的指定协议（删掉对应放行规则），失败回滚。
+func closePortProto(port int, proto string) error {
+	if !validPort(port) {
+		return fmt.Errorf("端口无效: %d", port)
+	}
+	protos, err := parseProtoList(proto)
+	if err != nil {
+		return err
+	}
+	if !haveCmd("nft") {
+		return fmt.Errorf("没有 nft 命令，无法关闭端口")
+	}
+	var prev []string
+	for _, pr := range protos {
+		specs, err := deletePortProtoRules(port, pr)
+		if err != nil {
+			restoreSpecs(prev)
+			_ = saveNftRules()
+			return err
+		}
+		prev = append(prev, specs...)
+	}
+	if err := saveNftRules(); err != nil {
+		restoreSpecs(prev)
+		_ = saveNftRules()
+		return fmt.Errorf("保存 nft 规则失败，已回滚: %w", err)
+	}
+	return nil
+}
+
+// listeningPort 是监听中未放行的端口。
+type listeningPort struct {
+	Port   int    `json:"port"`
+	TCP    bool   `json:"tcp"`
+	UDP    bool   `json:"udp"`
+	Tag    string `json:"tag"`    // sing-box 入站名（如果有）
+	Source string `json:"source"` // ss | sing-box | both
+}
+
+// listeningUnallowed 列出监听中但还没放行的端口（ss 监听 + sing-box 入站，去掉已放行的）。
+// 第二个返回值是 ss 是否可用。
+func listeningUnallowed() ([]listeningPort, bool) {
+	allowed := map[int]map[string]bool{}
+	for _, ap := range listAllowedPorts() {
+		m := map[string]bool{}
+		if ap.TCP {
+			m["tcp"] = true
+		}
+		if ap.UDP {
+			m["udp"] = true
+		}
+		allowed[ap.Port] = m
+	}
+	found := map[int]*listeningPort{}
+	add := func(port int, proto, source, tag string) {
+		if !validPort(port) {
+			return
+		}
+		lp, ok := found[port]
+		if !ok {
+			lp = &listeningPort{Port: port, Source: source}
+			found[port] = lp
+		}
+		if proto == "tcp" {
+			lp.TCP = true
+		} else {
+			lp.UDP = true
+		}
+		if lp.Source == "" {
+			lp.Source = source
+		} else if lp.Source != source && lp.Source != "both" {
+			lp.Source = "both"
+		}
+		if tag != "" && lp.Tag == "" {
+			lp.Tag = tag
+		}
+	}
+	ssOK := false
+	if haveCmd("ss") {
+		if out, err := adminExec("ss", "-lntu"); err == nil {
+			ssOK = true
+			for _, line := range strings.Split(out, "\n") {
+				f := strings.Fields(line)
+				if len(f) < 5 {
+					continue
+				}
+				var proto string
+				switch f[0] {
+				case "tcp":
+					proto = "tcp"
+				case "udp":
+					proto = "udp"
+				default:
+					continue
+				}
+				local := f[4]
+				i := strings.LastIndex(local, ":")
+				if i < 0 {
+					continue
+				}
+				p, err := strconv.Atoi(local[i+1:])
+				if err != nil || !validPort(p) {
+					continue
+				}
+				add(p, proto, "ss", "")
+			}
+		}
+	}
+	if nodes, err := listNodes(); err == nil {
+		for _, n := range nodes {
+			if n.Port <= 0 {
+				continue
+			}
+			need := []string{"tcp"}
+			switch n.Kind {
+			case "hysteria2", "tuic":
+				need = []string{"udp"}
+			case "xhttp-udp-tls", "naiveproxy":
+				need = []string{"tcp", "udp"}
+			}
+			for _, pr := range need {
+				add(n.Port, pr, "sing-box", n.Tag)
+			}
+		}
+	}
+	var out []listeningPort
+	for port, lp := range found {
+		if allowed[port]["tcp"] {
+			lp.TCP = false
+		}
+		if allowed[port]["udp"] {
+			lp.UDP = false
+		}
+		if !lp.TCP && !lp.UDP {
+			continue
+		}
+		out = append(out, *lp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
+	return out, ssOK
 }

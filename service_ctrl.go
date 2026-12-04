@@ -200,6 +200,8 @@ type firewallInfo struct {
 	Available bool           `json:"available"`
 	Policy    string         `json:"policy"`
 	Inbounds  []firewallPort `json:"inbounds"`
+	Allowed   []allowedPort  `json:"allowed"` // script_input 链里已放行的全部端口
+	CDN       cdnStatus      `json:"cdn"`     // CDN 集合状态
 }
 
 type firewallPort struct {
@@ -228,6 +230,10 @@ func firewallSnapshot() firewallInfo {
 			File: n.File, Kind: n.Kind, Tag: n.Tag, Port: n.Port,
 			TCP: n.PortOK["tcp"], UDP: n.PortOK["udp"], Need: need,
 		})
+	}
+	info.Allowed = listAllowedPorts()
+	if info.Available {
+		info.CDN = cdnSetsStatus()
 	}
 	return info
 }

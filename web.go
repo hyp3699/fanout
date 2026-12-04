@@ -181,10 +181,10 @@ const indexTemplate = `<!DOCTYPE html>
     <div id="services"></div>
 
     <div class="bar" style="margin-top:22px">
-      <h2>端口放行</h2>
+      <h2>已放行端口</h2>
       <span class="count" id="fwcount"></span>
       <span class="spacer"></span>
-      <button id="fwSync">一键放行</button>
+      <button id="fwSync">放行端口</button>
     </div>
     <div id="firewall"></div>
 
@@ -542,6 +542,40 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="foot">
       <span class="spacer"></span>
       <button data-close="tunbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="fwmanage">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fwmtitle">管理端口</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwmanage" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="fwmbody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="fwmanage">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="fwalllow">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fwatitle">放行端口</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwalllow" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="fwabody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="fwalllow">关闭</button>
     </div>
   </div>
 </div>

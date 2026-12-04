@@ -24,6 +24,9 @@ type cfMock struct {
 	lastAuth string
 	failNext bool
 	requests []string
+	// certPEM/keyPEM：/certificates 返回的证书（留空用假值）。
+	certPEM string
+	keyPEM  string
 }
 
 func newCFMock() *cfMock {
@@ -102,8 +105,14 @@ func (m *cfMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail("no permission")
 			return
 		}
-		ok(map[string]any{"certificate": "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n",
-			"private_key": "-----BEGIN PRIVATE KEY-----\nY\n-----END PRIVATE KEY-----\n"})
+		cert, key := "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n", "-----BEGIN PRIVATE KEY-----\nY\n-----END PRIVATE KEY-----\n"
+		if m.certPEM != "" {
+			cert = m.certPEM
+		}
+		if m.keyPEM != "" {
+			key = m.keyPEM
+		}
+		ok(map[string]any{"certificate": cert, "private_key": key})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"success":false,"errors":[{"message":"unknown endpoint"}]}`))

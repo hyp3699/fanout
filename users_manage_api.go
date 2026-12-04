@@ -202,7 +202,10 @@ func handleSystemLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"log": serviceLogs(unit, lines)})
 }
 
-// handleFirewall 看端口放行状态；POST {action:"sync"} 一键补齐。
+// handleFirewall 看端口放行状态；POST {action:"sync"} 一键补齐，
+// {action:"allow"} 放行（file：单个节点；port：指定端口），
+// {action:"close"} 关闭端口，{action:"setip"} 设置端口 IP 限制，
+// {action:"listening"} 列出监听中未放行的端口。
 func handleFirewall(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -210,8 +213,13 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		c := newAPICtx(w, r)
 		var body struct {
-			Action string `json:"action"`
-			File   string `json:"file"`
+			Action string   `json:"action"`
+			File   string   `json:"file"`
+			Port   int      `json:"port"`
+			Proto  string   `json:"proto"`   // tcp | udp | both（空默认 both）
+			IPMode string   `json:"ip_mode"` // none | custom | ipv4 | ipv6 | cdn（空默认 none）
+			IPs    string   `json:"ips"`     // 特定 IP，空格/逗号分隔
+			CDN    []string `json:"cdn"`     // CDN 厂商：cloudflare | gcore | aws（空表示全部）
 		}
 		if !c.decode(&body) {
 			return
@@ -226,22 +234,63 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 			}
 			c.ok(map[string]any{"count": n, "firewall": firewallSnapshot()})
 		case "allow":
-			n, _, err := loadNode(body.File)
-			if err != nil {
-				c.fail(http.StatusOK, "%s", err.Error())
+			if body.File != "" {
+				n, _, err := loadNode(body.File)
+				if err != nil {
+					c.fail(http.StatusOK, "%s", err.Error())
+					return
+				}
+				proto := "tcp"
+				if n.Kind == "hysteria2" || n.Kind == "tuic" {
+					proto = "udp"
+				}
+				err = allowPort(n.Port, proto)
+				recordOp("放行端口", fmt.Sprintf("%d/%s", n.Port, proto), err)
+				if err != nil {
+					c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+					return
+				}
+				c.ok(map[string]any{"firewall": firewallSnapshot()})
 				return
 			}
-			proto := "tcp"
-			if n.Kind == "hysteria2" || n.Kind == "tuic" {
-				proto = "udp"
+			if body.Port <= 0 {
+				c.fail(http.StatusOK, "请传 file 或 port")
+				return
 			}
-			err = allowPort(n.Port, proto)
-			recordOp("放行端口", fmt.Sprintf("%d/%s", n.Port, proto), err)
+			err := allowPortIP(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
+			recordOp("放行端口", fmt.Sprintf("%d/%s/%s", body.Port, body.Proto, body.IPMode), err)
 			if err != nil {
 				c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 				return
 			}
 			c.ok(map[string]any{"firewall": firewallSnapshot()})
+		case "close":
+			if body.Port <= 0 {
+				c.fail(http.StatusOK, "端口无效")
+				return
+			}
+			err := closePortProto(body.Port, body.Proto)
+			recordOp("关闭端口", fmt.Sprintf("%d/%s", body.Port, body.Proto), err)
+			if err != nil {
+				c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+				return
+			}
+			c.ok(map[string]any{"firewall": firewallSnapshot()})
+		case "setip":
+			if body.Port <= 0 {
+				c.fail(http.StatusOK, "端口无效")
+				return
+			}
+			err := allowPortIP(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
+			recordOp("设置端口 IP 限制", fmt.Sprintf("%d/%s/%s", body.Port, body.Proto, body.IPMode), err)
+			if err != nil {
+				c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+				return
+			}
+			c.ok(map[string]any{"firewall": firewallSnapshot()})
+		case "listening":
+			list, ssOK := listeningUnallowed()
+			c.ok(map[string]any{"listening": list, "ss_ok": ssOK, "cdn": cdnSetsStatus(), "firewall": firewallSnapshot()})
 		default:
 			c.fail(http.StatusBadRequest, "未知操作")
 		}

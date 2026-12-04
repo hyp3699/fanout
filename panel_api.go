@@ -239,6 +239,32 @@ func handleCertDelete(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"note": note})
 }
 
+// handleCertRenew 立即续期一张证书。
+func handleCertRenew(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var body struct {
+		Domain string `json:"domain"`
+	}
+	if !c.decode(&body) {
+		return
+	}
+	if !certIssueMu.TryLock() {
+		c.fail(http.StatusOK, "正在处理证书操作，请等上一次结束")
+		return
+	}
+	defer certIssueMu.Unlock()
+	item, logs, err := renewCert(body.Domain)
+	recordOp("续期证书", body.Domain, err)
+	if err != nil {
+		c.fail(http.StatusOK, "%s\n%s", safeErrText(err.Error()), safeErrText(logs))
+		return
+	}
+	c.ok(map[string]any{"cert": item, "log": logs})
+}
+
 // ---- Cloudflare ----
 
 // handleCFZonesOnce 用一次性凭证列出域名（填表用），凭证不保存。

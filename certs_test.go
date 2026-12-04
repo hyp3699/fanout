@@ -1,10 +1,18 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCertDomainFor(t *testing.T) {
@@ -132,5 +140,272 @@ func TestDeleteCertMovesToTrash(t *testing.T) {
 		if !found {
 			t.Logf("回收目录内容：%v", entries)
 		}
+	}
+}
+
+// ---- 续期 ----
+
+// makeCAIssuedCert 造一张由指定签发者签发的证书（叶子），返回 PEM。
+func makeCAIssuedCert(t *testing.T, domain, caName string) ([]byte, []byte) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: caName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: domain},
+		DNSNames:              []string{domain},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(1, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER})
+}
+
+// writeTestCertDir 在证书目录里放一张证书，返回目录。
+func writeTestCertDir(t *testing.T, lp panelLayout, domain string, certPEM, keyPEM []byte) string {
+	t.Helper()
+	dir := filepath.Join(lp.CertDirs[0], domain)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fullchain.pem"), certPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "privkey.pem"), keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestCertIssueKind(t *testing.T) {
+	_, _ = setupPanel(t)
+	cases := []struct {
+		item certItem
+		want string
+	}{
+		{certItem{SelfSign: true, Issuer: "sing-box"}, "self"},
+		{certItem{Issuer: "CloudFlare Origin ECC Certificate Authority"}, "origin_ca"},
+		{certItem{Issuer: "CloudFlare Origin SSL Certificate Authority"}, "origin_ca"},
+		{certItem{Issuer: "R10"}, "acme"},
+		{certItem{Issuer: "E5"}, "acme"},
+		{certItem{Issuer: "Let's Encrypt Authority X3"}, "acme"},
+		{certItem{Issuer: "Some Other CA"}, "unknown"},
+		{certItem{Issuer: ""}, "unknown"},
+	}
+	for _, c := range cases {
+		if got, _ := certIssueKind(c.item); got != c.want {
+			t.Errorf("签发者 %q 应该识别为 %s，实际 %s", c.item.Issuer, c.want, got)
+		}
+	}
+	// acme.sh 配置目录存在时也算 acme
+	lp, _ := setupPanel(t)
+	acmeHome := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(acmeHome, "node.example.com"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := certIssueKind(certItem{Domain: "node.example.com", Issuer: "Some Other CA"}); got != "acme" {
+		t.Errorf("acme.sh 有配置目录时应该识别为 acme，实际 %s", got)
+	}
+}
+
+func TestRenewSelfSigned(t *testing.T) {
+	lp, _ := setupPanel(t)
+	certPEM, keyPEM := makeTestCert(t, "self.example.com")
+	dir := writeTestCertDir(t, lp, "self.example.com", certPEM, keyPEM)
+	before, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	item, logs, err := renewCert("self.example.com")
+	if err != nil {
+		t.Fatalf("自签续期失败: %v 日志: %s", err, logs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(before) == string(after) {
+		t.Error("续期后证书文件应该换掉")
+	}
+	if item == nil || item.Domain != "self.example.com" || !item.SelfSign {
+		t.Errorf("续期后证书信息不对: %+v", item)
+	}
+	if info := readCertInfo(filepath.Join(dir, "fullchain.pem")); info == nil || !info.selfSigned {
+		t.Error("续期后的证书应该还是自签")
+	}
+}
+
+func TestRenewOriginCA(t *testing.T) {
+	mock, _ := setupCF(t) // 内部又调一次 setupPanel，布局以它为准
+	lp := panelPaths()
+	// 初始证书：Origin CA 签发
+	certPEM, keyPEM := makeCAIssuedCert(t, "origin.example.com", "CloudFlare Origin ECC Certificate Authority")
+	dir := writeTestCertDir(t, lp, "origin.example.com", certPEM, keyPEM)
+	// 假服务返回一张新的有效证书
+	newCert, newKey := makeCAIssuedCert(t, "origin.example.com", "CloudFlare Origin ECC Certificate Authority")
+	mock.certPEM, mock.keyPEM = string(newCert), string(newKey)
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	item, logs, err := renewCert("origin.example.com")
+	if err != nil {
+		t.Fatalf("Origin CA 续期失败: %v 日志: %s", err, logs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是新签发的那张")
+	}
+	if item == nil || item.Domain != "origin.example.com" {
+		t.Errorf("续期后证书信息不对: %+v", item)
+	}
+}
+
+func TestRenewUnknownRejected(t *testing.T) {
+	lp, _ := setupPanel(t)
+	// 签发者既不是自签/Origin/LE，acme.sh 里也没有 → 拒绝
+	certPEM, keyPEM := makeCAIssuedCert(t, "weird.example.com", "Some Other CA")
+	writeTestCertDir(t, lp, "weird.example.com", certPEM, keyPEM)
+	before, _ := os.ReadFile(filepath.Join(lp.CertDirs[0], "weird.example.com", "fullchain.pem"))
+	_, _, err := renewCert("weird.example.com")
+	if err == nil || !strings.Contains(err.Error(), "无法续期") {
+		t.Errorf("未知签发方式应该明确拒绝，实际: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(lp.CertDirs[0], "weird.example.com", "fullchain.pem"))
+	if string(before) != string(after) {
+		t.Error("拒绝续期时旧证书不能被动")
+	}
+}
+
+// writeFakeAcme 写一个假 acme.sh：记参数，--renew 成功，--installcert 把预制的证书装到指定位置。
+func writeFakeAcme(t *testing.T, lp panelLayout, certPEM, keyPEM []byte) string {
+	t.Helper()
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(home, 0755); err != nil {
+		t.Fatal(err)
+	}
+	certFile := filepath.Join(home, "fake-cert.pem")
+	keyFile := filepath.Join(home, "fake-key.pem")
+	if err := os.WriteFile(certFile, certPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/bash\n" +
+		"echo \"$@\" >> \"" + filepath.Join(home, "acme.log") + "\"\n" +
+		"if [ \"$1\" = \"--renew\" ]; then exit 0; fi\n" +
+		"if [ \"$1\" = \"--installcert\" ]; then\n" +
+		"  keyf=\"\"; full=\"\"; prev=\"\"\n" +
+		"  for a in \"$@\"; do\n" +
+		"    if [ \"$prev\" = \"--key-file\" ]; then keyf=\"$a\"; fi\n" +
+		"    if [ \"$prev\" = \"--fullchain-file\" ]; then full=\"$a\"; fi\n" +
+		"    prev=\"$a\"\n" +
+		"  done\n" +
+		"  cp \"" + certFile + "\" \"$full\"\n" +
+		"  cp \"" + keyFile + "\" \"$keyf\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(lp.AcmeSh, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return lp.AcmeSh
+}
+
+func TestRenewAcme(t *testing.T) {
+	lp, _ := setupPanel(t)
+	// 初始证书：CA 签发（签发者 Test CA），但 acme.sh 有配置目录 → 按 acme 续期
+	certPEM, keyPEM := makeCAIssuedCert(t, "acme.example.com", "Test CA")
+	dir := writeTestCertDir(t, lp, "acme.example.com", certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, "acme.example.com"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	newCert, newKey := makeCAIssuedCert(t, "acme.example.com", "Test CA")
+	writeFakeAcme(t, lp, newCert, newKey)
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	item, logs, err := renewCert("acme.example.com")
+	if err != nil {
+		t.Fatalf("acme 续期失败: %v 日志: %s", err, logs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是 --installcert 装的那张")
+	}
+	logBlob, _ := os.ReadFile(filepath.Join(home, "acme.log"))
+	if !strings.Contains(string(logBlob), "--renew -d acme.example.com --force") {
+		t.Errorf("应该调 --renew --force，实际调用：%s", logBlob)
+	}
+	if !strings.Contains(string(logBlob), "--installcert -d acme.example.com") {
+		t.Errorf("应该调 --installcert，实际调用：%s", logBlob)
+	}
+	if item == nil || item.Domain != "acme.example.com" {
+		t.Errorf("续期后证书信息不对: %+v", item)
+	}
+}
+
+func TestRenewAcmeFailureKeepsOld(t *testing.T) {
+	lp, _ := setupPanel(t)
+	certPEM, keyPEM := makeCAIssuedCert(t, "fail.example.com", "Test CA")
+	dir := writeTestCertDir(t, lp, "fail.example.com", certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, "fail.example.com"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// 假 acme.sh：--renew 直接失败
+	if err := os.MkdirAll(home, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lp.AcmeSh, []byte("#!/bin/bash\necho renew-failed >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	_, _, err := renewCert("fail.example.com")
+	if err == nil {
+		t.Error("acme.sh 失败时续期应该报错")
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(before) != string(after) {
+		t.Error("续期失败时旧证书不能被动")
+	}
+}
+
+func TestRenewNotFound(t *testing.T) {
+	_, _ = setupPanel(t)
+	if _, _, err := renewCert("nope.example.com"); err == nil {
+		t.Error("没有这个证书应该报错")
 	}
 }

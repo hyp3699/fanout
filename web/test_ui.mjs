@@ -188,7 +188,8 @@ ctx.infraState = {
   status: { installed: true, active: true, test_ok: true, version: 'nginx/1.24', conf_count: 2 },
   sub_domain: 'sub.example.com', sub_port: '443',
   sites: [{ name: 'app.conf', listen: ['443 ssl'], server_names: ['app.example.com'], proxy_pass: ['http://127.0.0.1:9393'], protected: false, user_site: false }],
-  certs: [{ domain: 'node.example.com', cert_path: '/root/cert/node.example.com/fullchain.pem', key_path: '/k.pem', not_after: '2027-01-01 00:00', days: 400, self_signed: false, issuer: 'R3', used_by: ['入站 hysteria2-1.json'] }],
+  certs: [{ domain: 'node.example.com', cert_path: '/root/cert/node.example.com/fullchain.pem', key_path: '/k.pem', not_after: '2027-01-01 00:00', days: 400, self_signed: false, issuer: 'R3', used_by: ['入站 hysteria2-1.json'], renewable: true },
+    { domain: 'old.example.com', cert_path: '/root/cert/old.example.com/fullchain.pem', key_path: '/k2.pem', not_after: '2026-01-01 00:00', days: -10, self_signed: false, issuer: 'Some CA', used_by: [], renewable: false, renew_tip: '无法判断签发方式' }],
   zones: [{ name: 'example.com' }],
   cf: { configured: true, valid: true, hint: 'Token abcd…wxyz', kind: 'token', zones: [{ name: 'example.com' }], tunnels: [] },
 };
@@ -199,19 +200,39 @@ assert(el('#ngxstatus').innerHTML.includes('nginx -t 通过'), 'nginx 状态徽�
 assert(el('#ngxsites').innerHTML.includes('app.example.com'), '站点列表显示域名');
 assert(el('#certs').innerHTML.includes('剩 400 天'), '证书天数');
 assert(el('#certs').innerHTML.includes('hysteria2-1.json'), '证书使用方');
+const certHTML = el('#certs').innerHTML;
+assert(certHTML.indexOf('data-cact="renew"') !== -1 && certHTML.indexOf('data-cact="renew"') < certHTML.indexOf('data-cact="path"'), '续期按钮在复制路径之前');
+assert(certHTML.includes('disabled') && certHTML.includes('无法判断签发方式'), '无法续期的证书按钮置灰并说明原因');
 assert(el('#cfbox').innerHTML.includes('Token abcd'), 'CF 凭证提示（脱敏）');
 
 // ---- 系统 ----
 ctx.sysState = {
   overview: { version: 'v1.3.0', singbox_version: '1.14.4', public_ip: '203.0.113.9', hostname: 'vps', node_count: 2, user_count: 1, conf_count: 5, firewall: 'drop' },
   services: [{ name: 'sing-box', label: 'sing-box', installed: true, active: true, enabled: true, init: 'systemd', uptime: '1天 02小时', pid: '123' }],
-  firewall: { available: true, policy: 'drop', inbounds: [{ tag: 'vless-reality-1', port: 23456, tcp: true, udp: false, need: ['tcp'] }, { tag: 'hysteria2-1', port: 23457, tcp: false, udp: false, need: ['udp'] }] },
+  firewall: { available: true, policy: 'drop', inbounds: [{ tag: 'vless-reality-1', port: 23456, tcp: true, udp: false, need: ['tcp'] }, { tag: 'hysteria2-1', port: 23457, tcp: false, udp: false, need: ['udp'] }],
+    allowed: [{ port: 23456, tcp: true, udp: false, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'none', detail: '' } },
+      { port: 23457, tcp: false, udp: true, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'cdn', detail: 'Cloudflare' } }],
+    cdn: { ready: true, total: 100, sets: {} } },
   outbounds: [{ tag: 'wireguard-out', type: 'wireguard', note: 'WARP 换出口' }, { tag: 'direct', type: 'direct', note: '' }],
 };
 ctx.renderSystem();
 assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box 版本');
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
-assert(el('#firewall').innerHTML.includes('未放行'), '端口未放行提示');
+assert(el('#firewall').innerHTML.includes('已放行端口'), '防火墙卡片改名已放行端口');
+assert(el('#firewall').innerHTML.includes(':23456') && el('#firewall').innerHTML.includes('管理'), '已放行端口列出端口与管理按钮');
+assert(el('#firewall').innerHTML.includes('仅 CDN'), '已放行端口显示 CDN 限制');
+assert(el('#fwcount').textContent.includes('2'), '已放行端口数量统计');
+// 管理弹窗
+ctx.openFwManage(23457);
+assert(el('#fwmtitle').textContent.includes('23457'), '管理弹窗能打开');
+assert(el('#fwmbody').innerHTML.includes('保存 IP 限制'), '管理弹窗有保存按钮');
+assert(el('#fwmbody').innerHTML.includes('关闭 UDP') && !el('#fwmbody').innerHTML.includes('关闭 TCP'), '管理弹窗只给已放行的协议提供关闭按钮');
+// 放行弹窗
+responses['api/firewall'] = { listening: [{ port: 8443, tcp: true, udp: true, tag: '', source: 'ss' }, { port: 53, tcp: false, udp: true, tag: 'vless-ws-1', source: 'sing-box' }], ss_ok: true, cdn: { ready: true, total: 100, sets: {} }, firewall: { available: true, policy: 'accept', allowed: [], cdn: { ready: true, total: 100, sets: {} } } };
+await ctx.openFwAllow();
+assert(el('#fwabody').innerHTML.includes(':8443'), '放行弹窗列出监听未放行端口');
+assert(el('#fwabody').innerHTML.includes('确认放行'), '放行弹窗有确认按钮');
+assert(el('#fwabody').innerHTML.includes('fwaPort'), '放行弹窗有自定义端口输入');
 ctx.renderOplog([{ time: '01-02 03:04', action: '添加入站', detail: 'vless-ws', ok: true }]);
 assert(el('#oplog').innerHTML.includes('添加入站'), '操作日志渲染');
 

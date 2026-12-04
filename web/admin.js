@@ -843,7 +843,7 @@ function renderCerts(){
       + '<div class="sub">' + ((c.used_by || []).length
         ? '被 ' + esc(c.used_by.join('、')) + ' 使用'
         : '暂无入站/站点使用') + '</div>'
-      + '<div class="acts"><button data-cact="path">复制路径</button>'
+      + '<div class="acts"><button data-cact="renew"' + (c.renewable ? '' : ' disabled title="' + esc(c.renew_tip || '无法续期') + '"') + '>续期</button><button data-cact="path">复制路径</button>'
       + '<button class="danger" data-cact="del">删除</button></div></div>';
   }).join('') || '<div class="empty small">还没有证书。点「申请证书」用 Cloudflare DNS 申请，或申请 15 年 Origin CA。</div>';
 }
@@ -875,6 +875,19 @@ document.addEventListener('click', async e => {
     const d = await postJSON('/api/nginx/delete', {name, user_site: card.dataset.usersite === '1'});
     if(d.error) return toast(d.error, true);
     toast('已删除'); loadInfra();
+    return;
+  }
+  if(btn.dataset.cact === 'renew'){
+    const card = btn.closest('[data-cert]');
+    const domain = card.dataset.cert;
+    if(btn.disabled) return;
+    if(!confirmBox('立即续期证书 ' + domain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。')) return;
+    btn.disabled = true;
+    const d = await postJSON('/api/certs/renew', {domain});
+    btn.disabled = false;
+    if(d.error) return toast(d.error, true);
+    toast('已续期：' + domain + '，到期 ' + ((d.cert && d.cert.not_after) || ''));
+    loadInfra(); loadNodes(true);
     return;
   }
   if(btn.dataset.cact === 'path'){
@@ -1136,16 +1149,21 @@ function renderSystem(){
   }).join('');
 
   const fw = sysState.firewall || {};
-  $('#fwcount').textContent = (fw.inbounds || []).length + ' 个入站';
-  $('#firewall').innerHTML = '<div class="card"><div class="top"><span class="name">入站端口放行</span>'
+  const allowed = fw.allowed || [];
+  $('#fwcount').textContent = allowed.length + ' 个端口';
+  $('#firewall').innerHTML = '<div class="card"><div class="top"><span class="name">已放行端口</span>'
     + (fw.available ? (fw.policy === 'drop' ? tag('warn', '防火墙已开启') : tag('ok', '防火墙未拦截')) : tag('bad', '没有 nft'))
     + '</div>'
     + '<div class="dlist" style="margin-top:9px">'
-    + ((fw.inbounds || []).map(p => {
-      const ok = (p.need || []).every(x => x === 'tcp' ? p.tcp : p.udp);
-      return '<div class="drow"><span class="grow">' + esc(p.tag) + ' <span class="dim">:' + p.port + ' ' + esc((p.need || []).join('+')) + '</span></span>'
-        + (ok ? tag('ok', '已放行') : tag('bad', '未放行')) + '</div>';
-    }).join('') || '<div class="hintline">还没有入站</div>')
+    + (allowed.map(p => {
+      const protos = [];
+      if(p.tcp) protos.push('TCP');
+      if(p.udp) protos.push('UDP');
+      const mode = fwIPModeText(p);
+      return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (mode ? ' · ' + esc(mode) : '') + '</span></span>'
+        + tag('ok', '已放行')
+        + '<button data-fwmanage="' + p.port + '">管理</button></div>';
+    }).join('') || '<div class="hintline">还没有放行的端口</div>')
     + '</div></div>';
 
 
@@ -1199,6 +1217,193 @@ async function syncFirewall(){
   toast('已补齐 ' + (d.count || 0) + ' 条放行');
   loadSystem();
 }
+
+// ---- 防火墙：已放行端口管理 / 放行端口 ----
+
+// 单个 IP 限制的显示文字。
+function fwIPModeOne(r){
+  if(!r || !r.mode || r.mode === 'none') return '不限制';
+  if(r.mode === 'custom') return '仅 ' + (r.detail || '');
+  if(r.mode === 'ipv4') return '仅 IPv4';
+  if(r.mode === 'ipv6') return '仅 IPv6';
+  if(r.mode === 'cdn') return '仅 CDN（' + (r.detail || '') + '）';
+  return r.mode;
+}
+
+// 已放行端口的 IP 限制显示：两协议一致显示一条，不一致分开显示。
+function fwIPModeText(p){
+  const t = p.tcp ? fwIPModeOne(p.tcp_ip) : '';
+  const u = p.udp ? fwIPModeOne(p.udp_ip) : '';
+  if(p.tcp && p.udp) return t === u ? t : 'TCP ' + t + ' · UDP ' + u;
+  return t || u;
+}
+
+// 防火墙 IP 模式表单（协议 + IP 模式 + 特定 IP 输入 + CDN 厂商多选），prefix 区分两个弹窗。
+function fwAllowFormHTML(prefix, proto, ipMode, ips, cdn){
+  const cdns = cdn || ['cloudflare', 'gcore', 'aws'];
+  return '<div class="row2"><label class="field"><span>协议</span><select id="' + prefix + 'Proto">'
+    + '<option value="both"' + (proto === 'both' ? ' selected' : '') + '>TCP + UDP</option>'
+    + '<option value="tcp"' + (proto === 'tcp' ? ' selected' : '') + '>TCP</option>'
+    + '<option value="udp"' + (proto === 'udp' ? ' selected' : '') + '>UDP</option></select></label>'
+    + '<label class="field"><span>允许连接的 IP</span><select id="' + prefix + 'IPMode">'
+    + '<option value="none"' + (ipMode === 'none' ? ' selected' : '') + '>不限制</option>'
+    + '<option value="custom"' + (ipMode === 'custom' ? ' selected' : '') + '>特定 IP</option>'
+    + '<option value="ipv4"' + (ipMode === 'ipv4' ? ' selected' : '') + '>仅 IPv4</option>'
+    + '<option value="ipv6"' + (ipMode === 'ipv6' ? ' selected' : '') + '>仅 IPv6</option>'
+    + '<option value="cdn"' + (ipMode === 'cdn' ? ' selected' : '') + '>仅 CDN IP</option></select></label></div>'
+    + '<div id="' + prefix + 'IPsWrap" style="margin-top:10px"' + (ipMode === 'custom' ? '' : ' hidden') + '><label class="field"><span>特定 IP（多个用空格分隔，支持 CIDR）</span><input id="' + prefix + 'IPs" type="text" placeholder="1.2.3.4 2001:db8::/32" value="' + esc(ips || '') + '"></label></div>'
+    + '<div id="' + prefix + 'CDNWrap" style="margin-top:10px"' + (ipMode === 'cdn' ? '' : ' hidden') + '><div class="hintline">只允许 Cloudflare / Gcore / AWS 的回源 IP 连接</div>'
+    + ['cloudflare', 'gcore', 'aws'].map(v => '<label class="chk"><input type="checkbox" id="' + prefix + 'CDN_' + v + '"' + (cdns.includes(v) ? ' checked' : '') + '> ' + (v === 'cloudflare' ? 'Cloudflare' : v === 'gcore' ? 'Gcore' : 'AWS') + '</label>').join(' ')
+    + '<div class="hintline" id="' + prefix + 'CDNWarn"></div></div>';
+}
+
+// IP 模式下拉变化时切换特定 IP / CDN 输入的显示。
+function fwBindIPModeForm(prefix){
+  const sel = $('#' + prefix + 'IPMode');
+  if(!sel) return;
+  const sync = () => {
+    const v = sel.value;
+    const ips = $('#' + prefix + 'IPsWrap'); if(ips) ips.hidden = v !== 'custom';
+    const cdn = $('#' + prefix + 'CDNWrap'); if(cdn) cdn.hidden = v !== 'cdn';
+  };
+  sel.addEventListener('change', sync); sync();
+}
+
+// CDN 集合状态提示（空集合时提醒先同步，否则选“仅 CDN IP”会失败）。
+function fwSetCDNWarn(prefix, cdn){
+  const w = $('#' + prefix + 'CDNWarn');
+  if(!w) return;
+  if(cdn && cdn.ready){
+    w.textContent = 'CDN 集合共 ' + (cdn.total || 0) + ' 个 IP';
+  } else {
+    w.textContent = 'CDN IP 还没同步过（集合是空的），先在脚本菜单里同步 CDN IP，否则选“仅 CDN IP”会失败。';
+  }
+}
+
+// 读防火墙 IP 模式表单的值。
+function fwReadIPModeForm(prefix){
+  const proto = ($('#' + prefix + 'Proto') || {}).value || 'both';
+  const ipMode = ($('#' + prefix + 'IPMode') || {}).value || 'none';
+  const ips = ($('#' + prefix + 'IPs') || {}).value || '';
+  const cdn = ['cloudflare', 'gcore', 'aws'].filter(v => { const c = $('#' + prefix + 'CDN_' + v); return c && c.checked; });
+  return {proto, ipMode, ips: ips.trim(), cdn};
+}
+
+// 从 CDN 详情文字里反推选中的厂商（管理弹窗初始值用）。
+function fwCDNVendorsFromDetail(detail){
+  const out = [];
+  if(!detail) return out;
+  if(detail.includes('Cloudflare')) out.push('cloudflare');
+  if(detail.includes('Gcore')) out.push('gcore');
+  if(detail.includes('AWS')) out.push('aws');
+  return out;
+}
+
+// 管理已放行端口：关闭 TCP/UDP、改 IP 限制。
+function openFwManage(port){
+  const fw = sysState.firewall || {};
+  const p = (fw.allowed || []).find(x => x.port === port);
+  if(!p){ toast('找不到端口 ' + port, true); return; }
+  const cdn = fw.cdn || {};
+  const cur = fwIPModeText(p);
+  const curIP = p.tcp ? (p.tcp_ip || {}) : (p.udp_ip || {});
+  const closeBtns = [];
+  if(p.tcp) closeBtns.push('<button class="danger" id="fwmCloseTCP">关闭 TCP</button>');
+  if(p.udp) closeBtns.push('<button class="danger" id="fwmCloseUDP">关闭 UDP</button>');
+  $('#fwmtitle').textContent = '管理端口 ' + port;
+  $('#fwmbody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0">'
+    + '<div class="dlist"><div class="drow"><span class="grow">当前状态</span><span>' + esc(cur) + '</span></div></div></div>'
+    + (closeBtns.length ? '<div class="sec"><h3>关闭放行</h3><div class="rowbtn">' + closeBtns.join('') + '</div><div class="hintline">关闭后该协议不再放行（规则删除并保存）。</div></div>' : '')
+    + '<div class="sec"><h3>允许连接的 IP</h3>'
+    + fwAllowFormHTML('fwm', p.tcp && p.udp ? 'both' : (p.tcp ? 'tcp' : 'udp'), curIP.mode || 'none', curIP.mode === 'custom' ? (curIP.detail || '') : '', curIP.mode === 'cdn' ? fwCDNVendorsFromDetail(curIP.detail) : ['cloudflare', 'gcore', 'aws'])
+    + '<div class="rowbtn"><button class="primary" id="fwmSave">保存 IP 限制</button></div></div>';
+  fwBindIPModeForm('fwm');
+  fwSetCDNWarn('fwm', cdn);
+  const closeOne = async (proto) => {
+    if(!confirmBox('关闭端口 ' + port + ' 的 ' + proto.toUpperCase() + ' 放行？')) return;
+    const d = await postJSON('/api/firewall', {action: 'close', port, proto});
+    if(d.error) return toast(d.error, true);
+    toast('已关闭 ' + port + '/' + proto);
+    closeModal('fwmanage');
+    loadSystem();
+  };
+  if($('#fwmCloseTCP')) $('#fwmCloseTCP').onclick = () => closeOne('tcp');
+  if($('#fwmCloseUDP')) $('#fwmCloseUDP').onclick = () => closeOne('udp');
+  $('#fwmSave').onclick = async () => {
+    const f = fwReadIPModeForm('fwm');
+    const d = await postJSON('/api/firewall', {action: 'setip', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
+    if(d.error) return toast(d.error, true);
+    toast('已保存端口 ' + port + ' 的 IP 限制');
+    closeModal('fwmanage');
+    loadSystem();
+  };
+  openModal('fwmanage');
+}
+
+// 放行端口弹窗：监听中未放行的端口 + 自定义端口。
+async function openFwAllow(){
+  $('#fwatitle').textContent = '放行端口';
+  $('#fwabody').innerHTML = '<div class="hintline">正在读取监听端口…</div>';
+  openModal('fwalllow');
+  const d = await postJSON('/api/firewall', {action: 'listening'});
+  if(d.error){ $('#fwabody').innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
+  renderFwAllow(d);
+}
+
+function renderFwAllow(d){
+  const list = d.listening || [];
+  const cdn = d.cdn || {};
+  const rows = list.map(p => {
+    const protos = [];
+    if(p.tcp) protos.push('TCP');
+    if(p.udp) protos.push('UDP');
+    const src = p.source === 'ss' ? '监听中' : p.source === 'sing-box' ? '入站' : '监听中+入站';
+    return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (p.tag ? ' · ' + esc(p.tag) : '') + ' · ' + src + '</span></span>'
+      + '<button data-fwallow="' + p.port + '" data-proto="' + protos.join(',').toLowerCase() + '">放行</button></div>';
+  }).join('');
+  $('#fwabody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>监听中未放行的端口</h3>'
+    + (d.ss_ok === false ? '<div class="hintline">读不到 ss，只列出 sing-box 入站端口。</div>' : '')
+    + '<div class="dlist">' + (rows || '<div class="hintline">没有监听中未放行的端口</div>') + '</div>'
+    + '<div class="rowbtn"><button id="fwaSyncAll">一键放行全部入站</button></div></div>'
+    + '<div class="sec"><h3>放行设置</h3>'
+    + '<div class="row2"><label class="field"><span>端口</span><input id="fwaPort" type="number" min="1" max="65535" placeholder="例如 443"></label></div>'
+    + fwAllowFormHTML('fwa', 'both', 'none', '', ['cloudflare', 'gcore', 'aws'])
+    + '<div class="rowbtn"><button class="primary" id="fwaGo">确认放行</button></div></div>';
+  fwBindIPModeForm('fwa');
+  fwSetCDNWarn('fwa', cdn);
+  document.querySelectorAll('#fwabody [data-fwallow]').forEach(b => {
+    b.onclick = () => {
+      $('#fwaPort').value = b.dataset.fwallow;
+      const protos = (b.dataset.proto || 'tcp,udp').split(',');
+      $('#fwaProto').value = protos.length === 2 ? 'both' : protos[0];
+    };
+  });
+  if($('#fwaSyncAll')) $('#fwaSyncAll').onclick = async () => {
+    const r = await postJSON('/api/firewall', {action: 'sync'});
+    if(r.error) return toast(r.error, true);
+    toast('已补齐 ' + (r.count || 0) + ' 条放行');
+    closeModal('fwalllow');
+    loadSystem();
+  };
+  $('#fwaGo').onclick = async () => {
+    const port = parseInt((($('#fwaPort').value || '') + '').trim(), 10);
+    if(!port || port < 1 || port > 65535) return toast('端口无效（1-65535）', true);
+    const f = fwReadIPModeForm('fwa');
+    const r = await postJSON('/api/firewall', {action: 'allow', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
+    if(r.error) return toast(r.error, true);
+    toast('已放行端口 ' + port);
+    const d2 = await postJSON('/api/firewall', {action: 'listening'});
+    if(!d2.error) renderFwAllow(d2);
+    loadSystem();
+  };
+}
+
+// 已放行端口卡片里的“管理”按钮。
+document.addEventListener('click', e => {
+  const btn = e.target.closest('[data-fwmanage]');
+  if(!btn) return;
+  openFwManage(parseInt(btn.dataset.fwmanage, 10));
+});
 
 // ================= 初始化 =================
 
@@ -1284,7 +1489,7 @@ function initAdmin(){
   };
 
   $('#sysRefresh').onclick = () => loadSystem();
-  $('#fwSync').onclick = syncFirewall;
+  $('#fwSync').onclick = openFwAllow;
   $('#opRefresh').onclick = loadOplog;
   $('#logclose').onclick = () => closeModal('logbox');
 }

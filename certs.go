@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -25,17 +26,19 @@ import (
 
 // certItem 是界面上的一个证书。
 type certItem struct {
-	Domain   string   `json:"domain"`
-	Dir      string   `json:"dir"`
-	CertPath string   `json:"cert_path"`
-	KeyPath  string   `json:"key_path"`
-	NotAfter string   `json:"not_after"` // yyyy-mm-dd hh:mm
-	Days     int      `json:"days"`      // 还剩多少天
-	SelfSign bool     `json:"self_signed"`
-	DNSNames []string `json:"dns_names"`
-	Issuer   string   `json:"issuer"`
-	UsedBy   []string `json:"used_by"` // 哪些入站 / Nginx 站点在用
-	HasKey   bool     `json:"has_key"`
+	Domain    string   `json:"domain"`
+	Dir       string   `json:"dir"`
+	CertPath  string   `json:"cert_path"`
+	KeyPath   string   `json:"key_path"`
+	NotAfter  string   `json:"not_after"` // yyyy-mm-dd hh:mm
+	Days      int      `json:"days"`      // 还剩多少天
+	SelfSign  bool     `json:"self_signed"`
+	DNSNames  []string `json:"dns_names"`
+	Issuer    string   `json:"issuer"`
+	UsedBy    []string `json:"used_by"` // 哪些入站 / Nginx 站点在用
+	HasKey    bool     `json:"has_key"`
+	Renewable bool     `json:"renewable"` // 能不能一键续期
+	RenewTip  string   `json:"renew_tip"` // 不能续期时的原因
 }
 
 // ensureSelfSignedCert 保证 /etc/sing-box/cert.pem 与 private.key 在。
@@ -131,6 +134,12 @@ func listCerts() []certItem {
 				item.SelfSign = info.selfSigned
 				item.DNSNames = info.dnsNames
 				item.Issuer = info.issuer
+			}
+			if kind, tip := certIssueKind(item); kind == "unknown" {
+				item.Renewable = false
+				item.RenewTip = tip
+			} else {
+				item.Renewable = true
 			}
 			item.UsedBy = certUsedBy(domain, certPath)
 			key := base + "/" + domain
@@ -231,6 +240,212 @@ func certByDomain(domain string) *certItem {
 		}
 	}
 	return nil
+}
+
+// ---- 续期 ----
+
+// certIssueKind 判断一张证书的签发方式：acme（Let's Encrypt）/ origin_ca / self / unknown。
+// 自签：签发者 == 主题；Origin CA：签发者含 CloudFlare Origin；
+// acme：acme.sh 的域名配置目录存在，或签发者是 Let's Encrypt。
+func certIssueKind(item certItem) (kind, tip string) {
+	if item.SelfSign {
+		return "self", ""
+	}
+	if strings.Contains(strings.ToLower(item.Issuer), "cloudflare origin") {
+		return "origin_ca", ""
+	}
+	if acmeKnowsDomain(item.Domain) || isLetsEncryptIssuer(item.Issuer) {
+		return "acme", ""
+	}
+	return "unknown", "无法判断签发方式（不是自签、Origin CA，也不在 acme.sh 里）"
+}
+
+// acmeKnowsDomain 检查 acme.sh 有没有这个域名的配置目录。
+func acmeKnowsDomain(domain string) bool {
+	lp := panelPaths()
+	home := filepath.Dir(lp.AcmeSh)
+	return pathExists(filepath.Join(home, domain))
+}
+
+// isLetsEncryptIssuer 签发者是不是 Let's Encrypt（中间证书或根）。
+func isLetsEncryptIssuer(issuer string) bool {
+	low := strings.ToLower(issuer)
+	if strings.Contains(low, "let's encrypt") {
+		return true
+	}
+	switch strings.TrimSpace(issuer) {
+	case "E5", "E6", "E7", "E8", "E9", "R10", "R11", "R12", "R13", "R14":
+		return true
+	}
+	return false
+}
+
+// generateSelfSignedForDomain 给指定域名造一张 10 年自签证书（EC P-256）。
+func generateSelfSignedForDomain(domain string) ([]byte, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	tpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: domain},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	if ip := net.ParseIP(domain); ip != nil {
+		tpl.IPAddresses = append(tpl.IPAddresses, ip)
+	} else {
+		tpl.DNSNames = []string{domain}
+		if strings.HasPrefix(domain, "*.") {
+			tpl.DNSNames = append(tpl.DNSNames, strings.TrimPrefix(domain, "*."))
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM, nil
+}
+
+// renewSelfSignedCert 重新生成一张自签证书写进原目录。
+func renewSelfSignedCert(item *certItem) error {
+	certPEM, keyPEM, err := generateSelfSignedForDomain(item.Domain)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(item.CertPath, certPEM, 0644); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(item.KeyPath, keyPEM, 0600); err != nil {
+		return err
+	}
+	return nil
+}
+
+// renewOriginCACert 重新签发一张 Origin CA 证书。重签失败时旧文件不动。
+func renewOriginCACert(item *certItem) error {
+	if loadCFCreds() == nil {
+		return fmt.Errorf("先填好 Cloudflare 凭证")
+	}
+	certPEM, keyPEM, err := cfOriginCA(item.Domain)
+	if err != nil {
+		return fmt.Errorf("Cloudflare Origin CA 重签失败: %w", err)
+	}
+	if err := writeFileAtomic(item.CertPath, []byte(certPEM), 0644); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(item.KeyPath, []byte(keyPEM), 0600); err != nil {
+		return err
+	}
+	return nil
+}
+
+// renewAcmeCert 用 acme.sh 立即续期（--renew --force），再 --installcert 装回原目录。
+func renewAcmeCert(item *certItem, log *strings.Builder) error {
+	var env []string
+	isIP := net.ParseIP(item.Domain) != nil
+	if !isIP {
+		creds := loadCFCreds()
+		if creds == nil {
+			return fmt.Errorf("先填好 Cloudflare 凭证")
+		}
+		if creds.Kind == "token" {
+			env = append(env, "CF_Token="+creds.Token)
+		} else {
+			env = append(env, "CF_Email="+creds.Email, "CF_Key="+creds.Key)
+		}
+	}
+	acme, err := ensureAcmeSh(log)
+	if err != nil {
+		return err
+	}
+	args := []string{"--renew", "-d", item.Domain, "--force"}
+	if !isIP {
+		args = append(args, "--dns", "dns_cf")
+	}
+	out, err := runWithTimeout(env, 300*time.Second, acme, args...)
+	log.WriteString(trimOut(out))
+	if err != nil {
+		return fmt.Errorf("acme.sh 续期失败: %s", tailLines(trimOut(out), 5))
+	}
+	out, err = runWithTimeout(env, 120*time.Second, acme,
+		"--installcert", "-d", item.Domain, "--ecc",
+		"--key-file", item.KeyPath,
+		"--fullchain-file", item.CertPath,
+		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true")
+	log.WriteString(trimOut(out))
+	if err != nil {
+		return fmt.Errorf("证书安装失败")
+	}
+	return nil
+}
+
+// reloadCertServices 重载 nginx 与 sing-box，让新证书生效。两个都试，返回合并的错误。
+func reloadCertServices() error {
+	var errs []string
+	if err := nginxApply(); err != nil {
+		errs = append(errs, "nginx: "+err.Error())
+	}
+	if initSys := detectService(singbox.Service); initSys != "" {
+		if err := reloadSingboxService(singbox.Service, initSys); err != nil {
+			errs = append(errs, "sing-box: "+err.Error())
+		}
+	} else {
+		log.Printf("本机没有 sing-box 服务；证书已更新，重启 fanout 后生效")
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "；"))
+	}
+	return nil
+}
+
+// renewCert 立即续期一张证书。acme.sh 的走 --renew --force 再 --installcert；
+// Origin CA 重新签发；自签重新生成。成功后重载 nginx 与 sing-box。
+// 重载失败只记在日志里警告，不算续期失败（证书文件已经更新）。
+func renewCert(domain string) (*certItem, string, error) {
+	item := certByDomain(domain)
+	if item == nil {
+		return nil, "", fmt.Errorf("没有找到 %s 的证书", domain)
+	}
+	kind, tip := certIssueKind(*item)
+	if kind == "unknown" {
+		return nil, "", fmt.Errorf("无法续期：%s", tip)
+	}
+	var log strings.Builder
+	switch kind {
+	case "self":
+		if err := renewSelfSignedCert(item); err != nil {
+			return nil, log.String(), err
+		}
+		log.WriteString("已重新生成自签证书（10 年）\n")
+	case "origin_ca":
+		if err := renewOriginCACert(item); err != nil {
+			return nil, log.String(), err
+		}
+		log.WriteString("已重新签发 Cloudflare Origin CA 证书（15 年）\n")
+	case "acme":
+		if err := renewAcmeCert(item, &log); err != nil {
+			return nil, log.String(), err
+		}
+	}
+	if err := reloadCertServices(); err != nil {
+		log.WriteString("注意：重载服务失败（" + err.Error() + "），证书已更新，请手动重载 nginx 与 sing-box\n")
+	}
+	newItem := certByDomain(domain)
+	if newItem == nil {
+		return nil, log.String(), fmt.Errorf("续期后读不到证书文件")
+	}
+	return newItem, log.String(), nil
 }
 
 // deleteCert 删证书。被入站/Nginx 用着的拒绝删（脚本同样的保护），
