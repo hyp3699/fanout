@@ -88,6 +88,50 @@ func TestQuickRefreshLinkVlessWS(t *testing.T) {
 	}
 }
 
+// TestQuickRefreshLinkVlessWSWithEnc 临时隧道刷新时，开了 enc 的链接要带密钥，
+// 不能写死 encryption=none（服务端开了 decryption，客户端不带密钥握手会失败）。
+func TestQuickRefreshLinkVlessWSWithEnc(t *testing.T) {
+	lp, _ := setupPanel(t)
+	dec, enc, err := generateVLESSEncKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeJSON := `{
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-ws-1",
+      "listen": "::",
+      "listen_port": 23457,
+      "users": [{"name": "vless-ws-user1", "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}],
+      "decryption": "` + dec + `",
+      "transport": {"type": "ws", "path": "/abcd-ws", "max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol"}
+    }
+  ]
+}`
+	writeTestNode(t, lp, "vless-ws-1.json", nodeJSON)
+	_ = os.WriteFile(filepath.Join(lp.URLDir, "vless-ws-1.txt"),
+		[]byte("vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@203.0.113.9:23457?security=none&type=ws&path=/abcd-ws#旧链接\n"), 0644)
+	n, _, err := loadNode("vless-ws-1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n.EncOn {
+		t.Fatal("节点应该识别为已开 enc")
+	}
+	if err := quickRefreshLink(n, "abc-def.trycloudflare.com"); err != nil {
+		t.Fatalf("刷新链接失败: %v", err)
+	}
+	blob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-ws-1.txt"))
+	text := string(blob)
+	if !strings.Contains(text, "encryption="+enc) {
+		t.Errorf("临时隧道链接应该带当前 encryption 密钥: %s", text)
+	}
+	if strings.Contains(text, "encryption=none") {
+		t.Errorf("开了 enc，临时隧道链接里不应该有 encryption=none: %s", text)
+	}
+}
+
 func TestQuickRefreshLinkVmessWS(t *testing.T) {
 	lp, _ := setupPanel(t)
 	writeTestNode(t, lp, "vmess-ws-1.json", vmessWSSample)

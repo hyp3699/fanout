@@ -435,8 +435,8 @@ func quickRefreshLink(n *node, domain string) error {
 	var link string
 	switch n.Kind {
 	case "vless-ws":
-		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&encryption=none&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
-			uuid, host, domain, domain, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&%s&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
+			uuid, host, vlessEncParam(n), domain, domain, path, eq)
 	case "vmess-ws":
 		vm := map[string]any{
 			"v": "2", "ps": remark, "add": host, "port": "443", "id": uuid,
@@ -449,8 +449,8 @@ func quickRefreshLink(n *node, domain string) error {
 		link = fmt.Sprintf("trojan://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
 			password, host, domain, domain, path, eq)
 	case "vless-xhttp":
-		link = fmt.Sprintf("vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
-			uuid, host, domain, domain, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
+			uuid, host, vlessEncParam(n), domain, domain, path, eq)
 	default:
 		return fmt.Errorf("%s 不支持临时隧道链接", n.Kind)
 	}
