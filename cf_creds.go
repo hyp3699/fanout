@@ -32,16 +32,27 @@ type namedCred struct {
 }
 
 // namedCredPublic 是给前端看的凭证条目：只有 id、名字、kind 与掩码，没有凭证值。
+// Global 为 true 时是全局凭证行（id 固定为 "global"，凭证值存在 token / cf-global.json 里）。
 type namedCredPublic struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Hint string `json:"hint"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Hint   string `json:"hint"`
+	Global bool   `json:"global,omitempty"`
 }
 
 type credStore struct {
-	Creds    []namedCred       `json:"creds"`
-	Defaults map[string]string `json:"defaults"` // 域名 -> 凭证 id
+	Creds      []namedCred       `json:"creds"`
+	Defaults   map[string]string `json:"defaults"`              // 域名 -> 凭证 id
+	GlobalName string            `json:"global_name,omitempty"` // 全局凭证的显示名字，空时默认“全局凭证”
+}
+
+// globalDisplayName 取全局凭证的显示名字。
+func (s *credStore) globalDisplayName() string {
+	if s == nil || strings.TrimSpace(s.GlobalName) == "" {
+		return "全局凭证"
+	}
+	return strings.TrimSpace(s.GlobalName)
 }
 
 // public 只返回掩码，不含凭证值。
@@ -75,13 +86,15 @@ func loadCredStoreLocked() *credStore {
 		return s
 	}
 	var raw struct {
-		Creds    []namedCred       `json:"creds"`
-		Defaults map[string]string `json:"defaults"`
+		Creds      []namedCred       `json:"creds"`
+		Defaults   map[string]string `json:"defaults"`
+		GlobalName string            `json:"global_name,omitempty"`
 	}
 	if json.Unmarshal(blob, &raw) != nil {
 		return s
 	}
 	s.Creds = raw.Creds
+	s.GlobalName = raw.GlobalName
 	if raw.Defaults != nil {
 		s.Defaults = raw.Defaults
 	}
@@ -167,6 +180,9 @@ func addNamedCred(c *namedCred) (*namedCredPublic, error) {
 			return nil, fmt.Errorf("已经有一个同名凭证：%s", c.Name)
 		}
 	}
+	if c.Name == s.globalDisplayName() {
+		return nil, fmt.Errorf("已经有一个同名凭证：%s", c.Name)
+	}
 	c.ID = newCredID()
 	s.Creds = append(s.Creds, *c)
 	if err := saveCredStoreLocked(s); err != nil {
@@ -192,6 +208,9 @@ func renameNamedCred(id, newName string) error {
 		} else if s.Creds[i].Name == newName {
 			return fmt.Errorf("已经有一个同名凭证：%s", newName)
 		}
+	}
+	if newName == s.globalDisplayName() {
+		return fmt.Errorf("已经有一个同名凭证：%s", newName)
 	}
 	if target == nil {
 		return fmt.Errorf("凭证不存在（可能已被删除）")
@@ -223,6 +242,75 @@ func deleteNamedCred(id string) error {
 			delete(s.Defaults, domain)
 		}
 	}
+	return saveCredStoreLocked(s)
+}
+
+// globalCredRow 把全局凭证（token / cf-global.json 那套）包成列表里的一行。
+// 没有全局凭证时返回 nil。id 固定为 "global"，名字是显示名（默认“全局凭证”）。
+func globalCredRow() *namedCredPublic {
+	g := loadCFCreds()
+	if g == nil {
+		return nil
+	}
+	return &namedCredPublic{
+		ID:     "global",
+		Name:   loadCredStore().globalDisplayName(),
+		Kind:   g.Kind,
+		Hint:   g.masked(),
+		Global: true,
+	}
+}
+
+// setGlobalCredName 只改全局凭证的显示名字（不碰凭证值）。名字不可为空、
+// 不可与已有命名凭证重名。
+func setGlobalCredName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("凭证名字不能为空")
+	}
+	credStoreMu.Lock()
+	defer credStoreMu.Unlock()
+	s := loadCredStoreLocked()
+	for _, c := range s.Creds {
+		if c.Name == name {
+			return fmt.Errorf("已经有一个同名凭证：%s", name)
+		}
+	}
+	s.GlobalName = name
+	return saveCredStoreLocked(s)
+}
+
+// deleteGlobalCred 删除全局凭证（token 与 cf-global.json 两个文件都清掉）
+// 并把显示名字重置回默认。域名默认里 "" 本来就是“用全局”的隐含值，
+// 删全局后这些域名续期时会直接报“先填好 Cloudflare 凭证”，不用特意清空。
+func deleteGlobalCred() error {
+	clearCFCreds()
+	credStoreMu.Lock()
+	defer credStoreMu.Unlock()
+	s := loadCredStoreLocked()
+	s.GlobalName = ""
+	return saveCredStoreLocked(s)
+}
+
+// saveGlobalCred 把一套凭证存进全局槽位（token / cf-global.json，脚本共用），
+// 并记下显示名字。名字为空时用默认“全局凭证”。
+func saveGlobalCred(c *cfCreds, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "全局凭证"
+	}
+	credStoreMu.Lock()
+	defer credStoreMu.Unlock()
+	s := loadCredStoreLocked()
+	for _, e := range s.Creds {
+		if e.Name == name {
+			return fmt.Errorf("已经有一个同名凭证：%s", name)
+		}
+	}
+	if err := saveCFCreds(c); err != nil {
+		return err
+	}
+	s.GlobalName = name
 	return saveCredStoreLocked(s)
 }
 

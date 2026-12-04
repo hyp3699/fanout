@@ -331,3 +331,98 @@ func TestCredSecretNotLeaked(t *testing.T) {
 		t.Errorf("按 id 取回的凭证值不对: %+v", c)
 	}
 }
+
+// ---- 统一列表里的全局凭证行：改名 / 删除 / 设为全局 ----
+
+func TestGlobalCredRow(t *testing.T) {
+	lp, _ := setupPanel(t)
+	_ = lp
+	// 没有全局凭证 → 没有全局行
+	if row := globalCredRow(); row != nil {
+		t.Errorf("没有全局凭证时不应有全局行，实际 %+v", row)
+	}
+	// 存一套全局凭证 → 有全局行，id 固定 global，名字默认“全局凭证”，掩码不含完整值
+	const globalTok = "global-token-1234567890abcdef"
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: globalTok}); err != nil {
+		t.Fatal(err)
+	}
+	row := globalCredRow()
+	if row == nil {
+		t.Fatal("有全局凭证时应有全局行")
+	}
+	if row.ID != "global" || row.Name != "全局凭证" || row.Kind != "token" || !row.Global {
+		t.Errorf("全局行不对: %+v", row)
+	}
+	if strings.Contains(row.Hint, globalTok) {
+		t.Errorf("全局行掩码含完整凭证值: %q", row.Hint)
+	}
+	if row.Hint == "" {
+		t.Error("全局行掩码不应为空")
+	}
+	// 改显示名 → 行里跟着变
+	if err := setGlobalCredName("主号"); err != nil {
+		t.Fatalf("改全局显示名失败: %v", err)
+	}
+	if row := globalCredRow(); row == nil || row.Name != "主号" {
+		t.Errorf("改名后全局行名字不对: %+v", row)
+	}
+	// 删全局 → 行消失，token 文件也没了，续期再也取不到全局
+	if err := deleteGlobalCred(); err != nil {
+		t.Fatalf("删全局凭证失败: %v", err)
+	}
+	if row := globalCredRow(); row != nil {
+		t.Errorf("删全局后不应有全局行，实际 %+v", row)
+	}
+	if pathExists(lp.CFTokenFile) {
+		t.Error("删全局后 token 文件应该被清掉")
+	}
+	if _, _, _, err := resolveRenewCreds("a.example.com", ""); err == nil {
+		t.Error("删全局且无命名凭证时续期应该报错")
+	}
+	// 删后显示名重置回默认
+	if got := loadCredStore().globalDisplayName(); got != "全局凭证" {
+		t.Errorf("删全局后显示名应重置回默认，实际 %q", got)
+	}
+}
+
+func TestSaveGlobalCred(t *testing.T) {
+	lp, _ := setupPanel(t)
+	_ = lp
+	// 存进全局槽位 + 显示名
+	if err := saveGlobalCred(&cfCreds{Kind: "token", Token: "global-token-1234567890abcdef"}, "主号"); err != nil {
+		t.Fatalf("存全局凭证失败: %v", err)
+	}
+	if c := loadCFCreds(); c == nil || c.Token != "global-token-1234567890abcdef" {
+		t.Errorf("全局槽位里读回的凭证不对: %+v", c)
+	}
+	if row := globalCredRow(); row == nil || row.Name != "主号" {
+		t.Errorf("存全局后行名字不对: %+v", row)
+	}
+	// 名字撞已有命名凭证 → 拒绝
+	if _, err := addNamedCred(&namedCred{Name: "主站", Kind: "token", Token: "named-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveGlobalCred(&cfCreds{Kind: "token", Token: "other-token-1234567890abcdef"}, "主站"); err == nil {
+		t.Error("全局显示名撞已有命名凭证应该被拒绝")
+	}
+	// 反过来：新增命名凭证撞全局显示名 → 拒绝
+	if _, err := addNamedCred(&namedCred{Name: "主号", Kind: "token", Token: "third-token-1234567890abcdef"}); err == nil {
+		t.Error("命名凭证撞全局显示名应该被拒绝")
+	}
+	// 改名撞全局显示名 → 拒绝
+	if err := renameNamedCred(loadCredStore().Creds[0].ID, "主号"); err == nil {
+		t.Error("命名凭证改名撞全局显示名应该被拒绝")
+	}
+	// 改全局显示名撞命名凭证 → 拒绝
+	if err := setGlobalCredName("主站"); err == nil {
+		t.Error("全局显示名撞命名凭证应该被拒绝")
+	}
+	// 全局凭证文件 0600
+	st, err := os.Stat(lp.CFTokenFile)
+	if err != nil {
+		t.Fatalf("全局 token 文件不存在: %v", err)
+	}
+	if st.Mode().Perm() != 0600 {
+		t.Errorf("全局 token 文件权限应为 0600，实际 %o", st.Mode().Perm())
+	}
+}

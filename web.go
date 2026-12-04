@@ -164,8 +164,6 @@ const indexTemplate = `<!DOCTYPE html>
 
     <div class="bar" style="margin-top:22px">
       <h2>Cloudflare</h2>
-      <span class="spacer"></span>
-      <button id="cfEdit">设置凭证</button>
     </div>
     <div id="cfbox"></div>
   </section>
@@ -743,42 +741,6 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
-<div class="modal" id="cfcred">
-  <div class="sheet">
-    <div class="head">
-      <h2>Cloudflare 凭证</h2>
-      <span class="spacer"></span>
-      <button class="icon" data-close="cfcred" title="关闭">
-        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-      </button>
-    </div>
-    <div class="body">
-      <div class="hintline" id="cfHint"></div>
-      <label class="field" style="margin-top:10px"><span>认证方式</span>
-        <select id="cfKind">
-          <option value="token">API Token（推荐）</option>
-          <option value="global">Global API Key（邮箱 + Key）</option>
-        </select></label>
-      <div id="cfTokenWrap">
-        <label class="field"><span>API Token（保存后只显示前后四位）</span>
-          <input id="cfToken" type="password" autocomplete="new-password" spellcheck="false"></label>
-      </div>
-      <div id="cfGlobalWrap">
-        <label class="field"><span>Cloudflare 登录邮箱</span>
-          <input id="cfEmail" type="text" spellcheck="false" autocomplete="off"></label>
-        <label class="field"><span>Global API Key</span>
-          <input id="cfKey" type="password" autocomplete="new-password" spellcheck="false"></label>
-      </div>
-    </div>
-    <div class="foot">
-      <button class="danger" id="cfClear">删除凭证</button>
-      <span class="spacer"></span>
-      <button id="cfCancel">取消</button>
-      <button class="primary" id="cfSave">保存</button>
-    </div>
-  </div>
-</div>
-
 <div class="modal" id="cfcrednew">
   <div class="sheet">
     <div class="head">
@@ -792,6 +754,7 @@ const indexTemplate = `<!DOCTYPE html>
       <div class="hintline">多凭证各自起个名字（比如按域名：主站、副站），续期时按名字选，选后该域名以后默认用它。凭证只存本机，永不回传完整值。</div>
       <label class="field" style="margin-top:10px"><span>名字</span>
         <input id="ccnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
+      <label class="chk" style="margin-top:8px"><input type="checkbox" id="ccnGlobal"> 设为全局凭证（兜底，所有域名没选专属凭证时用它）</label>
       <label class="field"><span>认证方式</span>
         <select id="ccnKind">
           <option value="token">API Token（推荐）</option>

@@ -852,26 +852,35 @@ function renderCerts(){
 
 function renderCF(){
   const cf = infraState.cf || {};
-  const kind = cf.kind === 'global' ? 'Global API Key' : 'API Token';
   const store = infraState.cfCreds || {};
   const named = store.creds || [];
-  $('#cfbox').innerHTML = '<div class="card"><div class="top"><span class="name">Cloudflare</span>'
-    + (cf.configured ? tag(cf.valid === false ? 'bad' : 'ok', cf.valid === false ? '凭证无效' : '已配置')
-      : tag('', '未配置')) + '</div>'
-    + '<div class="sub">' + (cf.configured ? esc(cf.hint || kind) : '开 CDN、固定隧道、申请证书都需要它') + '</div>'
+  // 全局凭证行：优先后端给的 store.global；没有时按旧字段拼一个；
+  // 再没有时用 /api/cf 的状态（configured + hint）拼一个，保证全局凭证的掩码总能显示
+  let global = store.global || null;
+  if(!global && store.global_configured){
+    global = {id: 'global', name: '全局凭证', kind: store.global_kind || 'token', hint: store.global_hint || '', global: true};
+  }
+  if(!global && cf.configured){
+    global = {id: 'global', name: '全局凭证', kind: cf.kind || 'token', hint: cf.hint || '', global: true};
+  }
+  const rows = [];
+  if(global) rows.push(global);
+  rows.push(...named);
+  $('#cfbox').innerHTML = '<div class="card"><div class="top"><span class="name">设置凭证</span>'
+    + (cf.valid === false ? tag('bad', '凭证无效')
+      : rows.length ? tag('ok', '已配置 ' + rows.length + ' 个') : tag('', '未配置')) + '</div>'
+    + '<div class="sub">每个凭证起个名字（比如按域名），续期时按名字选，选后该域名以后默认用它；全局凭证仍可作兜底。</div>'
+    + '<div class="dlist" style="margin-top:9px">'
+    + (rows.map(c => '<div class="drow"><span class="grow">' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span></span>'
+      + (c.global ? tag('', '全局') : '')
+      + '<button data-cred="rename" data-id="' + esc(c.id) + '">修改</button>'
+      + '<button class="danger" data-cred="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
+      || '<div class="hintline">还没有凭证</div>')
+    + '</div><div class="acts"><button id="cfCredAdd">添加凭证</button></div>'
     + (cf.error ? '<div class="errline">' + esc(cf.error) + '</div>' : '')
     + ((cf.zones || []).length ? '<div class="sub">域名：' + esc((cf.zones || []).map(z => z.name).join('、')) + '</div>' : '')
     + ((cf.tunnels || []).length ? '<div class="sub">Tunnel：' + esc((cf.tunnels || []).map(t => t.name + '(' + (t.status || '?') + ')').join('、')) + '</div>' : '')
-    + '</div>'
-    + '<div class="card"><div class="top"><span class="name">多凭证</span>'
-    + tag('', named.length + ' 个') + '</div>'
-    + '<div class="sub">每个凭证起个名字（比如按域名），续期时按名字选，选后该域名以后默认用它；全局凭证仍可作兜底。</div>'
-    + '<div class="dlist" style="margin-top:9px">'
-    + (named.map(c => '<div class="drow"><span class="grow">' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span></span>'
-      + '<button data-cred="rename" data-id="' + esc(c.id) + '">改名</button>'
-      + '<button class="danger" data-cred="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
-      || '<div class="hintline">还没有命名凭证</div>')
-    + '</div><div class="acts"><button id="cfCredAdd">添加凭证</button></div></div>';
+    + '</div>';
   const addBtn = $('#cfCredAdd');
   if(addBtn) addBtn.onclick = () => openCredNew();
   document.querySelectorAll('#cfbox [data-cred]').forEach(b => {
@@ -882,7 +891,7 @@ function renderCF(){
   });
 }
 
-// ---- 多凭证管理 ----
+// ---- 凭证管理 ----
 function syncCredNewKind(){
   const token = $('#ccnKind').value === 'token';
   $('#ccnTokenWrap').hidden = !token;
@@ -895,25 +904,34 @@ function openCredNew(){
   $('#ccnToken').value = '';
   $('#ccnEmail').value = '';
   $('#ccnKey').value = '';
+  $('#ccnGlobal').checked = false;
   syncCredNewKind();
   openModal('cfcrednew');
 }
 async function submitCredNew(){
   const kind = $('#ccnKind').value;
-  const body = {action: 'add', name: $('#ccnName').value.trim(), kind};
+  const asGlobal = $('#ccnGlobal').checked;
+  const body = {action: 'add', name: $('#ccnName').value.trim(), kind, global: asGlobal};
   if(kind === 'token') body.token = $('#ccnToken').value.trim();
   else { body.email = $('#ccnEmail').value.trim(); body.key = $('#ccnKey').value.trim(); }
-  if(!body.name) return toast('先给凭证起个名字', true);
+  if(!body.name && !asGlobal) return toast('先给凭证起个名字', true);
   const d = await postJSON('/api/cf/creds', body);
   if(d.error) return toast(d.error, true);
   closeModal('cfcrednew');
-  toast('凭证已添加：' + body.name);
+  toast(asGlobal ? '全局凭证已保存' : '凭证已添加：' + body.name);
   loadInfra();
 }
+function credDisplayName(id){
+  const store = infraState.cfCreds || {};
+  if(id === 'global'){
+    if(store.global) return store.global.name || '全局凭证';
+    return '全局凭证';
+  }
+  const cur = (store.creds || []).find(c => c.id === id);
+  return cur ? cur.name : id;
+}
 async function renameCred(id){
-  const list = ((infraState.cfCreds || {}).creds || []);
-  const cur = list.find(c => c.id === id);
-  const name = window.prompt('给凭证改个名字', cur ? cur.name : '');
+  const name = window.prompt('给凭证改个名字', credDisplayName(id));
   if(name === null) return;
   const d = await postJSON('/api/cf/creds', {action: 'rename', id, name: (name || '').trim()});
   if(d.error) return toast(d.error, true);
@@ -921,9 +939,11 @@ async function renameCred(id){
   loadInfra();
 }
 async function deleteCred(id){
-  const list = ((infraState.cfCreds || {}).creds || []);
-  const cur = list.find(c => c.id === id);
-  if(!confirmBox('删除凭证「' + (cur ? cur.name : id) + '」？\n用它作默认的域名会改回用全局凭证。')) return;
+  const name = credDisplayName(id);
+  const msg = id === 'global'
+    ? '删除全局凭证「' + name + '」？\n它是所有域名的兜底，删掉后没有默认凭证的域名续期会失败。'
+    : '删除凭证「' + name + '」？\n用它作默认的域名会改回用全局凭证。';
+  if(!confirmBox(msg)) return;
   const d = await postJSON('/api/cf/creds', {action: 'delete', id});
   if(d.error) return toast(d.error, true);
   toast('已删除');
@@ -954,9 +974,10 @@ function renderRenewCreds(domain, store){
   const defaults = (store && store.defaults) || {};
   const defId = defaults[domain] || '';
   const global = store && store.global_configured;
+  const globalName = (store && store.global && store.global.name) || '全局凭证';
   let html = '';
   if(global){
-    html += '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value=""' + (defId === '' ? ' checked' : '') + '> 全局凭证 <span class="dim">' + esc(store.global_hint || '') + '</span>' + (defId === '' ? ' <span class="dim">（当前默认）</span>' : '') + '</label>';
+    html += '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value=""' + (defId === '' ? ' checked' : '') + '> ' + esc(globalName) + ' <span class="dim">' + esc(store.global_hint || '') + '</span>' + (defId === '' ? ' <span class="dim">（当前默认）</span>' : '') + '</label>';
   }
   html += named.map(c => '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value="' + esc(c.id) + '"' + (defId === c.id ? ' checked' : '') + '> ' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span>' + (defId === c.id ? ' <span class="dim">（当前默认）</span>' : '') + '</label>').join('');
   if(!named.length && !global){
@@ -1244,34 +1265,6 @@ async function submitCertIssue(){
   $('#ciLog').value = d.log || '';
   $('#ciLog').hidden = !d.log;
   toast('证书已签发：' + (d.cert && d.cert.domain || ''));
-  loadInfra(); loadNodes(true);
-}
-
-function openCFCred(){
-  $('#cfKind').value = (infraState.cf && infraState.cf.kind) || 'token';
-  $('#cfToken').value = '';
-  $('#cfEmail').value = (infraState.cf && infraState.cf.email) || '';
-  $('#cfKey').value = '';
-  $('#cfHint').textContent = (infraState.cf && infraState.cf.hint) || '还没有配置';
-  syncCFKind();
-  openModal('cfcred');
-}
-
-function syncCFKind(){
-  const token = $('#cfKind').value === 'token';
-  $('#cfTokenWrap').hidden = !token;
-  $('#cfGlobalWrap').hidden = token;
-}
-
-async function submitCFCred(){
-  const kind = $('#cfKind').value;
-  const body = {action: 'save', kind};
-  if(kind === 'token') body.token = $('#cfToken').value.trim();
-  else { body.email = $('#cfEmail').value.trim(); body.key = $('#cfKey').value.trim(); }
-  const d = await postJSON('/api/cf/cred', body);
-  if(d.error) return toast(d.error, true);
-  closeModal('cfcred');
-  toast('凭证已保存');
   loadInfra(); loadNodes(true);
 }
 
@@ -1652,17 +1645,6 @@ function initAdmin(){
   $('#certNew').onclick = openCertIssue;
   $('#ciCancel').onclick = () => closeModal('certnew');
   $('#ciGo').onclick = submitCertIssue;
-  $('#cfEdit').onclick = openCFCred;
-  $('#cfKind').onchange = syncCFKind;
-  $('#cfCancel').onclick = () => closeModal('cfcred');
-  $('#cfSave').onclick = submitCFCred;
-  $('#cfClear').onclick = async () => {
-    if(!confirmBox('删除本机保存的 Cloudflare 凭证？脚本那边也会跟着没有。')) return;
-    const d = await postJSON('/api/cf/cred', {action: 'delete'});
-    if(d.error) return toast(d.error, true);
-    closeModal('cfcred'); toast('已删除'); loadInfra();
-  };
-
   $('#ccnKind').onchange = syncCredNewKind;
   $('#ccnCancel').onclick = () => closeModal('cfcrednew');
   $('#ccnSave').onclick = submitCredNew;

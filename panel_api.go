@@ -271,10 +271,13 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"cert": item, "log": logs})
 }
 
-// handleCFCreds 管理命名凭证（多凭证，各自自定义名字）。
-// GET：列出凭证（只返回 id、名字、kind 与掩码，不返回凭证值）+ 各域名默认映射 + 全局凭证状态。
-// POST action=add：新增 {name, kind, token, email, key}；
-// POST action=rename：只改名 {id, name}；POST action=delete：删除 {id}。
+// handleCFCreds 管理凭证（统一列表：命名凭证 + 全局凭证行）。
+// GET：列出凭证（只返回 id、名字、kind 与掩码，不返回凭证值）+ 各域名默认映射
+// + 全局凭证行（global，没有全局凭证时为 null）。为兼容旧前端，仍保留
+// global_configured / global_kind / global_hint 三个字段。
+// POST action=add：新增 {name, kind, token, email, key}，global=true 时存进全局槽位；
+// POST action=rename：只改名 {id, name}，id="global" 时改全局显示名；
+// POST action=delete：删除 {id}，id="global" 时删全局凭证。
 func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if r.Method == http.MethodGet {
@@ -288,6 +291,9 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		if global != nil {
 			out["global_kind"] = global.Kind
 			out["global_hint"] = global.masked()
+			if row := globalCredRow(); row != nil {
+				out["global"] = row
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 		return
@@ -303,12 +309,33 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		Token  string `json:"token"`
 		Email  string `json:"email"`
 		Key    string `json:"key"`
+		Global bool   `json:"global"` // add 时为 true 表示存进全局槽位（兜底）
 	}
 	if !c.decode(&body) {
 		return
 	}
 	switch body.Action {
 	case "add":
+		if body.Global {
+			creds := &cfCreds{Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key}
+			if body.Kind == "" {
+				creds.Kind = "token"
+			}
+			if strings.TrimSpace(body.Name) == "" {
+				body.Name = "全局凭证"
+			}
+			if err := validateNamedCred(&namedCred{Name: body.Name, Kind: creds.Kind, Token: creds.Token, Email: creds.Email, Key: creds.Key}); err != nil {
+				c.fail(http.StatusBadRequest, "%s", err.Error())
+				return
+			}
+			if err := saveGlobalCred(creds, body.Name); err != nil {
+				c.fail(http.StatusBadRequest, "%s", err.Error())
+				return
+			}
+			recordOp("保存全局凭证", body.Name, nil)
+			c.ok(map[string]any{"cred": globalCredRow()})
+			return
+		}
 		p, err := addNamedCred(&namedCred{Name: body.Name, Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key})
 		if err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
@@ -317,6 +344,15 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		recordOp("添加凭证", body.Name, nil)
 		c.ok(map[string]any{"cred": p})
 	case "rename":
+		if body.ID == "global" {
+			if err := setGlobalCredName(body.Name); err != nil {
+				c.fail(http.StatusBadRequest, "%s", err.Error())
+				return
+			}
+			recordOp("凭证改名", body.Name, nil)
+			c.ok(nil)
+			return
+		}
 		if err := renameNamedCred(body.ID, body.Name); err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
 			return
@@ -324,6 +360,15 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		recordOp("凭证改名", body.Name, nil)
 		c.ok(nil)
 	case "delete":
+		if body.ID == "global" {
+			if err := deleteGlobalCred(); err != nil {
+				c.fail(http.StatusBadRequest, "%s", err.Error())
+				return
+			}
+			recordOp("删除凭证", "全局凭证", nil)
+			c.ok(nil)
+			return
+		}
 		if err := deleteNamedCred(body.ID); err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
 			return

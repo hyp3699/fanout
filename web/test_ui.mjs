@@ -264,12 +264,21 @@ assert(rnHTML.includes('全局凭证'), '续期弹窗列出全局凭证选项');
 // 空凭证时提示先加凭证
 ctx.renderRenewCreds('b.example.com', { creds: [], defaults: {}, global_configured: false });
 assert(el('#rnList').innerHTML.includes('还没有任何凭证'), '没有任何凭证时续期弹窗提示先加凭证');
-// 凭证设置里列出命名凭证
-ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true };
+// 凭证设置统一成一个“设置凭证”区：只一个添加凭证入口，每行有修改与删除
+ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true, global_kind: 'token', global_hint: 'Token 9abc…defg' };
 ctx.renderCF();
-assert(el('#cfbox').innerHTML.includes('多凭证'), '凭证设置里有多凭证区块');
-assert(el('#cfbox').innerHTML.includes('主站'), '凭证设置里列出命名凭证');
-assert(el('#cfbox').innerHTML.includes('添加凭证'), '凭证设置里有添加凭证入口');
+const cfHTML = el('#cfbox').innerHTML;
+assert(cfHTML.includes('设置凭证'), '凭证设置统一成一个设置凭证区');
+assert(!cfHTML.includes('多凭证'), '不再有单独的多凭证卡');
+assert((cfHTML.match(/添加凭证/g) || []).length === 1, '整个凭证区只有一个添加凭证入口');
+assert(cfHTML.includes('主站'), '凭证设置里列出命名凭证');
+assert(cfHTML.includes('全局'), '全局凭证作为列表里的一行出现');
+assert(cfHTML.includes('>修改<') && cfHTML.includes('>删除<'), '每行凭证有修改与删除按钮');
+// 静态检查：只剩一个加凭证入口，旧的全局凭证弹窗已删
+const webGo = fs.readFileSync('web.go', 'utf8');
+assert(!webGo.includes('id="cfEdit"'), '已删掉单独的设置凭证按钮');
+assert(!webGo.includes('id="cfcred"'), '已删掉旧的全局凭证弹窗');
+assert(webGo.includes('id="ccnGlobal"'), '添加凭证弹窗有设为全局凭证选项');
 
 // ---- 输入框黑底（静态检查 app.css） ----
 const css = fs.readFileSync('web/app.css', 'utf8');
