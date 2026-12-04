@@ -357,26 +357,13 @@ func singboxCheck() error {
 	return nil
 }
 
-// applySingboxReload 让 sing-box 用上新配置。托管模式（没有服务）时提示重启 fanout。
+// applySingboxReload 让 sing-box 用上新配置：只加载，绝不重启正在跑的进程。
+// 服务模式走 reloadSingboxService（systemctl reload 不行就直接 SIGHUP，
+// 进程没在跑时才 start）。托管模式（没有服务）时提示重启 fanout。
 func applySingboxReload() error {
 	lp := panelPaths()
-	switch detectService(singbox.Service) {
-	case "systemd":
-		if out, err := adminExec("systemctl", "reload", singbox.Service); err == nil {
-			return nil
-		} else if out2, err2 := adminExec("systemctl", "restart", singbox.Service); err2 == nil {
-			return nil
-		} else {
-			return fmt.Errorf("重载 sing-box 失败：%s%s", trimOut(out), trimOut(out2))
-		}
-	case "openrc":
-		if out, err := adminExec("rc-service", singbox.Service, "reload"); err == nil {
-			return nil
-		} else if _, err2 := adminExec("rc-service", singbox.Service, "restart"); err2 == nil {
-			return nil
-		} else {
-			return fmt.Errorf("重载 sing-box 失败：%s", trimOut(out))
-		}
+	if initSys := detectService(singbox.Service); initSys != "" {
+		return reloadSingboxService(singbox.Service, initSys)
 	}
 	// fanout 自己托管 sing-box 进程时，入站变化要重启一次让它重新读目录
 	if lp.Bin != "" {

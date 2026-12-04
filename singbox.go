@@ -341,25 +341,86 @@ func (r *singboxRunner) check() error {
 	return nil
 }
 
-// reload 让 sing-box 用上目录里的新配置。
-func (r *singboxRunner) reload(wantRunning bool) error {
-	switch r.initSys {
+// reloadSingboxService 只用加载（SIGHUP）让服务模式的 sing-box 用上新配置，绝不重启正在跑的进程。
+//
+// systemd：先 systemctl reload（unit 的 ExecReload 就是 kill -HUP $MAINPID）。
+// reload 失败时（比如 unit 是旧版、没有 ExecReload），直接给主进程发 SIGHUP；
+// 进程没在跑时才 systemctl start。openrc 同理。返回错误时进程没被重启，
+// 配置已写盘，需要手动起服务才生效。
+func reloadSingboxService(service, initSys string) error {
+	switch initSys {
 	case "systemd":
-		if err := cmdRun(exec.Command("systemctl", "reload", r.service)); err == nil {
+		if _, err := adminExec("systemctl", "reload", service); err == nil {
 			return nil
 		}
-		if out, err := cmdCombined(exec.Command("systemctl", "restart", r.service)); err != nil {
-			return fmt.Errorf("重启 %s 服务失败: %s", r.service, trimOutput(out))
+		if err := sighupSingboxProcess(service); err == nil {
+			return nil
 		}
-		return nil
+		if !singboxServiceRunning(service) {
+			if _, err := adminExec("systemctl", "start", service); err == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("重载 %s 失败（未重启，配置已写盘，手动 systemctl restart %s 生效）", service, service)
 	case "openrc":
-		if err := cmdRun(exec.Command("rc-service", r.service, "reload")); err == nil {
+		if _, err := adminExec("rc-service", service, "reload"); err == nil {
 			return nil
 		}
-		if out, err := cmdCombined(exec.Command("rc-service", r.service, "restart")); err != nil {
-			return fmt.Errorf("重启 %s 服务失败: %s", r.service, trimOutput(out))
+		if err := sighupSingboxProcess(service); err == nil {
+			return nil
 		}
-		return nil
+		if !singboxServiceRunning(service) {
+			if _, err := adminExec("rc-service", service, "start"); err == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("重载 %s 失败（未重启，配置已写盘，手动 rc-service %s restart 生效）", service, service)
+	}
+	return fmt.Errorf("未知的服务管理方式 %q", initSys)
+}
+
+// sighupSingboxProcess 直接给正在跑的 sing-box 主进程发 SIGHUP，让它重新读配置。
+// 先问 systemd 要 MainPID，拿不到就用 pidof 找。进程不存在时返回错误。
+func sighupSingboxProcess(service string) error {
+	if out, err := adminExec("systemctl", "show", service, "--property=MainPID", "--value"); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(out)); err == nil && pid > 0 {
+			if _, err := adminExec("kill", "-HUP", strconv.Itoa(pid)); err == nil {
+				return nil
+			}
+		}
+	}
+	if out, err := adminExec("pidof", "sing-box"); err == nil {
+		for _, f := range strings.Fields(out) {
+			if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
+				if _, err := adminExec("kill", "-HUP", strconv.Itoa(pid)); err == nil {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("找不到正在跑的 sing-box 进程")
+}
+
+// singboxServiceRunning 报告 sing-box 服务/进程是否在跑。
+func singboxServiceRunning(service string) bool {
+	if _, err := adminExec("systemctl", "is-active", "--quiet", service); err == nil {
+		return true
+	}
+	if _, err := adminExec("pidof", "sing-box"); err == nil {
+		return true
+	}
+	return false
+}
+
+// reload 让 sing-box 用上目录里的新配置。
+//
+// 服务模式只加载（SIGHUP），绝不重启正在跑的进程。自己托管的进程还是走
+// restart：托管的 sing-box 是 fanout 自己拉起的子进程，重拉才能让校验失败
+// 立刻暴露出来、触发回滚；SIGHUP  reload 失败时进程悄悄留在旧配置上，
+// 回滚逻辑就收不到信号。
+func (r *singboxRunner) reload(wantRunning bool) error {
+	if r.initSys != "" {
+		return reloadSingboxService(r.service, r.initSys)
 	}
 	if !wantRunning {
 		r.stop()
