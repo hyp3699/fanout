@@ -145,6 +145,10 @@ func parseNodeCSV(body string) ([]Node, error) {
 
 	r := csv.NewReader(strings.NewReader(strings.Join(kept, "\n")))
 	r.FieldsPerRecord = -1
+	// VPN Gate 的 CSV 里偶尔有没转义的双引号（比如 Operator/Message 里带 "），
+	// 严格模式会整个报 "bare \" in non-quoted-field"、节点列表全作废；
+	// LazyQuotes 只容忍这种脏引号，不影响正常解析。
+	r.LazyQuotes = true
 	records, err := r.ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("解析节点 CSV 失败: %w", err)
@@ -172,7 +176,8 @@ func parseNodeCSV(body string) ([]Node, error) {
 			return rec[i]
 		}
 		cfgB64 := get("OpenVPN_ConfigData_Base64")
-		if cfgB64 == "" || get("HostName") == "" {
+		// 关键字段缺失的行跳过（放宽引号不等于收坏行）
+		if cfgB64 == "" || get("HostName") == "" || get("IP") == "" || get("CountryShort") == "" {
 			continue
 		}
 		cfg, err := base64.StdEncoding.DecodeString(cfgB64)

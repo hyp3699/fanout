@@ -103,3 +103,30 @@ func TestFetchNodesMirrorDisabled(t *testing.T) {
 		t.Fatal("关掉反代后应该直接失败")
 	}
 }
+
+// VPN Gate 的 CSV 里偶尔有没转义的双引号（用户实测：line 55 附近 bare "），
+// 严格模式会整个报 parse error、节点池全空。LazyQuotes 下应正常解析出节点，
+// 且缺关键字段的行仍被跳过。
+func TestParseNodeCSVLazyQuotes(t *testing.T) {
+	cfg := base64.StdEncoding.EncodeToString([]byte("client\nremote 1.2.3.4 443\n"))
+	body := "*vpn_servers\n" +
+		"#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\n" +
+		"quoted-node,1.2.3.4,100,20,10000000,Japan,JP,3,1,1,1,2,op,free \"vpn\" service," + cfg + "\n" +
+		"good-node,5.6.7.8,100,20,10000000,Hungary,HU,3,1,1,1,2,op,," + cfg + "\n" +
+		"bad-noip,,100,20,10000000,Thailand,TH,3,1,1,1,2,op,," + cfg + "\n" +
+		"bad-nocfg,9.9.9.9,100,20,10000000,Thailand,TH,3,1,1,1,2,op,,\n" +
+		"*\n"
+	nodes, err := parseNodeCSV(body)
+	if err != nil {
+		t.Fatalf("含 bare \" 的 CSV 应能解析，实际报错: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("应解析出 2 个节点（带引号的行与正常行），实际 %d 个: %+v", len(nodes), nodes)
+	}
+	if nodes[0].HostName != "quoted-node" || nodes[0].CountryCode != "JP" {
+		t.Errorf("带引号的行解析不对: %+v", nodes[0])
+	}
+	if nodes[1].HostName != "good-node" || nodes[1].CountryCode != "HU" {
+		t.Errorf("正常行解析不对: %+v", nodes[1])
+	}
+}
