@@ -1160,7 +1160,7 @@ function renderSystem(){
       if(p.tcp) protos.push('TCP');
       if(p.udp) protos.push('UDP');
       const mode = fwIPModeText(p);
-      return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (mode ? ' · ' + esc(mode) : '') + '</span></span>'
+      return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (mode ? ' · ' + esc(mode) : '') + (p.process ? ' · ' + esc(p.process) : '') + '</span></span>'
         + tag('ok', '已放行')
         + '<button data-fwmanage="' + p.port + '">管理</button></div>';
     }).join('') || '<div class="hintline">还没有放行的端口</div>')
@@ -1358,7 +1358,7 @@ function renderFwAllow(d){
     if(p.tcp) protos.push('TCP');
     if(p.udp) protos.push('UDP');
     const src = p.source === 'ss' ? '监听中' : p.source === 'sing-box' ? '入站' : '监听中+入站';
-    return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (p.tag ? ' · ' + esc(p.tag) : '') + ' · ' + src + '</span></span>'
+    return '<div class="drow"><span class="grow">:' + p.port + ' <span class="dim">' + protos.join('+') + (p.tag ? ' · ' + esc(p.tag) : '') + ' · ' + src + (p.process ? ' · ' + esc(p.process) : '') + '</span></span>'
       + '<button data-fwallow="' + p.port + '" data-proto="' + protos.join(',').toLowerCase() + '">放行</button></div>';
   }).join('');
   $('#fwabody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>监听中未放行的端口</h3>'

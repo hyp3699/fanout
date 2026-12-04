@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,9 @@ type certItem struct {
 	SelfSign  bool     `json:"self_signed"`
 	DNSNames  []string `json:"dns_names"`
 	Issuer    string   `json:"issuer"`
-	UsedBy    []string `json:"used_by"` // 哪些入站 / Nginx 站点在用
+	IssuerOrg string   `json:"issuer_org,omitempty"` // 签发者的 Organization（如 Let's Encrypt）
+	KeyEC     bool     `json:"key_ec,omitempty"`     // 叶子证书是不是 ECDSA 密钥（acme.sh 的 _ecc 配置对应它）
+	UsedBy    []string `json:"used_by"`              // 哪些入站 / Nginx 站点在用
 	HasKey    bool     `json:"has_key"`
 	Renewable bool     `json:"renewable"` // 能不能一键续期
 	RenewTip  string   `json:"renew_tip"` // 不能续期时的原因
@@ -134,6 +137,8 @@ func listCerts() []certItem {
 				item.SelfSign = info.selfSigned
 				item.DNSNames = info.dnsNames
 				item.Issuer = info.issuer
+				item.IssuerOrg = info.issuerOrg
+				item.KeyEC = info.keyEC
 			}
 			if kind, tip := certIssueKind(item); kind == "unknown" {
 				item.Renewable = false
@@ -159,6 +164,8 @@ type certDetails struct {
 	selfSigned bool
 	dnsNames   []string
 	issuer     string
+	issuerOrg  string
+	keyEC      bool
 }
 
 // readCertInfo 解析 PEM 证书。读不出来返回 nil（界面显示读取失败）。
@@ -180,7 +187,17 @@ func readCertInfo(path string) *certDetails {
 		selfSigned: cert.RawIssuer != nil && string(cert.RawIssuer) == string(cert.RawSubject),
 		dnsNames:   cert.DNSNames,
 		issuer:     cert.Issuer.CommonName,
+		issuerOrg:  firstOrg(cert.Issuer.Organization),
+		keyEC:      cert.PublicKeyAlgorithm == x509.ECDSA,
 	}
+}
+
+// firstOrg 取 Organization 列表的第一个（没有返回 ""）。
+func firstOrg(orgs []string) string {
+	if len(orgs) == 0 {
+		return ""
+	}
+	return orgs[0]
 }
 
 // certUsedBy 扫 sing-box 配置与 Nginx 配置，找出引用这个证书文件的地方。
@@ -254,30 +271,49 @@ func certIssueKind(item certItem) (kind, tip string) {
 	if strings.Contains(strings.ToLower(item.Issuer), "cloudflare origin") {
 		return "origin_ca", ""
 	}
-	if acmeKnowsDomain(item.Domain) || isLetsEncryptIssuer(item.Issuer) {
+	if acmeKnowsDomain(item.Domain) || isLetsEncryptIssuer(item.Issuer, item.IssuerOrg) {
 		return "acme", ""
 	}
 	return "unknown", "无法判断签发方式（不是自签、Origin CA，也不在 acme.sh 里）"
 }
 
-// acmeKnowsDomain 检查 acme.sh 有没有这个域名的配置目录。
-func acmeKnowsDomain(domain string) bool {
+// acmeCertDir 找 acme.sh 里这个域名的配置目录。
+// ECC 证书的目录名带 _ecc 后缀（如 example.com_ecc），RSA 的不带；
+// 任一存在即算认识，返回目录与是不是 ECC。
+func acmeCertDir(domain string) (dir string, ecc bool, ok bool) {
 	lp := panelPaths()
 	home := filepath.Dir(lp.AcmeSh)
-	return pathExists(filepath.Join(home, domain))
+	if d := filepath.Join(home, domain+"_ecc"); pathExists(d) {
+		return d, true, true
+	}
+	if d := filepath.Join(home, domain); pathExists(d) {
+		return d, false, true
+	}
+	return "", false, false
 }
 
-// isLetsEncryptIssuer 签发者是不是 Let's Encrypt（中间证书或根）。
-func isLetsEncryptIssuer(issuer string) bool {
-	low := strings.ToLower(issuer)
+// acmeKnowsDomain 检查 acme.sh 有没有这个域名的配置目录（RSA 或 _ecc 都算）。
+func acmeKnowsDomain(domain string) bool {
+	_, _, ok := acmeCertDir(domain)
+	return ok
+}
+
+// leIntermediateRe 是 Let's Encrypt 中间证书的通用形式：R/E/YE + 数字。
+// 中间证书会换代（R3、R10、E5、YE1、YE2……），不要再硬编码名单。
+var leIntermediateRe = regexp.MustCompile(`^(?i)(R|E|YE)[0-9]+$`)
+
+// isLetsEncryptIssuer 签发者是不是 Let's Encrypt。
+// 判据（任一命中即算）：签发者 Organization 含 "Let's Encrypt"；
+// 签发者 CN 含 "Let's Encrypt"；CN 是 LE 中间证书名（R/E/YE + 数字）。
+func isLetsEncryptIssuer(cn, org string) bool {
+	if strings.Contains(strings.ToLower(org), "let's encrypt") {
+		return true
+	}
+	low := strings.ToLower(cn)
 	if strings.Contains(low, "let's encrypt") {
 		return true
 	}
-	switch strings.TrimSpace(issuer) {
-	case "E5", "E6", "E7", "E8", "E9", "R10", "R11", "R12", "R13", "R14":
-		return true
-	}
-	return false
+	return leIntermediateRe.MatchString(strings.TrimSpace(cn))
 }
 
 // generateSelfSignedForDomain 给指定域名造一张 10 年自签证书（EC P-256）。
@@ -369,7 +405,17 @@ func renewAcmeCert(item *certItem, log *strings.Builder) error {
 	if err != nil {
 		return err
 	}
+	// ECC 证书在 acme.sh 里的配置目录是 <域名>_ecc，--renew/--installcert 都要加 --ecc
+	// 才会去那个目录找配置；不加会去 <域名>/（RSA 目录）找，找不到就失败。
+	// 以 acme.sh 配置目录的后缀为准；没有配置目录时以证书密钥类型为准。
+	_, ecc, ok := acmeCertDir(item.Domain)
+	if !ok {
+		ecc = item.KeyEC
+	}
 	args := []string{"--renew", "-d", item.Domain, "--force"}
+	if ecc {
+		args = append(args, "--ecc")
+	}
 	if !isIP {
 		args = append(args, "--dns", "dns_cf")
 	}
@@ -378,11 +424,15 @@ func renewAcmeCert(item *certItem, log *strings.Builder) error {
 	if err != nil {
 		return fmt.Errorf("acme.sh 续期失败: %s", tailLines(trimOut(out), 5))
 	}
-	out, err = runWithTimeout(env, 120*time.Second, acme,
-		"--installcert", "-d", item.Domain, "--ecc",
+	installArgs := []string{"--installcert", "-d", item.Domain}
+	if ecc {
+		installArgs = append(installArgs, "--ecc")
+	}
+	installArgs = append(installArgs,
 		"--key-file", item.KeyPath,
 		"--fullchain-file", item.CertPath,
 		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true")
+	out, err = runWithTimeout(env, 120*time.Second, acme, installArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return fmt.Errorf("证书安装失败")

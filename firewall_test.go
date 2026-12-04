@@ -327,3 +327,104 @@ func TestListeningUnallowed(t *testing.T) {
 		t.Errorf("sing-box 入站 23457 应该列出: %+v", p)
 	}
 }
+
+// TestSSHPortExcluded：SSH 端口不出现在已放行列表与未放行列表里。
+// sshd 在 ss 里监听 22，sshd_config 里写了 Port 2222（注释掉的 #Port 22 不算）。
+func TestSSHPortExcluded(t *testing.T) {
+	lp, fake := setupFwTest(t,
+		"\t\ttcp dport 22 accept comment \"ScriptManaged\"\n"+
+			"\t\ttcp dport 2222 accept comment \"ScriptManaged\"\n"+
+			"\t\ttcp dport 443 accept comment \"ScriptManaged\"\n",
+		"\t\ttcp dport 22 accept comment \"ScriptManaged\" # handle 5\n")
+	writeTestNode(t, lp, "vless-ws-1.json", vlessWSSample)
+	oldConf := sshdConfigPath
+	sshdConfigPath = filepath.Join(t.TempDir(), "sshd_config")
+	if err := os.WriteFile(sshdConfigPath, []byte("#Port 22\nPort 2222\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sshdConfigPath = oldConf })
+	fake.out["ss -lntup"] = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:((\"sing-box\",pid=200,fd=5))\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* users:((\"sshd\",pid=100,fd=4))\n"
+	allowed := listAllowedPorts()
+	byPort := map[int]allowedPort{}
+	for _, p := range allowed {
+		byPort[p.Port] = p
+	}
+	if _, ok := byPort[22]; ok {
+		t.Error("SSH 端口 22 不该出现在已放行列表")
+	}
+	if _, ok := byPort[2222]; ok {
+		t.Error("sshd_config 里的 SSH 端口 2222 不该出现在已放行列表")
+	}
+	if p, ok := byPort[443]; !ok {
+		t.Error("443 应该在已放行列表")
+	} else if p.Process != "sing-box" {
+		t.Errorf("443 的监听程序应该是 sing-box，实际 %q", p.Process)
+	}
+	list, _ := listeningUnallowed()
+	for _, p := range list {
+		if p.Port == 22 || p.Port == 2222 {
+			t.Errorf("SSH 端口 %d 不该出现在未放行列表", p.Port)
+		}
+	}
+}
+
+// TestListeningProcess：每行端口带上监听程序名；只在 sing-box 入站里出现时填 sing-box；
+// ss 没给进程信息时填空，不报错。
+func TestListeningProcess(t *testing.T) {
+	lp, fake := setupFwTest(t,
+		"\t\ttcp dport 443 accept comment \"ScriptManaged\"\n",
+		"\t\ttcp dport 443 accept comment \"ScriptManaged\" # handle 5\n")
+	writeTestNode(t, lp, "vless-ws-1.json", vlessWSSample)
+	oldConf := sshdConfigPath
+	sshdConfigPath = filepath.Join(t.TempDir(), "sshd_config")
+	if err := os.WriteFile(sshdConfigPath, []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sshdConfigPath = oldConf })
+	fake.out["ss -lntup"] = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:((\"sing-box\",pid=100,fd=5))\n" +
+		"udp UNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:((\"systemd-resolve\",pid=200,fd=6))\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:9999 0.0.0.0:*\n"
+	list, _ := listeningUnallowed()
+	byPort := map[int]listeningPort{}
+	for _, p := range list {
+		byPort[p.Port] = p
+	}
+	if p, ok := byPort[8443]; !ok || p.Process != "sing-box" {
+		t.Errorf("8443 的监听程序应该是 sing-box，实际 %+v", p)
+	}
+	if p, ok := byPort[53]; !ok || p.Process != "systemd-resolve" {
+		t.Errorf("53 的监听程序应该是 systemd-resolve，实际 %+v", p)
+	}
+	if p, ok := byPort[9999]; !ok || p.Process != "" {
+		t.Errorf("ss 没给进程信息时 Process 应该为空，实际 %+v", p)
+	}
+	if p, ok := byPort[23457]; !ok || p.Process != "sing-box" || p.Source != "sing-box" {
+		t.Errorf("只在 sing-box 入站里出现的 23457 监听程序应该是 sing-box，实际 %+v", p)
+	}
+}
+
+// TestCloseSSHRejected：关闭 SSH 端口直接拒绝，不动规则。
+func TestCloseSSHRejected(t *testing.T) {
+	_, fake := setupFwTest(t, "", "")
+	oldConf := sshdConfigPath
+	sshdConfigPath = filepath.Join(t.TempDir(), "sshd_config")
+	if err := os.WriteFile(sshdConfigPath, []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sshdConfigPath = oldConf })
+	fake.out["ss -lntup"] = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"
+	if err := closePortProto(22, "both"); err == nil || !strings.Contains(err.Error(), "SSH") {
+		t.Errorf("关闭 SSH 端口应该明确拒绝，实际: %v", err)
+	}
+	if fake.has("nft delete rule") {
+		t.Error("拒绝关闭 SSH 端口时不该删任何规则")
+	}
+	if err := closePortProto(443, "both"); err != nil {
+		t.Errorf("关闭普通端口不该被 SSH 保护拦住，实际: %v", err)
+	}
+}

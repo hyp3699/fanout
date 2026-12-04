@@ -200,11 +200,12 @@ type ipRestrict struct {
 
 // allowedPort 是一组已放行端口（按端口分组）。
 type allowedPort struct {
-	Port  int        `json:"port"`
-	TCP   bool       `json:"tcp"`
-	UDP   bool       `json:"udp"`
-	TCPIP ipRestrict `json:"tcp_ip"`
-	UDPIP ipRestrict `json:"udp_ip"`
+	Port    int        `json:"port"`
+	TCP     bool       `json:"tcp"`
+	UDP     bool       `json:"udp"`
+	TCPIP   ipRestrict `json:"tcp_ip"`
+	UDPIP   ipRestrict `json:"udp_ip"`
+	Process string     `json:"process"` // 监听该端口的程序名（ss 看到的；取不到为空）
 }
 
 // cdnVendor 是一家 CDN 的两个集合。
@@ -430,9 +431,153 @@ func parseAllowedPorts(chain string) []allowedPort {
 	return out
 }
 
-// listAllowedPorts 列出 script_input 链里已放行的全部端口。
+// listAllowedPorts 列出 script_input 链里已放行的全部端口（SSH 端口除外，怕误关断连）。
 func listAllowedPorts() []allowedPort {
-	return parseAllowedPorts(nftChain("inet filter script_input"))
+	out := parseAllowedPorts(nftChain("inet filter script_input"))
+	listeners, _ := ssListeners()
+	ssh := map[int]bool{}
+	for _, p := range sshPortsFrom(listeners) {
+		ssh[p] = true
+	}
+	var kept []allowedPort
+	for _, ap := range out {
+		if ssh[ap.Port] {
+			continue
+		}
+		ap.Process = combineProcess(listeners["tcp:"+strconv.Itoa(ap.Port)], listeners["udp:"+strconv.Itoa(ap.Port)], ap.TCP, ap.UDP)
+		kept = append(kept, ap)
+	}
+	return kept
+}
+
+// ---- ss 监听表：端口 → 进程名；SSH 端口判定 ----
+
+var ssProcRe = regexp.MustCompile(`users:\(\("([^"]+)"`)
+
+// sshdConfigPath 是 sshd 配置文件路径（测试可改到临时文件）。
+var sshdConfigPath = "/etc/ssh/sshd_config"
+
+// ssListeners 读 ss 监听表，返回 "tcp:端口"/"udp:端口" → 进程名（取不到为空串）。
+// 优先用 ss -lntup（带进程），失败回退 ss -lntu（只有端口）；ss 没有或两次都失败返回 ok=false。
+func ssListeners() (map[string]string, bool) {
+	if !haveCmd("ss") {
+		return nil, false
+	}
+	out, err := adminExec("ss", "-lntup")
+	if err != nil {
+		out, err = adminExec("ss", "-lntu")
+		if err != nil {
+			return nil, false
+		}
+	}
+	m := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 5 {
+			continue
+		}
+		var proto string
+		switch f[0] {
+		case "tcp":
+			proto = "tcp"
+		case "udp":
+			proto = "udp"
+		default:
+			continue
+		}
+		local := f[4]
+		i := strings.LastIndex(local, ":")
+		if i < 0 {
+			continue
+		}
+		p, err := strconv.Atoi(local[i+1:])
+		if err != nil || !validPort(p) {
+			continue
+		}
+		proc := ""
+		if mm := ssProcRe.FindStringSubmatch(line); mm != nil {
+			proc = mm[1]
+		}
+		key := proto + ":" + strconv.Itoa(p)
+		if cur, ok := m[key]; !ok || cur == "" {
+			m[key] = proc
+		}
+	}
+	return m, true
+}
+
+// sshPortsFrom 从监听表与 sshd 配置里找 SSH 端口：
+// 监听表里进程名是 sshd 的端口，加上 sshd_config 里 Port 指定的端口；
+// 两边都没有默认 22。
+func sshPortsFrom(listeners map[string]string) []int {
+	set := map[int]bool{}
+	for key, proc := range listeners {
+		if proc != "sshd" {
+			continue
+		}
+		if i := strings.LastIndex(key, ":"); i >= 0 {
+			if p, err := strconv.Atoi(key[i+1:]); err == nil && validPort(p) {
+				set[p] = true
+			}
+		}
+	}
+	if blob, err := os.ReadFile(sshdConfigPath); err == nil {
+		for _, line := range strings.Split(string(blob), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			f := strings.Fields(line)
+			if len(f) >= 2 && strings.EqualFold(f[0], "Port") {
+				if p, err := strconv.Atoi(f[1]); err == nil && validPort(p) {
+					set[p] = true
+				}
+			}
+		}
+	}
+	if len(set) == 0 {
+		return []int{22}
+	}
+	out := make([]int, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// sshPorts 返回本机 SSH 端口（ss 监听 + sshd_config，默认 22）。
+func sshPorts() []int {
+	listeners, _ := ssListeners()
+	return sshPortsFrom(listeners)
+}
+
+// isSSHPort 判断一个端口是不是 SSH 端口（不能在面板里关闭/改 IP 限制）。
+func isSSHPort(port int) bool {
+	for _, p := range sshPorts() {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
+// combineProcess 合并同一端口 TCP/UDP 两个监听进程：相同只显示一次，
+// 不同用 " / " 连接，都没有返回 ""。
+func combineProcess(tcpProc, udpProc string, hasTCP, hasUDP bool) string {
+	var names []string
+	seen := map[string]bool{}
+	for _, item := range []struct {
+		name string
+		ok   bool
+	}{{tcpProc, hasTCP}, {udpProc, hasUDP}} {
+		if !item.ok || item.name == "" || seen[item.name] {
+			continue
+		}
+		seen[item.name] = true
+		names = append(names, item.name)
+	}
+	return strings.Join(names, " / ")
 }
 
 // nftablesConfPath 是持久化规则集的文件路径（测试可改到临时目录）。
@@ -733,9 +878,13 @@ func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error 
 }
 
 // closePortProto 关闭端口的指定协议（删掉对应放行规则），失败回滚。
+// SSH 端口拒绝关闭（怕断连）。
 func closePortProto(port int, proto string) error {
 	if !validPort(port) {
 		return fmt.Errorf("端口无效: %d", port)
+	}
+	if isSSHPort(port) {
+		return fmt.Errorf("SSH 端口 %d 不能关闭，怕断连", port)
 	}
 	protos, err := parseProtoList(proto)
 	if err != nil {
@@ -764,15 +913,16 @@ func closePortProto(port int, proto string) error {
 
 // listeningPort 是监听中未放行的端口。
 type listeningPort struct {
-	Port   int    `json:"port"`
-	TCP    bool   `json:"tcp"`
-	UDP    bool   `json:"udp"`
-	Tag    string `json:"tag"`    // sing-box 入站名（如果有）
-	Source string `json:"source"` // ss | sing-box | both
+	Port    int    `json:"port"`
+	TCP     bool   `json:"tcp"`
+	UDP     bool   `json:"udp"`
+	Tag     string `json:"tag"`     // sing-box 入站名（如果有）
+	Source  string `json:"source"`  // ss | sing-box | both
+	Process string `json:"process"` // 监听该端口的程序名（ss 看到的；只在 sing-box 入站里出现时填 sing-box；取不到为空）
 }
 
 // listeningUnallowed 列出监听中但还没放行的端口（ss 监听 + sing-box 入站，去掉已放行的）。
-// 第二个返回值是 ss 是否可用。
+// SSH 端口不列出（怕误关断连）。第二个返回值是 ss 是否可用。
 func listeningUnallowed() ([]listeningPort, bool) {
 	allowed := map[int]map[string]bool{}
 	for _, ap := range listAllowedPorts() {
@@ -809,35 +959,20 @@ func listeningUnallowed() ([]listeningPort, bool) {
 			lp.Tag = tag
 		}
 	}
-	ssOK := false
-	if haveCmd("ss") {
-		if out, err := adminExec("ss", "-lntu"); err == nil {
-			ssOK = true
-			for _, line := range strings.Split(out, "\n") {
-				f := strings.Fields(line)
-				if len(f) < 5 {
-					continue
-				}
-				var proto string
-				switch f[0] {
-				case "tcp":
-					proto = "tcp"
-				case "udp":
-					proto = "udp"
-				default:
-					continue
-				}
-				local := f[4]
-				i := strings.LastIndex(local, ":")
-				if i < 0 {
-					continue
-				}
-				p, err := strconv.Atoi(local[i+1:])
-				if err != nil || !validPort(p) {
-					continue
-				}
-				add(p, proto, "ss", "")
+	listeners, ssOK := ssListeners()
+	procByKey := map[string]string{}
+	if ssOK {
+		for key, proc := range listeners {
+			parts := strings.SplitN(key, ":", 2)
+			if len(parts) != 2 {
+				continue
 			}
+			p, err := strconv.Atoi(parts[1])
+			if err != nil || !validPort(p) {
+				continue
+			}
+			add(p, parts[0], "ss", "")
+			procByKey[key] = proc
 		}
 	}
 	if nodes, err := listNodes(); err == nil {
@@ -857,8 +992,15 @@ func listeningUnallowed() ([]listeningPort, bool) {
 			}
 		}
 	}
+	ssh := map[int]bool{}
+	for _, p := range sshPortsFrom(listeners) {
+		ssh[p] = true
+	}
 	var out []listeningPort
 	for port, lp := range found {
+		if ssh[port] {
+			continue
+		}
 		if allowed[port]["tcp"] {
 			lp.TCP = false
 		}
@@ -867,6 +1009,12 @@ func listeningUnallowed() ([]listeningPort, bool) {
 		}
 		if !lp.TCP && !lp.UDP {
 			continue
+		}
+		if lp.Source == "sing-box" {
+			// 只在 sing-box 入站里出现、ss 没看到的，监听者就是 sing-box
+			lp.Process = "sing-box"
+		} else {
+			lp.Process = combineProcess(procByKey["tcp:"+strconv.Itoa(port)], procByKey["udp:"+strconv.Itoa(port)], lp.TCP, lp.UDP)
 		}
 		out = append(out, *lp)
 	}

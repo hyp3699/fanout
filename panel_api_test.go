@@ -182,6 +182,35 @@ func TestSystemAPIAndOpLog(t *testing.T) {
 	}
 }
 
+// TestFirewallSSHGuard：HTTP 层关闭/改 SSH 端口的 IP 限制直接拒绝。
+func TestFirewallSSHGuard(t *testing.T) {
+	_, fake := setupPanel(t)
+	fakeNftChains(t, fake, "", "", fwTestInputChain, fwTestRuleset)
+	oldConf := nftablesConfPath
+	nftablesConfPath = filepath.Join(t.TempDir(), "nftables.conf")
+	t.Cleanup(func() { nftablesConfPath = oldConf })
+	oldSSHD := sshdConfigPath
+	sshdConfigPath = filepath.Join(t.TempDir(), "sshd_config")
+	if err := os.WriteFile(sshdConfigPath, []byte(""), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sshdConfigPath = oldSSHD })
+	fake.out["ss -lntup"] = "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n" +
+		"tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=100,fd=3))\n"
+	mux := newAdminMux()
+	_, out := callAPI(t, mux, http.MethodPost, "/api/firewall", `{"action":"close","port":22,"proto":"both"}`)
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "SSH") {
+		t.Errorf("关闭 SSH 端口应该明确拒绝，实际: %+v", out)
+	}
+	_, out = callAPI(t, mux, http.MethodPost, "/api/firewall", `{"action":"setip","port":22,"proto":"tcp","ip_mode":"cdn","cdn":["cloudflare"]}`)
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "SSH") {
+		t.Errorf("改 SSH 端口 IP 限制应该明确拒绝，实际: %+v", out)
+	}
+	if fake.has("nft delete rule") {
+		t.Error("拒绝 SSH 操作时不该删任何规则")
+	}
+}
+
 func TestCFAPINotConfigured(t *testing.T) {
 	lp, _ := setupPanel(t)
 	mux := newAdminMux()

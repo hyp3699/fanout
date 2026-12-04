@@ -147,14 +147,24 @@ func TestDeleteCertMovesToTrash(t *testing.T) {
 
 // makeCAIssuedCert 造一张由指定签发者签发的证书（叶子），返回 PEM。
 func makeCAIssuedCert(t *testing.T, domain, caName string) ([]byte, []byte) {
+	return makeCAIssuedCertOrg(t, domain, caName, "")
+}
+
+// makeCAIssuedCertOrg 与 makeCAIssuedCert 一样，但 CA 主题里带 Organization
+// （用来造签发者 O=Let's Encrypt、CN=YE1/YE2 这样的真实中间证书）。
+func makeCAIssuedCertOrg(t *testing.T, domain, caName, caOrg string) ([]byte, []byte) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	caSubject := pkix.Name{CommonName: caName}
+	if caOrg != "" {
+		caSubject.Organization = []string{caOrg}
+	}
 	caTpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: caName},
+		Subject:               caSubject,
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
 		IsCA:                  true,
@@ -223,15 +233,24 @@ func TestCertIssueKind(t *testing.T) {
 		{certItem{Issuer: "R10"}, "acme"},
 		{certItem{Issuer: "E5"}, "acme"},
 		{certItem{Issuer: "Let's Encrypt Authority X3"}, "acme"},
+		// 新的 YE 系列中间证书（用户实测：YE1、YE2，O=Let's Encrypt）
+		{certItem{Issuer: "YE1", IssuerOrg: "Let's Encrypt"}, "acme"},
+		{certItem{Issuer: "YE2", IssuerOrg: "Let's Encrypt"}, "acme"},
+		{certItem{Issuer: "YE2"}, "acme"},  // 只有 CN 也认（通用形式 R/E/YE + 数字）
+		{certItem{Issuer: "YE10"}, "acme"}, // 未来新出的中间证书
+		{certItem{Issuer: "R3"}, "acme"},   // 老中间证书也不再漏
+		{certItem{Issuer: "R15"}, "acme"},
+		{certItem{Issuer: "E10"}, "acme"},
+		{certItem{Issuer: "Some CA", IssuerOrg: "Let's Encrypt"}, "acme"}, // 只有 O 也认
 		{certItem{Issuer: "Some Other CA"}, "unknown"},
 		{certItem{Issuer: ""}, "unknown"},
 	}
 	for _, c := range cases {
 		if got, _ := certIssueKind(c.item); got != c.want {
-			t.Errorf("签发者 %q 应该识别为 %s，实际 %s", c.item.Issuer, c.want, got)
+			t.Errorf("签发者 CN=%q O=%q 应该识别为 %s，实际 %s", c.item.Issuer, c.item.IssuerOrg, c.want, got)
 		}
 	}
-	// acme.sh 配置目录存在时也算 acme
+	// acme.sh 配置目录存在时也算 acme（RSA 目录与 _ecc 目录都算）
 	lp, _ := setupPanel(t)
 	acmeHome := filepath.Dir(lp.AcmeSh)
 	if err := os.MkdirAll(filepath.Join(acmeHome, "node.example.com"), 0755); err != nil {
@@ -239,6 +258,33 @@ func TestCertIssueKind(t *testing.T) {
 	}
 	if got, _ := certIssueKind(certItem{Domain: "node.example.com", Issuer: "Some Other CA"}); got != "acme" {
 		t.Errorf("acme.sh 有配置目录时应该识别为 acme，实际 %s", got)
+	}
+	if err := os.MkdirAll(filepath.Join(acmeHome, "ecc.example.com_ecc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := certIssueKind(certItem{Domain: "ecc.example.com", Issuer: "Some Other CA"}); got != "acme" {
+		t.Errorf("acme.sh 有 _ecc 配置目录时应该识别为 acme，实际 %s", got)
+	}
+}
+
+// TestListCertsYE2Renewable 用一张真实证书（签发者 O=Let's Encrypt、CN=YE2）
+// 走 listCerts，验证面板会把它标为可续期（用户实测的场景）。
+func TestListCertsYE2Renewable(t *testing.T) {
+	lp, _ := setupPanel(t)
+	certPEM, keyPEM := makeCAIssuedCertOrg(t, "ye.example.com", "YE2", "Let's Encrypt")
+	writeTestCertDir(t, lp, "ye.example.com", certPEM, keyPEM)
+	list := listCerts()
+	if len(list) != 1 {
+		t.Fatalf("应该列出 1 张证书，实际 %d", len(list))
+	}
+	if !list[0].Renewable {
+		t.Errorf("YE2 + O=Let's Encrypt 的证书应该可续期: %+v", list[0])
+	}
+	if list[0].Issuer != "YE2" || list[0].IssuerOrg != "Let's Encrypt" {
+		t.Errorf("签发者信息不对: %+v", list[0])
+	}
+	if !list[0].KeyEC {
+		t.Error("这张测试证书是 ECDSA 密钥，应该标为 KeyEC")
 	}
 }
 
@@ -366,11 +412,49 @@ func TestRenewAcme(t *testing.T) {
 	if !strings.Contains(string(logBlob), "--renew -d acme.example.com --force") {
 		t.Errorf("应该调 --renew --force，实际调用：%s", logBlob)
 	}
+	if strings.Contains(string(logBlob), "--ecc") {
+		t.Errorf("RSA 配置目录（不带 _ecc）续期时不该加 --ecc，实际调用：%s", logBlob)
+	}
 	if !strings.Contains(string(logBlob), "--installcert -d acme.example.com") {
 		t.Errorf("应该调 --installcert，实际调用：%s", logBlob)
 	}
 	if item == nil || item.Domain != "acme.example.com" {
 		t.Errorf("续期后证书信息不对: %+v", item)
+	}
+}
+
+// TestRenewAcmeECC：acme.sh 配置目录是 <域名>_ecc 时，--renew 与 --installcert
+// 都必须带 --ecc，否则 acme.sh 会去 <域名>/（RSA 目录）找配置、续期失败。
+func TestRenewAcmeECC(t *testing.T) {
+	lp, _ := setupPanel(t)
+	certPEM, keyPEM := makeCAIssuedCertOrg(t, "ecc.example.com", "YE2", "Let's Encrypt")
+	dir := writeTestCertDir(t, lp, "ecc.example.com", certPEM, keyPEM)
+	home := filepath.Dir(lp.AcmeSh)
+	if err := os.MkdirAll(filepath.Join(home, "ecc.example.com_ecc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	newCert, newKey := makeCAIssuedCertOrg(t, "ecc.example.com", "YE2", "Let's Encrypt")
+	writeFakeAcme(t, lp, newCert, newKey)
+	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	item, logs, err := renewCert("ecc.example.com")
+	if err != nil {
+		t.Fatalf("_ecc 证书续期失败: %v 日志: %s", err, logs)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
+	if string(after) != string(newCert) {
+		t.Error("续期后证书文件应该是 --installcert 装的那张")
+	}
+	logBlob, _ := os.ReadFile(filepath.Join(home, "acme.log"))
+	if !strings.Contains(string(logBlob), "--renew -d ecc.example.com --force --ecc") {
+		t.Errorf("_ecc 证书 --renew 必须带 --ecc，实际调用：%s", logBlob)
+	}
+	if !strings.Contains(string(logBlob), "--installcert -d ecc.example.com --ecc") {
+		t.Errorf("_ecc 证书 --installcert 必须带 --ecc，实际调用：%s", logBlob)
+	}
+	if item == nil || !item.Renewable {
+		t.Errorf("续期后证书应该可续期: %+v", item)
 	}
 }
 
