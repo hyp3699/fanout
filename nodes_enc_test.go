@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -127,5 +129,81 @@ func TestNodeEncToggleAPI(t *testing.T) {
 	_, out = callAPI(t, mux, http.MethodPost, "/api/nodes/enc", `{"file":"`+file+`","action":"bogus"}`)
 	if out["error"] == nil {
 		t.Error("非法 action 应该报错")
+	}
+}
+
+// 开 enc 后，用户订阅文件里的链接要跟着换上密钥；
+// 已经丢了链接的用户（旧版 bug），开关一次要能补回来。
+// 开 enc 后，用户订阅文件里的链接要跟着换上密钥；
+// 已经丢了链接的用户（旧版 bug），开关一次要能补回来。
+func TestNodeEncToggleUpdatesUserSubs(t *testing.T) {
+	lp, _ := setupPanel(t)
+	mux := newAdminMux()
+	code, out := callAPI(t, mux, http.MethodPost, "/api/nodes/create", `{"kind":"vless-ws"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("建节点失败: %d %+v", code, out)
+	}
+	file := "vless-ws-1.json"
+	// 入站第一个用户的名字和 UUID（订阅用户就是入站成员）
+	cfgBlob, _ := os.ReadFile(filepath.Join(lp.ConfDir, file))
+	var cfg struct {
+		Inbounds []struct {
+			Users []struct {
+				Name string `json:"name"`
+				UUID string `json:"uuid"`
+			} `json:"users"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(cfgBlob, &cfg); err != nil || len(cfg.Inbounds) == 0 || len(cfg.Inbounds[0].Users) == 0 {
+		t.Fatalf("读入站用户失败: %v", err)
+	}
+	name, uuid := cfg.Inbounds[0].Users[0].Name, cfg.Inbounds[0].Users[0].UUID
+	urlBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-ws-1.txt"))
+	if !strings.Contains(string(urlBlob), "encryption=none") {
+		t.Fatalf("新建节点的链接应该是 encryption=none: %s", urlBlob)
+	}
+	userDir := filepath.Join(lp.URLDir, name)
+	_ = os.MkdirAll(userDir, 0755)
+	_ = os.WriteFile(filepath.Join(userDir, name+"-uuid"), []byte(name+"\n"+uuid+"\n"), 0644)
+	// 场景 A：用户文件里有旧链接（encryption=none），开 enc 后要跟着换
+	_ = os.WriteFile(filepath.Join(userDir, name), urlBlob, 0644)
+	_ = os.WriteFile(filepath.Join(userDir, name+"-sub"), []byte("old"), 0644)
+
+	code, out = callAPI(t, mux, http.MethodPost, "/api/nodes/enc", `{"file":"`+file+`","action":"on"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("开 enc 失败: %d %+v", code, out)
+	}
+	blob, _ := os.ReadFile(filepath.Join(userDir, name))
+	if !strings.Contains(string(blob), "encryption=mlkem768x25519plus.native.1rtt.") || strings.Contains(string(blob), "encryption=none") {
+		t.Errorf("场景 A：用户订阅没跟着换上密钥: %s", string(blob))
+	}
+	sub, _ := os.ReadFile(filepath.Join(userDir, name+"-sub"))
+	dec, _ := base64.StdEncoding.DecodeString(string(sub))
+	if !strings.Contains(string(dec), "encryption=mlkem768x25519plus.native.1rtt.") {
+		t.Errorf("场景 A：用户 -sub 里没有带密钥的链接: %s", string(dec))
+	}
+
+	// 场景 B：模拟旧版 bug 丢了链接（用户文件里没这条），再开关一次要补回来
+	_ = os.WriteFile(filepath.Join(userDir, name), []byte(""), 0644)
+	code, out = callAPI(t, mux, http.MethodPost, "/api/nodes/enc", `{"file":"`+file+`","action":"off"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("关 enc 失败: %d %+v", code, out)
+	}
+	blob, _ = os.ReadFile(filepath.Join(userDir, name))
+	if !strings.Contains(string(blob), "encryption=none") {
+		t.Errorf("场景 B：关掉后用户订阅应该补回 encryption=none 的链接: %s", string(blob))
+	}
+	code, out = callAPI(t, mux, http.MethodPost, "/api/nodes/enc", `{"file":"`+file+`","action":"on"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("再开 enc 失败: %d %+v", code, out)
+	}
+	blob, _ = os.ReadFile(filepath.Join(userDir, name))
+	if !strings.Contains(string(blob), "encryption=mlkem768x25519plus.native.1rtt.") {
+		t.Errorf("场景 B：再开后用户订阅应该补回带密钥的链接: %s", string(blob))
+	}
+	sub, _ = os.ReadFile(filepath.Join(userDir, name+"-sub"))
+	dec, _ = base64.StdEncoding.DecodeString(string(sub))
+	if !strings.Contains(string(dec), "encryption=mlkem768x25519plus.native.1rtt.") {
+		t.Errorf("场景 B：再开后用户 -sub 里没有带密钥的链接: %s", string(dec))
 	}
 }

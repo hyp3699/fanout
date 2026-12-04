@@ -106,10 +106,16 @@ func splitShareLink(line string) *parsedShareLink {
 	return sl
 }
 
-func quoteKV(list []linkKV, skipKey string) string {
+func quoteKV(list []linkKV, skipKeys ...string) string {
+	skip := map[string]bool{}
+	for _, k := range skipKeys {
+		if k != "" {
+			skip[k] = true
+		}
+	}
 	parts := make([]string, 0, len(list))
 	for _, kv := range list {
-		if skipKey != "" && kv.K == skipKey {
+		if skip[kv.K] {
 			continue
 		}
 		parts = append(parts, kv.K+"="+kv.V)
@@ -128,10 +134,10 @@ func exactKey(sl *parsedShareLink) string {
 			str(sl.Vmess["tls"]), str(sl.Vmess["sni"]), str(sl.Vmess["ps"])}, "\x00")
 	}
 	return strings.Join([]string{sl.Scheme, sl.Host, strconv.Itoa(sl.Port), sl.Path,
-		quoteKV(sl.Query, ""), sl.Fragment}, "\x00")
+		quoteKV(sl.Query), sl.Fragment}, "\x00")
 }
 
-// looseKey 忽略端口和 sni：换了端口或加了 CDN 也能对上。
+// looseKey 忽略端口、sni 和 encryption：换了端口、加了 CDN、开关 VLESS 加密都能对上。
 func looseKey(sl *parsedShareLink) string {
 	if sl == nil {
 		return ""
@@ -141,7 +147,7 @@ func looseKey(sl *parsedShareLink) string {
 			str(sl.Vmess["path"]), str(sl.Vmess["host"]), str(sl.Vmess["tls"]), str(sl.Vmess["ps"])}, "\x00")
 	}
 	return strings.Join([]string{sl.Scheme, sl.Host, sl.Path,
-		quoteKV(sl.Query, "sni"), sl.Fragment}, "\x00")
+		quoteKV(sl.Query, "sni", "encryption"), sl.Fragment}, "\x00")
 }
 
 // quickTunnelKey 按备注认临时隧道链接：域名每次都变，只能按备注对。

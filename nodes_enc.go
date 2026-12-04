@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -121,7 +122,91 @@ func setNodeEnc(file string, on bool) error {
 	}
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
+	// 之前版本开 enc 会把用户订阅里的旧链接丢掉（encryption 变了，对不上）：
+	// 把这条入站的链接补回每个成员用户的订阅文件里（只补缺失的，不动已有的）。
+	restoreNodeLinksForMembers(n)
 	return applySingboxReload()
+}
+
+// restoreNodeLinksForMembers 把入站当前的链接补进成员用户的订阅文件。
+// 只补 looseKey（忽略 encryption）对不上的缺失链接，已有的不动；
+// 凭据换成该用户的 UUID，-sub 文件一起重写。
+func restoreNodeLinksForMembers(n *node) {
+	lp := panelPaths()
+	links := readNodeLinks(n)
+	if len(links) == 0 || len(n.Users) == 0 {
+		return
+	}
+	var want []string
+	var wantKeys []string
+	for _, l := range links {
+		sl := splitShareLink(l)
+		if sl == nil {
+			continue
+		}
+		want = append(want, l)
+		wantKeys = append(wantKeys, looseKey(sl))
+	}
+	if len(want) == 0 {
+		return
+	}
+	for _, u := range n.Users {
+		name := u.Name
+		if name == "" || !validUserName(name) {
+			continue
+		}
+		dir := filepath.Join(lp.URLDir, name)
+		uuidBlob, err := os.ReadFile(filepath.Join(dir, name+"-uuid"))
+		if err != nil {
+			continue // 不是订阅用户
+		}
+		parts := strings.Split(strings.TrimSpace(string(uuidBlob)), "\n")
+		if len(parts) < 2 {
+			continue
+		}
+		uuid := strings.TrimSpace(parts[1])
+		if uuid == "" {
+			continue
+		}
+		linksFile := filepath.Join(dir, name)
+		blob, err := os.ReadFile(linksFile)
+		if err != nil {
+			continue
+		}
+		var lines []string
+		have := map[string]bool{}
+		for _, ln := range strings.Split(string(blob), "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln == "" {
+				continue
+			}
+			lines = append(lines, ln)
+			if sl := splitShareLink(ln); sl != nil {
+				have[looseKey(sl)] = true
+			}
+		}
+		changed := false
+		for i, l := range want {
+			if have[wantKeys[i]] {
+				continue
+			}
+			lines = append(lines, applyUserCred(l, l, uuid))
+			have[wantKeys[i]] = true
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		var sb strings.Builder
+		for _, ln := range lines {
+			sb.WriteString(ln)
+			sb.WriteString("\n")
+		}
+		if err := writeFileAtomic(linksFile, []byte(sb.String()), 0644); err != nil {
+			continue
+		}
+		writeSubscriberFile(name, lines)
+	}
 }
 
 // replaceEncInLinks 把文本里所有 vless:// 链接的 encryption 参数换成指定值。
