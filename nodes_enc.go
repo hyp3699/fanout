@@ -111,14 +111,17 @@ func setNodeEnc(file string, on bool) error {
 	if err := saveNodeDoc(file, doc); err != nil {
 		return err
 	}
-	// 链接文件里的 vless 链接跟着换 encryption 参数（直连、CDN、隧道链接都在这一个文件里）
+	// 链接文件里的 vless 链接跟着换 encryption 参数（直连、CDN、隧道链接都在这一个文件里），
+	// 顺手把 WS 路径改成配置里的真实路径（老脚本留下的链接文件 path 还是写死的旧值）。
 	urlFile := nodeURLFile(n)
 	if blob, err := os.ReadFile(urlFile); err == nil {
 		want := "none"
 		if on {
 			want = encKey
 		}
-		_ = writeFileAtomic(urlFile, []byte(replaceEncInLinks(string(blob), want)), 0644)
+		content := replaceEncInLinks(string(blob), want)
+		content = fixWSPathInLinks(content, n.Path)
+		_ = writeFileAtomic(urlFile, []byte(content), 0644)
 	}
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
@@ -211,6 +214,59 @@ func restoreNodeLinksForMembers(n *node) {
 
 // replaceEncInLinks 把文本里所有 vless:// 链接的 encryption 参数换成指定值。
 // 只动 vless 链接，vmess 的 encryption 字段（auto）不动。
+// fixWSPathInLinks 把 vless WS 链接里的 path 参数改成入站配置里的真实路径。
+// 链接文件可能是老脚本留下的，path 还是写死的 /asasbsbs-vless，
+// 而配置里的实际路径是建节点时随机生成的（比如 /eaee6dbf302c-ws），
+// 对不上服务端就 404。只改 type=ws 的 vless 链接，path 值里的 ?ed=2048 后缀保留。
+// 路径已经对上时原样返回。
+func fixWSPathInLinks(text, wantPath string) string {
+	if wantPath == "" {
+		return text
+	}
+	if !strings.HasPrefix(wantPath, "/") {
+		wantPath = "/" + wantPath
+	}
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "vless://") {
+			line = fixWSPathInLink(line, wantPath)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+func fixWSPathInLink(link, wantPath string) string {
+	head, frag := link, ""
+	if i := strings.Index(link, "#"); i >= 0 {
+		head, frag = link[:i], link[i:]
+	}
+	// 只动 WS 链接；xhttp/tcp 等不动。
+	if !strings.Contains(head, "type=ws") {
+		return link
+	}
+	parts := strings.Split(head, "&")
+	found := false
+	for i, p := range parts {
+		if strings.HasPrefix(p, "path=") {
+			val := p[len("path="):]
+			suffix := ""
+			if j := strings.Index(val, "?"); j >= 0 {
+				suffix = val[j:]
+			}
+			parts[i] = "path=" + wantPath + suffix
+			found = true
+		}
+	}
+	if !found {
+		parts = append(parts, "path="+wantPath)
+	}
+	return strings.Join(parts, "&") + frag
+}
+
 func replaceEncInLinks(text, value string) string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {

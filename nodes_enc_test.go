@@ -57,6 +57,87 @@ func TestReplaceEncInLinks(t *testing.T) {
 	}
 }
 
+// TestFixWSPathInLinks 只改 vless WS 链接的 path，改成配置里的真实路径，?ed=2048 后缀保留。
+func TestFixWSPathInLinks(t *testing.T) {
+	want := "/eaee6dbf302c-ws"
+	text := "vless://u@1.2.3.4:60001?encryption=none&security=none&type=ws&path=/asasbsbs-vless&ed=2048#n\n" +
+		"vless://u@1.2.3.4:60001?ed=2048&eh=Sec-WebSocket-Protocol&encryption=none&security=tls&sni=d&type=ws&host=d&path=/asasbsbs-vless?ed=2048#n_cdn\n" +
+		"vless://u@1.2.3.4:60001?encryption=none&security=tls&sni=d&type=xhttp&path=/sssisuiu-xhttp#x\n" +
+		"vmess://eyJ2IjoiMiIsInBhdGgiOiIvYXNhc2JzYnMtdmxlc3MifQ==\n"
+	out := fixWSPathInLinks(text, want)
+	if strings.Contains(out, "/asasbsbs-vless") {
+		t.Errorf("旧路径应该被改掉: %s", out)
+	}
+	if !strings.Contains(out, "path=/eaee6dbf302c-ws&ed=2048") {
+		t.Errorf("直连链接路径没改对: %s", out)
+	}
+	if !strings.Contains(out, "path=/eaee6dbf302c-ws?ed=2048") {
+		t.Errorf("CDN 链接路径后缀没保留: %s", out)
+	}
+	if !strings.Contains(out, "type=xhttp&path=/sssisuiu-xhttp") {
+		t.Errorf("xhttp 链接不该动: %s", out)
+	}
+	if !strings.Contains(out, "vmess://eyJ2IjoiMiIsInBhdGgiOiIvYXNhc2JzYnMtdmxlc3MifQ==") {
+		t.Errorf("vmess 链接不该动: %s", out)
+	}
+	// 路径已经对上时原样返回。
+	if got := fixWSPathInLinks("vless://u@1.2.3.4:60001?type=ws&path=/eaee6dbf302c-ws&ed=2048#n\n", want); got != "vless://u@1.2.3.4:60001?type=ws&path=/eaee6dbf302c-ws&ed=2048#n\n" {
+		t.Errorf("已对上的路径不该动: %q", got)
+	}
+	// 空路径不改。
+	if got := fixWSPathInLinks(text, ""); got != text {
+		t.Errorf("空路径应该原样返回")
+	}
+}
+
+// TestNodeEncToggleFixesWSPath 开 enc 时，链接文件里老脚本留下的写死路径要跟着改成配置里的真实路径。
+func TestNodeEncToggleFixesWSPath(t *testing.T) {
+	lp, _ := setupPanel(t)
+	mux := newAdminMux()
+
+	code, out := callAPI(t, mux, http.MethodPost, "/api/nodes/create", `{"kind":"vless-ws"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("建 vless-ws 节点失败: %d %+v", code, out)
+	}
+	file := "vless-ws-1.json"
+	// 配置里的真实路径（建节点时随机生成）。
+	confBlob, _ := os.ReadFile(filepath.Join(lp.ConfDir, file))
+	var conf struct {
+		Inbounds []struct {
+			Transport struct {
+				Path string `json:"path"`
+			} `json:"transport"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(confBlob, &conf); err != nil || len(conf.Inbounds) == 0 {
+		t.Fatalf("读配置路径失败: %v", err)
+	}
+	realPath := conf.Inbounds[0].Transport.Path
+	if realPath == "" || realPath == "/asasbsbs-vless" {
+		t.Fatalf("配置路径不对: %q", realPath)
+	}
+	// 模拟老脚本留下的链接文件：路径是写死的旧值。
+	stale := "vless://u@1.2.3.4:60001?encryption=none&security=none&type=ws&path=/asasbsbs-vless&ed=2048#n\n"
+	if err := os.WriteFile(filepath.Join(lp.URLDir, "vless-ws-1.txt"), []byte(stale), 0644); err != nil {
+		t.Fatalf("写旧链接文件失败: %v", err)
+	}
+	// 开 enc。
+	code, out = callAPI(t, mux, http.MethodPost, "/api/nodes/enc", `{"file":"`+file+`","action":"on"}`)
+	if code != 200 || out["error"] != nil {
+		t.Fatalf("开 enc 失败: %d %+v", code, out)
+	}
+	urlBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-ws-1.txt"))
+	if strings.Contains(string(urlBlob), "/asasbsbs-vless") {
+		t.Errorf("开 enc 后旧路径应该被改掉: %s", urlBlob)
+	}
+	if !strings.Contains(string(urlBlob), "path="+realPath) {
+		t.Errorf("开 enc 后链接路径应该是配置里的 %s: %s", realPath, urlBlob)
+	}
+	if !strings.Contains(string(urlBlob), "encryption=mlkem768x25519plus.native.1rtt.") {
+		t.Errorf("链接里应该带 encryption 密钥: %s", urlBlob)
+	}
+}
+
 // TestNodeEncToggleAPI 面板开关 enc：开 → 配置里有 decryption、链接带密钥；
 // 关 → decryption 没了、链接恢复 encryption=none。非 VLESS 入站拒绝。
 func TestNodeEncToggleAPI(t *testing.T) {

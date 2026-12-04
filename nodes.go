@@ -263,6 +263,7 @@ func nodeRemark(n *node) string {
 func fillNodeRuntime(nodes []*node) {
 	lp := panelPaths()
 	chain := nftChain("inet filter script_input")
+	corrected := false
 	for _, n := range nodes {
 		if n.Port > 0 {
 			n.PortOK["tcp"] = nftPortOpen(chain, n.Port, "tcp")
@@ -283,7 +284,40 @@ func fillNodeRuntime(nodes []*node) {
 			n.HopOn = hy2HopEnabled(n.Number)
 			n.ObfsOn = hy2ObfsEnabled(n)
 		}
-		n.Links = readNodeLinks(n)
+		links := readNodeLinks(n)
+		// 链接文件可能是老脚本留下的，WS 路径还是写死的旧值：改成配置里的真实路径，
+		// 只在真改了的时候写回文件（一次修复，之后不再动）。
+		if n.Path != "" && len(links) > 0 {
+			joined := strings.Join(links, "\n")
+			if fixed := fixWSPathInLinks(joined, n.Path); fixed != joined+"\n" {
+				var fl []string
+				for _, l := range strings.Split(fixed, "\n") {
+					if s := strings.TrimSpace(l); s != "" {
+						fl = append(fl, s)
+					}
+				}
+				if len(fl) == len(links) {
+					changed := false
+					for i := range links {
+						if links[i] != fl[i] {
+							changed = true
+							break
+						}
+					}
+					if changed {
+						_ = writeNodeLinks(n, fl)
+						links = fl
+						corrected = true
+					}
+				}
+			}
+		}
+		n.Links = links
+	}
+	// 有链接被纠正了路径，订阅文件也跟着重建一次。
+	if corrected {
+		_ = rebuildSubFile()
+		_ = refreshUserSubs()
 	}
 }
 
