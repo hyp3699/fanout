@@ -1,0 +1,141 @@
+package main
+
+import (
+	"crypto/ecdh"
+	"crypto/mlkem"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// VLESS 加密（XRAY VLESS encryption，见 ssssssssssiiii 的 vless-encryption 移植）：
+// 开关按入站存，密钥只存在服务端入站配置里（decryption 字段），不打进日志。
+// 客户端链接里的 encryption 是从 decryption 推导出来的公钥，不用另外存一份。
+
+// vlessEncPrefix 是密钥字符串的前缀（ML-KEM-768 + X25519 混合密钥交换）。
+const vlessEncPrefix = "mlkem768x25519plus"
+
+// generateVLESSEncKeys 现生成一对密钥：服务端 decryption（64 字节种子）与
+// 客户端 encryption（1184 字节封装密钥），都用 native 模式。
+func generateVLESSEncKeys() (decryption, encryption string, err error) {
+	dk, err := mlkem.GenerateKey768()
+	if err != nil {
+		return "", "", fmt.Errorf("生成 VLESS 加密密钥失败: %w", err)
+	}
+	decryption = vlessEncPrefix + ".native.0s." + base64.RawURLEncoding.EncodeToString(dk.Bytes())
+	encryption = vlessEncPrefix + ".native.1rtt." + base64.RawURLEncoding.EncodeToString(dk.EncapsulationKey().Bytes())
+	return decryption, encryption, nil
+}
+
+// encClientKeyFromDecryption 从入站的 decryption 字符串推导客户端 encryption。
+// 只认上游解析器接受的两种密钥：64 字节 ML-KEM 种子、32 字节 X25519 私钥；
+// mode 沿用原串里的（native/xorpub/random），seconds 固定 1rtt。
+func encClientKeyFromDecryption(decryption string) (string, error) {
+	parts := strings.Split(strings.TrimSpace(decryption), ".")
+	if len(parts) < 4 || parts[0] != vlessEncPrefix {
+		return "", fmt.Errorf("VLESS 加密密钥格式不对")
+	}
+	mode := parts[1]
+	switch mode {
+	case "native", "xorpub", "random":
+	default:
+		return "", fmt.Errorf("VLESS 加密模式未知: %s", mode)
+	}
+	for _, seg := range parts[3:] {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			return "", fmt.Errorf("VLESS 加密密钥里有空段")
+		}
+		if len(seg) < 20 {
+			continue // padding 段
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(seg)
+		if err != nil {
+			continue
+		}
+		switch len(raw) {
+		case 64:
+			dk, err := mlkem.NewDecapsulationKey768(raw)
+			if err != nil {
+				return "", fmt.Errorf("VLESS 加密密钥无效: %w", err)
+			}
+			return vlessEncPrefix + "." + mode + ".1rtt." +
+				base64.RawURLEncoding.EncodeToString(dk.EncapsulationKey().Bytes()), nil
+		case 32:
+			k, err := ecdh.X25519().NewPrivateKey(raw)
+			if err != nil {
+				return "", fmt.Errorf("VLESS 加密密钥无效: %w", err)
+			}
+			return vlessEncPrefix + "." + mode + ".1rtt." +
+				base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes()), nil
+		}
+	}
+	return "", fmt.Errorf("VLESS 加密密钥里没有可用的密钥")
+}
+
+// vlessEncParam 是 vless:// 链接里的 encryption 参数：开了就带客户端密钥，否则 none。
+func vlessEncParam(n *node) string {
+	if n != nil && n.EncOn && n.encKey != "" {
+		return "encryption=" + n.encKey
+	}
+	return "encryption=none"
+}
+
+// setNodeEnc 开/关一个 VLESS 入站的加密：改配置 → sing-box check → 改链接与订阅 → 重载。
+// 开：现生成一对密钥，decryption 写进入站；关：去掉 decryption。密钥不记日志。
+func setNodeEnc(file string, on bool) error {
+	n, doc, err := loadNode(file)
+	if err != nil {
+		return err
+	}
+	if n.Protocol != "vless" {
+		return fmt.Errorf("只有 VLESS 入站能开加密")
+	}
+	ib := firstInbound(doc)
+	if ib == nil {
+		return fmt.Errorf("入站配置为空")
+	}
+	var encKey string
+	if on {
+		dec, enc, err := generateVLESSEncKeys()
+		if err != nil {
+			return err
+		}
+		ib["decryption"] = dec
+		encKey = enc
+	} else {
+		delete(ib, "decryption")
+	}
+	if err := saveNodeDoc(file, doc); err != nil {
+		return err
+	}
+	// 链接文件里的 vless 链接跟着换 encryption 参数（直连、CDN、隧道链接都在这一个文件里）
+	urlFile := nodeURLFile(n)
+	if blob, err := os.ReadFile(urlFile); err == nil {
+		want := "none"
+		if on {
+			want = encKey
+		}
+		_ = writeFileAtomic(urlFile, []byte(replaceEncInLinks(string(blob), want)), 0644)
+	}
+	_ = rebuildSubFile()
+	_ = refreshUserSubs()
+	return applySingboxReload()
+}
+
+// replaceEncInLinks 把文本里所有 vless:// 链接的 encryption 参数换成指定值。
+// 只动 vless 链接，vmess 的 encryption 字段（auto）不动。
+func replaceEncInLinks(text, value string) string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "vless://") {
+			line = replaceQueryParam(line, "encryption", value)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n") + "\n"
+}

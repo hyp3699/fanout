@@ -152,6 +152,7 @@ function nodeBadges(n){
   else out.push(okT ? tag('ok', 'TCP 已放行') : tag('bad', '端口未放行'));
   if(n.quick) out.push(tag(n.quick_on ? 'ok' : '', n.quick_on ? '隧道运行中' : '隧道已停止'));
   if((n.cdn_domains || []).length) out.push(tag('acc', 'CDN'));
+  if(n.enc_on) out.push(tag('acc', 'VLESS 加密'));
   if(n.hop_on) out.push(tag('acc', '端口跳跃'));
   if(n.obfs_on) out.push(tag('acc', 'Gecko 混淆'));
   if(n.tls && !n.reality) out.push(tag('', 'TLS'));
@@ -321,10 +322,8 @@ function nodeSheetHTML(n, config){
   // 临时隧道专用入站只显示隧道相关；普通节点不出现临时隧道
   const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls'].includes(n.kind);
   const canTunnel = canCDN;
+  const canEnc = !n.quick && n.protocol === 'vless';
   const canQuick = !!n.quick;
-  const cdn = (n.cdn_domains || []).map(d =>
-    '<div class="drow"><span class="grow">' + esc(d) + '</span>'
-    + '<button class="danger" data-delcdn="' + esc(d) + '">删除</button></div>').join('');
 
   return ''
     + '<div class="top" style="gap:5px;margin-bottom:9px">' + nodeBadges(n) + '</div>'
@@ -343,8 +342,6 @@ function nodeSheetHTML(n, config){
     + (n.quick ? '' : ('<div class="sec"><h3>修改端口</h3>'
     + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
     + '<button class="primary" id="nPortSave">保存</button></div></div>'))
-
-    + ((canCDN || canTunnel) ? '<div class="sec"><h3>Cloudflare 凭证</h3>' + cfOnceHTML('nCF') + '</div>' : '')
 
     + (isReality ? ('<div class="sec"><h3>Reality 伪装域名</h3>'
       + '<div class="rowbtn"><select id="nSNI" style="flex:1;min-width:150px">'
@@ -365,16 +362,13 @@ function nodeSheetHTML(n, config){
       + '<button id="nObfsOn">' + (n.obfs_on ? '重新生成密码' : '开启') + '</button>'
       + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div></div>') : '')
 
-    + (canCDN ? ('<div class="sec"><h3>CDN</h3>'
-      + (cdn || '<div class="hintline">还没有开 CDN</div>')
-      + '<div class="row2" style="margin-top:9px"><label class="field"><span>Cloudflare 域名</span><select id="nCDNZone"><option value="">加载中…</option></select></label>'
-      + '<label class="field"><span>前缀（留空用根域名）</span><input id="nCDNPrefix" type="text" placeholder="cdn"></label></div>'
-      + '<div class="rowbtn"><button class="primary" id="nCDNOn">开启 CDN</button></div></div>') : '')
-
-    + (canTunnel ? ('<div class="sec"><h3>固定隧道（Cloudflare Tunnel）</h3>'
-      + '<div class="row2"><label class="field"><span>域名</span><select id="nTunZone"><option value="">加载中…</option></select></label>'
-      + '<label class="field"><span>前缀（留空用根域名）</span><input id="nTunPrefix" type="text" placeholder="node"></label></div>'
-      + '<div class="rowbtn"><button class="primary" id="nTunOn">开启隧道</button></div></div>') : '')
+    + ((canCDN || canTunnel || canEnc) ? ('<div class="sec"><h3>扩展</h3><div class="rowbtn">'
+      + (canCDN ? '<button class="primary" id="nCDNOpen">开启 CDN</button>' : '')
+      + (canTunnel ? '<button class="primary" id="nTunOpen">开启隧道</button>' : '')
+      + (canEnc ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
+      + '</div>'
+      + (n.enc_on ? '<div class="hintline" style="margin-top:8px">VLESS 加密已开启，链接里的 encryption 带密钥；关掉会换回 encryption=none。</div>' : '')
+      + '</div>') : '')
 
     + (canQuick ? ('<div class="sec"><h3>临时隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
@@ -448,42 +442,19 @@ function bindNodeSheet(n){
     if(!confirmBox('关闭 Gecko 混淆？')) return;
     run('/api/nodes/hy2', {file, action: 'obfs_off'}, 'Gecko 混淆已关闭');
   };
-  document.querySelectorAll('#nodebody [data-delcdn]').forEach(b => {
-    b.onclick = () => {
-      const dom = b.dataset.delcdn;
-      if(!confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。')) return;
-      run('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cfOnceBody('nCF')), 'CDN 已删除');
-    };
-  });
-  if($('#nCFLoad')) $('#nCFLoad').onclick = () => cfOnceLoadZones('nCF', ['#nCDNZone', '#nTunZone']);
   document.querySelectorAll('#nodebody [data-ulimit]').forEach(b => {
     b.onclick = e => { e.stopPropagation(); openUser(b.dataset.ulimit, () => openNodeSheet(file)); };
   });
-  if($('#nCDNOn')){
-    fillZoneSelect('#nCDNZone');
-    $('#nCDNOn').onclick = async () => {
-      const zone = $('#nCDNZone').value;
-      if(!zone) return toast('先选 Cloudflare 域名', true);
-      const d = await postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cfOnceBody('nCF')));
-      clearCFOnce('nCF');
-      if(d.error) return toast(d.error, true);
-      toast('CDN 已开：' + (d.domain || ''));
-      if(d.warning) setTimeout(() => toast(d.warning, true), 1200);
-      openNodeSheet(file); loadNodes(true);
-    };
-  }
-  if($('#nTunOn')){
-    fillZoneSelect('#nTunZone');
-    $('#nTunOn').onclick = async () => {
-      const zone = $('#nTunZone').value;
-      if(!zone) return toast('先选 Cloudflare 域名', true);
-      const d = await postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cfOnceBody('nCF')));
-      clearCFOnce('nCF');
-      if(d.error) return toast(d.error, true);
-      toast('隧道已开：' + (d.domain || ''));
-      openNodeSheet(file); loadNodes(true);
-    };
-  }
+  if($('#nCDNOpen')) $('#nCDNOpen').onclick = () => openCDNBox(n);
+  if($('#nTunOpen')) $('#nTunOpen').onclick = () => openTunBox(n);
+  if($('#nEncToggle')) $('#nEncToggle').onclick = () => {
+    if(n.enc_on){
+      if(!confirmBox('关闭 VLESS 加密？链接会换回 encryption=none，已经连上的客户端要重新导入。')) return;
+      run('/api/nodes/enc', {file, action: 'off'}, 'VLESS 加密已关闭');
+    } else {
+      run('/api/nodes/enc', {file, action: 'on'}, 'VLESS 加密已开启');
+    }
+  };
   const quickSwitch = async (target) => {
     const d = await postJSON('/api/quick/action', {file, action: 'switch', target});
     if(d.error) return toast(d.error, true);
@@ -524,6 +495,92 @@ function bindNodeSheet(n){
     });
   };
   $('#nDelete').onclick = () => { closeModal('nodesheet'); deleteNodeUI(file); };
+}
+
+// CDN/隧道弹窗里的操作：成功后关弹窗、刷新节点面板。
+async function nodeAct(path, body, okText, file){
+  const d = await postJSON(path, body);
+  if(d.error){ toast(d.error, true); return d; }
+  toast(okText);
+  closeModal('cdnbox'); closeModal('tunbox');
+  openNodeSheet(file); loadNodes(true);
+  return d;
+}
+
+// CDN 弹窗内容：已开的 CDN 列表 + 域名下拉 + 前缀 + 开启按钮；凭证也在这个窗口里填。
+function cdnBoxHTML(n){
+  const cdn = (n.cdn_domains || []).map(d =>
+    '<div class="drow"><span class="grow">' + esc(d) + '</span>'
+    + '<button class="danger" data-delcdn="' + esc(d) + '">删除</button></div>').join('');
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfOnceHTML('nCDN') + '</div>'
+    + '<div class="sec"><h3>已开的 CDN</h3>' + (cdn || '<div class="hintline">还没有开 CDN</div>') + '</div>'
+    + '<div class="sec"><h3>开新的 CDN</h3>'
+    + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="nCDNZone"><option value="">加载中…</option></select></label>'
+    + '<label class="field"><span>前缀（留空用根域名）</span><input id="nCDNPrefix" type="text" placeholder="cdn"></label></div>'
+    + '<div class="rowbtn"><button class="primary" id="nCDNOn">开启 CDN</button></div></div>';
+}
+
+function openCDNBox(n){
+  $('#cdtitle').textContent = 'CDN · ' + n.tag;
+  $('#cdnbody').innerHTML = cdnBoxHTML(n);
+  bindCDNBox(n);
+  openModal('cdnbox');
+}
+
+function bindCDNBox(n){
+  const file = n.file;
+  document.querySelectorAll('#cdnbody [data-delcdn]').forEach(b => {
+    b.onclick = () => {
+      const dom = b.dataset.delcdn;
+      if(!confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。')) return;
+      nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cfOnceBody('nCDN')), 'CDN 已删除', file);
+    };
+  });
+  if($('#nCDNLoad')) $('#nCDNLoad').onclick = () => cfOnceLoadZones('nCDN', ['#nCDNZone']);
+  fillZoneSelect('#nCDNZone');
+  if($('#nCDNOn')) $('#nCDNOn').onclick = async () => {
+    const zone = $('#nCDNZone').value;
+    if(!zone) return toast('先选 Cloudflare 域名', true);
+    const d = await postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cfOnceBody('nCDN')));
+    clearCFOnce('nCDN');
+    if(d.error) return toast(d.error, true);
+    toast('CDN 已开：' + (d.domain || ''));
+    if(d.warning) setTimeout(() => toast(d.warning, true), 1200);
+    closeModal('cdnbox');
+    openNodeSheet(file); loadNodes(true);
+  };
+}
+
+// 隧道弹窗内容：域名下拉 + 前缀 + 开启按钮；凭证也在这个窗口里填。
+function tunBoxHTML(n){
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfOnceHTML('nTun') + '</div>'
+    + '<div class="sec"><h3>开固定隧道</h3>'
+    + '<div class="row2"><label class="field"><span>域名</span><select id="nTunZone"><option value="">加载中…</option></select></label>'
+    + '<label class="field"><span>前缀（留空用根域名）</span><input id="nTunPrefix" type="text" placeholder="node"></label></div>'
+    + '<div class="rowbtn"><button class="primary" id="nTunOn">开启隧道</button></div></div>';
+}
+
+function openTunBox(n){
+  $('#tuntitle').textContent = '固定隧道 · ' + n.tag;
+  $('#tunbody').innerHTML = tunBoxHTML(n);
+  bindTunBox(n);
+  openModal('tunbox');
+}
+
+function bindTunBox(n){
+  const file = n.file;
+  if($('#nTunLoad')) $('#nTunLoad').onclick = () => cfOnceLoadZones('nTun', ['#nTunZone']);
+  fillZoneSelect('#nTunZone');
+  if($('#nTunOn')) $('#nTunOn').onclick = async () => {
+    const zone = $('#nTunZone').value;
+    if(!zone) return toast('先选 Cloudflare 域名', true);
+    const d = await postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cfOnceBody('nTun')));
+    clearCFOnce('nTun');
+    if(d.error) return toast(d.error, true);
+    toast('隧道已开：' + (d.domain || ''));
+    closeModal('tunbox');
+    openNodeSheet(file); loadNodes(true);
+  };
 }
 
 // ---- 添加入站 ----

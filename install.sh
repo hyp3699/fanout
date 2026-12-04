@@ -227,49 +227,58 @@ fi
 echo "[3/6] 准备 sing-box"
 # fanout 不建入站：它只往 SINGBOX_CONF 里写 fanout-outbounds.json（出口的 socks 出站）
 # 和 fanout-route.json（分流规则），入站用目录里已有的（比如 sb.sh 建的）。
-# sing-box 以 `run -C SINGBOX_CONF` 加载整个目录。机器上已有 sing-box 就直接用，
-# 目录里别人的文件 fanout 只读不写；没有才下载一份到 SINGBOX_DIR。
+# sing-box 以 `run -C SINGBOX_CONF` 加载整个目录。
+# sing-box 必须用带补丁的构建（hyp3699/sssssssssssiiii 的 -xhttp-limiter 版）：
+# 官方版不支持 VLESS 加密（decryption 字段），面板开了 enc 会校验失败。
+# 这个构建是官方版的超集（+xhttp +限速 +VLESS 加密），其余功能不变。
 SINGBOX_DIR="${SINGBOX_DIR:-/etc/sing-box}"
 SINGBOX_BIN="${SINGBOX_DIR}/sing-box"
 SINGBOX_CONF="${SINGBOX_CONF:-${SINGBOX_DIR}/conf}"
 mkdir -p "$SINGBOX_DIR" "$SINGBOX_CONF"
-if [[ -x "$SINGBOX_BIN" ]]; then
-  echo "      已有 $("$SINGBOX_BIN" version 2>/dev/null | head -1)，跳过下载"
+
+# singbox_supports_vless_enc：拿一个带 decryption 的最小配置跑 check。
+# 官方版不认 decryption 字段会失败；带补丁的构建能通过。
+# 里面的密钥是固定的探测值，不是真的密钥。
+singbox_supports_vless_enc() {
+  local bin="$1" probe rc
+  probe=$(mktemp -d) || return 1
+  cat > "$probe/config.json" <<'EOF'
+{"log":{"level":"error"},"inbounds":[{"type":"vless","tag":"enc-probe","listen":"127.0.0.1","listen_port":10099,"decryption":"mlkem768x25519plus.native.0s.k56IYsyrNpCVyp8vNMadR3Kl5O6eZbjhqVys2lwiSc0uHMxuMegNerfO4yoLakKHtdfLKPm_7d1f4Y8No3uF0w","users":[{"name":"probe","uuid":"00000000-0000-0000-0000-000000000000"}]}]}
+EOF
+  "$bin" check -C "$probe" >/dev/null 2>&1
+  rc=$?
+  rm -rf "$probe"
+  return $rc
+}
+
+# 带补丁构建的 Release：SINGBOX_TAG 可直接指定完整 tag（如 v1.14.7-xhttp-limiter）；
+# SINGBOX_VERSION=1.14.7 会拼成 v1.14.7-xhttp-limiter。
+SB_TAG="${SINGBOX_TAG:-v1.14.7-xhttp-limiter}"
+if [[ -n "${SINGBOX_VERSION:-}" ]]; then SB_TAG="v${SINGBOX_VERSION#v}-xhttp-limiter"; fi
+SB_ASSET="sing-box-linux-${GOARCH}.tar.gz"
+SB_URL="https://github.com/hyp3699/sssssssssssiiii/releases/download/${SB_TAG}/${SB_ASSET}"
+if [[ -x "$SINGBOX_BIN" ]] && singbox_supports_vless_enc "$SINGBOX_BIN"; then
+  echo "      已有 $("$SINGBOX_BIN" version 2>/dev/null | head -1)，支持 VLESS 加密，跳过下载"
 else
-  # latest 的版本号从跳转地址里取，不走 GitHub API（匿名调用很容易被限流）
-  SB_TAG="${SINGBOX_VERSION:-}"
-  if [[ -z "$SB_TAG" ]]; then
-    SB_TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
-      https://github.com/SagerNet/sing-box/releases/latest | sed 's#.*/tag/##')
-  fi
-  SB_VER="${SB_TAG#v}"
-  if [[ -z "$SB_VER" || "$SB_VER" == http* ]]; then
-    echo "      取不到 sing-box 最新版本号，可用 SINGBOX_VERSION=1.x.y 指定" >&2
-  else
-    # Alpine 是 musl，官方给的是 -musl 包
-    SB_LIBC=""
-    if ldd --version 2>&1 | grep -qi musl || [[ -f /etc/alpine-release ]]; then SB_LIBC="-musl"; fi
-    SB_ASSET="sing-box-${SB_VER}-linux-${GOARCH}${SB_LIBC}.tar.gz"
-    echo "      下载 sing-box ${SB_VER} (${SB_ASSET})"
-    ST=$(mktemp -d)
-    SURL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/${SB_ASSET}"
-    if curl -fsSL "$SURL" -o "$ST/sb.tar.gz" && tar xzf "$ST/sb.tar.gz" -C "$ST"; then
-      SB_SRC=$(find "$ST" -type f -name sing-box | head -1)
-      if [[ -n "$SB_SRC" ]]; then
-        install -m 755 "$SB_SRC" "$SINGBOX_BIN"
-        # 新版本的包里带着 libcronet.so（naive 出站用），放在二进制旁边
-        for lib in "$(dirname "$SB_SRC")"/*.so; do
-          [[ -f "$lib" ]] && install -m 644 "$lib" "$SINGBOX_DIR/"
-        done
-        echo "      $("$SINGBOX_BIN" version 2>/dev/null | head -1)"
-      else
-        echo "      解压后没找到 sing-box，分流功能不可用" >&2
-      fi
+  [[ -x "$SINGBOX_BIN" ]] && echo "      已有 sing-box 不支持 VLESS 加密，换成带补丁的构建"
+  echo "      下载 sing-box ${SB_TAG} (${SB_ASSET})"
+  ST=$(mktemp -d)
+  if curl -fsSL "$SB_URL" -o "$ST/sb.tar.gz" && tar xzf "$ST/sb.tar.gz" -C "$ST"; then
+    SB_SRC=$(find "$ST" -type f -name sing-box | head -1)
+    if [[ -n "$SB_SRC" ]]; then
+      install -m 755 "$SB_SRC" "$SINGBOX_BIN"
+      # 新版本的包里带着 libcronet.so（naive 出站用），放在二进制旁边
+      for lib in "$(dirname "$SB_SRC")"/*.so; do
+        [[ -f "$lib" ]] && install -m 644 "$lib" "$SINGBOX_DIR/"
+      done
+      echo "      $("$SINGBOX_BIN" version 2>/dev/null | head -1)"
     else
-      echo "      下载失败: $SURL，分流功能不可用" >&2
+      echo "      解压后没找到 sing-box，分流功能不可用" >&2
     fi
-    rm -rf "$ST"
+  else
+    echo "      下载失败: $SB_URL，分流功能不可用" >&2
   fi
+  rm -rf "$ST"
 fi
 # 有 sing-box 服务（systemd/OpenRC）时 fanout 改完配置用它 reload；没有就由 fanout 自己托管进程
 if [[ "$INIT_SYS" == systemd ]] && systemctl cat sing-box.service >/dev/null 2>&1; then

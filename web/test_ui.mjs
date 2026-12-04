@@ -145,6 +145,32 @@ const hy2Sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[1], '{}');
 assert(hy2Sheet.includes('端口跳跃') && hy2Sheet.includes('Gecko 混淆'), 'hy2 面板有跳跃与混淆');
 assert(!hy2Sheet.includes('固定隧道'), 'hysteria2 没有固定隧道区块');
 
+// ---- VLESS 加密开关 + CDN/隧道弹窗 ----
+const wsNode = {
+  file: 'vless-ws-1.json', kind: 'vless-ws', number: 1, tag: 'vless-ws-1',
+  protocol: 'vless', port: 60001, listen: '::', users: [{ name: 'u1', uuid: 'x' }],
+  tls: false, reality: false, port_ok: { tcp: true, udp: false },
+  cdn_domains: [], quick: false, enc_on: false, links: ['vless://x@1.2.3.4:60001?encryption=none#n'],
+};
+const wsSheet = ctx.nodeSheetHTML(wsNode, '{}');
+const rowStart = wsSheet.lastIndexOf('<div class="rowbtn">', wsSheet.indexOf('nEncToggle'));
+const rowEnd = wsSheet.indexOf('</div>', wsSheet.indexOf('nEncToggle'));
+const rowHtml = wsSheet.slice(rowStart, rowEnd);
+assert(rowHtml.includes('nCDNOpen') && rowHtml.includes('nTunOpen') && rowHtml.includes('nEncToggle'), 'CDN/隧道/加密三个按钮在同一排');
+assert(!wsSheet.includes('nCDNZone') && !wsSheet.includes('nTunZone'), '节点面板里不再直接展开 CDN/隧道设置');
+assert(rSheet.includes('nEncToggle') && !rSheet.includes('nCDNOpen'), 'vless-reality 只有加密按钮，没有 CDN');
+ctx.infraState = { zones: [{ name: 'example.com' }] };
+const cdnHtml = ctx.cdnBoxHTML(wsNode);
+assert(cdnHtml.includes('nCDNZone') && cdnHtml.includes('nCDNPrefix') && cdnHtml.includes('nCDNOn') && cdnHtml.includes('nCDNTok'), 'CDN 弹窗里有域名下拉、前缀、开启按钮和凭证');
+const tunHtml = ctx.tunBoxHTML(wsNode);
+assert(tunHtml.includes('nTunZone') && tunHtml.includes('nTunPrefix') && tunHtml.includes('nTunOn') && tunHtml.includes('nTunTok'), '隧道弹窗里有域名下拉、前缀、开启按钮和凭证');
+ctx.openCDNBox(wsNode);
+assert(el('#cdnbody').innerHTML.includes('nCDNZone'), 'CDN 弹窗能打开');
+ctx.openTunBox(wsNode);
+assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
+wsNode.enc_on = true;
+assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
+
 // ---- 用户卡片 ----
 ctx.subsState = { subs: [{
   name: 'alice', uuid: 'u-1', path: '/abc', sub_url: 'https://sub.example.com/abc',

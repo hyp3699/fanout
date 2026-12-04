@@ -512,6 +512,40 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="cdnbox">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="cdtitle">CDN</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cdnbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="cdnbody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cdnbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="tunbox">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="tuntitle">固定隧道</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="tunbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="tunbody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="tunbox">关闭</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="submgr">
   <div class="sheet">
     <div class="head">

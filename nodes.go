@@ -47,6 +47,8 @@ type node struct {
 	Host      string `json:"host,omitempty"`
 	TLS       bool   `json:"tls"`
 	Reality   bool   `json:"reality"`
+	EncOn     bool   `json:"enc_on"` // VLESS 入站开了加密（decryption 字段在）
+	encKey    string `json:"-"`      // 客户端 encryption 密钥，由 decryption 推导，只放内存
 	SNI       string `json:"sni,omitempty"`
 	Handshake string `json:"handshake,omitempty"`
 	CertPath  string `json:"cert_path,omitempty"`
@@ -221,6 +223,12 @@ func describeNode(file string, doc map[string]any) *node {
 				}
 			}
 		}
+	}
+	// VLESS 加密：decryption 在就表示开了，客户端密钥从它推导出来。
+	// 推导失败（手改的陌生格式）时只标记开启，链接保持 encryption=none。
+	if dec := str(ib["decryption"]); dec != "" && dec != "none" {
+		n.EncOn = true
+		n.encKey, _ = encClientKeyFromDecryption(dec)
 	}
 	if tls := obj(ib["tls"]); tls != nil && tls["enabled"] == true {
 		n.TLS = true
@@ -806,10 +814,10 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 				sni = defaultRealitySNI()
 			}
 		}
-		q := "encryption=none&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
+		q := vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
 		switch n.Kind {
 		case "vless-reality":
-			q = "encryption=none&flow=xtls-rprx-vision&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+			q = vlessEncParam(n) + "&flow=xtls-rprx-vision&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
 		case "http-reality":
 			q += "&type=http"
 		case "grpc-reality":
@@ -823,7 +831,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		if sni == "" {
 			sni = host
 		}
-		q := fmt.Sprintf("encryption=none&security=tls&sni=%s&type=tcp", sni)
+		q := fmt.Sprintf("%s&security=tls&sni=%s&type=tcp", vlessEncParam(n), sni)
 		return []string{fmt.Sprintf("vless://%s@%s:%d?%s#%s", user.UUID, bracketIPv6(host), port, q, eq)}
 	case "hysteria2":
 		q := "alpn=h3"
@@ -866,13 +874,13 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 			sec = "tls"
 			q = "&sni=" + n.SNI
 		}
-		return []string{fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=%s%s&type=xhttp&path=%s#%s", user.UUID, bracketIPv6(host), port, sec, q, path, eq)}
+		return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=xhttp&path=%s#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, path, eq)}
 	case "xhttp-udp-tls":
 		sni := n.SNI
 		if sni == "" {
 			sni = host
 		}
-		return []string{fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=tls&sni=%s&type=xhttp&alpn=h3&path=%s#%s", user.UUID, bracketIPv6(host), port, sni, path, eq)}
+		return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=tls&sni=%s&type=xhttp&alpn=h3&path=%s#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sni, path, eq)}
 	case "vmess-ws", "vless-ws":
 		tls := "none"
 		if n.TLS {
@@ -894,7 +902,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 			}
 			return []string{vmessLink(vm)}
 		}
-		q := "ed=2048&eh=Sec-WebSocket-Protocol&encryption=none&security=" + tls
+		q := "ed=2048&eh=Sec-WebSocket-Protocol&" + vlessEncParam(n) + "&security=" + tls
 		if n.TLS {
 			q += "&sni=" + n.SNI
 		}

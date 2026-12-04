@@ -350,6 +350,41 @@ func handleNodeTunnel(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"domain": host, "link": link})
 }
 
+// handleNodeEnc 开 / 关 VLESS 加密。
+func handleNodeEnc(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var body struct {
+		File   string `json:"file"`
+		Action string `json:"action"` // on / off
+	}
+	if !c.decode(&body) {
+		return
+	}
+	var on bool
+	switch body.Action {
+	case "on":
+		on = true
+	case "off":
+	default:
+		c.fail(http.StatusBadRequest, "未知操作")
+		return
+	}
+	err := setNodeEnc(body.File, on)
+	verb := "关闭"
+	if on {
+		verb = "开启"
+	}
+	recordOp("VLESS 加密", body.File+" "+verb, err)
+	if err != nil {
+		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		return
+	}
+	c.ok(map[string]any{"ok": true})
+}
+
 // handleQuickList 临时隧道列表。
 func handleQuickList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

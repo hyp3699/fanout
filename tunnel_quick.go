@@ -806,8 +806,8 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 	var link string
 	switch n.Kind {
 	case "vless-ws":
-		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&encryption=none&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
-			uuid, cdnPreferredHost, domain, domain, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&%s&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
+			uuid, cdnPreferredHost, vlessEncParam(n), domain, domain, path, eq)
 	case "vmess-ws":
 		vm := map[string]any{
 			"v": "2", "ps": remark, "add": cdnPreferredHost, "port": "443", "id": uuid,
@@ -820,8 +820,8 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 		link = fmt.Sprintf("trojan://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
 			password, cdnPreferredHost, domain, domain, path, eq)
 	case "vless-xhttp", "xhttp-udp-tls":
-		link = fmt.Sprintf("vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
-			uuid, cdnPreferredHost, domain, domain, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
+			uuid, cdnPreferredHost, vlessEncParam(n), domain, domain, path, eq)
 	}
 	urlFile := nodeURLFile(n)
 	blob, _ := os.ReadFile(urlFile)
@@ -914,8 +914,8 @@ func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
 	var link string
 	switch n.Kind {
 	case "vless-ws":
-		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&encryption=none&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
-			uuid, host, hostname, hostname, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&%s&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
+			uuid, host, vlessEncParam(n), hostname, hostname, path, eq)
 	case "vmess-ws":
 		vm := map[string]any{
 			"v": "2", "ps": remark, "add": host, "port": "443", "id": uuid,
@@ -928,8 +928,8 @@ func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
 		link = fmt.Sprintf("trojan://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
 			password, host, hostname, hostname, path, eq)
 	case "vless-xhttp", "xhttp-udp-tls":
-		link = fmt.Sprintf("vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=xhttp&alpn=h3&host=%s&path=%s#%s",
-			uuid, host, hostname, hostname, path, eq)
+		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&alpn=h3&host=%s&path=%s#%s",
+			uuid, host, vlessEncParam(n), hostname, hostname, path, eq)
 	}
 	urlFile := nodeURLFile(n)
 	blob, _ := os.ReadFile(urlFile)
