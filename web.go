@@ -705,6 +705,8 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
+      <label class="field"><span>使用凭证</span>
+        <select id="ciCred"></select></label>
       <label class="field"><span>申请方式</span>
           <select id="ciAuth">
             <option value="token">Cloudflare API Token</option>
@@ -773,6 +775,84 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button id="cfCancel">取消</button>
       <button class="primary" id="cfSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfcrednew">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="ccnTitle">添加凭证</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfcrednew" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="hintline">多凭证各自起个名字（比如按域名：主站、副站），续期时按名字选，选后该域名以后默认用它。凭证只存本机，永不回传完整值。</div>
+      <label class="field" style="margin-top:10px"><span>名字</span>
+        <input id="ccnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
+      <label class="field"><span>认证方式</span>
+        <select id="ccnKind">
+          <option value="token">API Token（推荐）</option>
+          <option value="global">Global API Key（邮箱 + Key）</option>
+        </select></label>
+      <div id="ccnTokenWrap">
+        <label class="field"><span>API Token</span>
+          <input id="ccnToken" type="password" autocomplete="new-password" spellcheck="false"></label>
+      </div>
+      <div id="ccnGlobalWrap">
+        <label class="field"><span>Cloudflare 登录邮箱</span>
+          <input id="ccnEmail" type="text" spellcheck="false" autocomplete="off"></label>
+        <label class="field"><span>Global API Key</span>
+          <input id="ccnKey" type="password" autocomplete="new-password" spellcheck="false"></label>
+      </div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="ccnCancel">取消</button>
+      <button class="primary" id="ccnSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="certrenew">
+  <div class="sheet">
+    <div class="head">
+      <h2>续期证书</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="certrenew" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="sub" id="rnDomain"></div>
+      <div id="rnList" style="margin-top:10px"></div>
+      <div id="rnAdd" hidden>
+        <div class="hintline" style="margin-top:10px">还没有凭证，先加一个（只存本机）：</div>
+        <label class="field" style="margin-top:10px"><span>名字</span>
+          <input id="rnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
+        <label class="field"><span>认证方式</span>
+          <select id="rnKind">
+            <option value="token">API Token（推荐）</option>
+            <option value="global">Global API Key（邮箱 + Key）</option>
+          </select></label>
+        <div id="rnTokenWrap">
+          <label class="field"><span>API Token</span>
+            <input id="rnToken" type="password" autocomplete="new-password" spellcheck="false"></label>
+        </div>
+        <div id="rnGlobalWrap">
+          <label class="field"><span>Cloudflare 登录邮箱</span>
+            <input id="rnEmail" type="text" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Global API Key</span>
+            <input id="rnKey" type="password" autocomplete="new-password" spellcheck="false"></label>
+        </div>
+      </div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="rnCancel">取消</button>
+      <button class="primary" id="rnGo">开始续期</button>
     </div>
   </div>
 </div>

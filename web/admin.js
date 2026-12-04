@@ -780,11 +780,12 @@ async function submitSubAdd(){
 var infraState = {status: {}, sub_domain: '', sub_port: '', sites: [], certs: [], zones: [], cf: {}};
 
 async function loadInfra(){
-  const [st, sites, certs, cf] = await Promise.all([
+  const [st, sites, certs, cf, creds] = await Promise.all([
     api('/api/nginx/status').catch(() => ({})),
     api('/api/nginx/sites').catch(() => ({})),
     api('/api/certs').catch(() => ({})),
-    api('/api/cf').catch(() => ({}))
+    api('/api/cf').catch(() => ({})),
+    api('/api/cf/creds').catch(() => ({}))
   ]);
   infraState.status = st.status || {};
   infraState.sub_domain = st.sub_domain || '';
@@ -793,6 +794,7 @@ async function loadInfra(){
   infraState.certs = certs.certs || [];
   infraState.zones = certs.zones || cf.zones || [];
   infraState.cf = cf;
+  infraState.cfCreds = creds || {};
   renderNginx();
   renderCerts();
   renderCF();
@@ -851,6 +853,8 @@ function renderCerts(){
 function renderCF(){
   const cf = infraState.cf || {};
   const kind = cf.kind === 'global' ? 'Global API Key' : 'API Token';
+  const store = infraState.cfCreds || {};
+  const named = store.creds || [];
   $('#cfbox').innerHTML = '<div class="card"><div class="top"><span class="name">Cloudflare</span>'
     + (cf.configured ? tag(cf.valid === false ? 'bad' : 'ok', cf.valid === false ? '凭证无效' : '已配置')
       : tag('', '未配置')) + '</div>'
@@ -858,7 +862,152 @@ function renderCF(){
     + (cf.error ? '<div class="errline">' + esc(cf.error) + '</div>' : '')
     + ((cf.zones || []).length ? '<div class="sub">域名：' + esc((cf.zones || []).map(z => z.name).join('、')) + '</div>' : '')
     + ((cf.tunnels || []).length ? '<div class="sub">Tunnel：' + esc((cf.tunnels || []).map(t => t.name + '(' + (t.status || '?') + ')').join('、')) + '</div>' : '')
-    + '</div>';
+    + '</div>'
+    + '<div class="card"><div class="top"><span class="name">多凭证</span>'
+    + tag('', named.length + ' 个') + '</div>'
+    + '<div class="sub">每个凭证起个名字（比如按域名），续期时按名字选，选后该域名以后默认用它；全局凭证仍可作兜底。</div>'
+    + '<div class="dlist" style="margin-top:9px">'
+    + (named.map(c => '<div class="drow"><span class="grow">' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span></span>'
+      + '<button data-cred="rename" data-id="' + esc(c.id) + '">改名</button>'
+      + '<button class="danger" data-cred="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
+      || '<div class="hintline">还没有命名凭证</div>')
+    + '</div><div class="acts"><button id="cfCredAdd">添加凭证</button></div></div>';
+  const addBtn = $('#cfCredAdd');
+  if(addBtn) addBtn.onclick = () => openCredNew();
+  document.querySelectorAll('#cfbox [data-cred]').forEach(b => {
+    b.onclick = () => {
+      if(b.dataset.cred === 'del') return deleteCred(b.dataset.id);
+      if(b.dataset.cred === 'rename') return renameCred(b.dataset.id);
+    };
+  });
+}
+
+// ---- 多凭证管理 ----
+function syncCredNewKind(){
+  const token = $('#ccnKind').value === 'token';
+  $('#ccnTokenWrap').hidden = !token;
+  $('#ccnGlobalWrap').hidden = token;
+}
+function openCredNew(){
+  $('#ccnTitle').textContent = '添加凭证';
+  $('#ccnName').value = '';
+  $('#ccnKind').value = 'token';
+  $('#ccnToken').value = '';
+  $('#ccnEmail').value = '';
+  $('#ccnKey').value = '';
+  syncCredNewKind();
+  openModal('cfcrednew');
+}
+async function submitCredNew(){
+  const kind = $('#ccnKind').value;
+  const body = {action: 'add', name: $('#ccnName').value.trim(), kind};
+  if(kind === 'token') body.token = $('#ccnToken').value.trim();
+  else { body.email = $('#ccnEmail').value.trim(); body.key = $('#ccnKey').value.trim(); }
+  if(!body.name) return toast('先给凭证起个名字', true);
+  const d = await postJSON('/api/cf/creds', body);
+  if(d.error) return toast(d.error, true);
+  closeModal('cfcrednew');
+  toast('凭证已添加：' + body.name);
+  loadInfra();
+}
+async function renameCred(id){
+  const list = ((infraState.cfCreds || {}).creds || []);
+  const cur = list.find(c => c.id === id);
+  const name = window.prompt('给凭证改个名字', cur ? cur.name : '');
+  if(name === null) return;
+  const d = await postJSON('/api/cf/creds', {action: 'rename', id, name: (name || '').trim()});
+  if(d.error) return toast(d.error, true);
+  toast('已改名');
+  loadInfra();
+}
+async function deleteCred(id){
+  const list = ((infraState.cfCreds || {}).creds || []);
+  const cur = list.find(c => c.id === id);
+  if(!confirmBox('删除凭证「' + (cur ? cur.name : id) + '」？\n用它作默认的域名会改回用全局凭证。')) return;
+  const d = await postJSON('/api/cf/creds', {action: 'delete', id});
+  if(d.error) return toast(d.error, true);
+  toast('已删除');
+  loadInfra();
+}
+
+// ---- 续期选凭证 ----
+let rnDomain = '';
+async function openRenewModal(domain){
+  rnDomain = domain;
+  $('#rnDomain').textContent = '给证书 ' + domain + ' 续期。选一个凭证，选后该域名以后默认用它；续期后会重载 nginx 与 sing-box 让新证书生效。';
+  $('#rnAdd').hidden = true;
+  $('#rnName').value = ''; $('#rnToken').value = ''; $('#rnEmail').value = ''; $('#rnKey').value = '';
+  $('#rnKind').value = 'token';
+  syncRnKind();
+  const store = await api('/api/cf/creds').catch(() => ({}));
+  infraState.cfCreds = store || {};
+  renderRenewCreds(domain, store);
+  openModal('certrenew');
+}
+function syncRnKind(){
+  const token = $('#rnKind').value === 'token';
+  $('#rnTokenWrap').hidden = !token;
+  $('#rnGlobalWrap').hidden = token;
+}
+function renderRenewCreds(domain, store){
+  const named = (store && store.creds) || [];
+  const defaults = (store && store.defaults) || {};
+  const defId = defaults[domain] || '';
+  const global = store && store.global_configured;
+  let html = '';
+  if(global){
+    html += '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value=""' + (defId === '' ? ' checked' : '') + '> 全局凭证 <span class="dim">' + esc(store.global_hint || '') + '</span>' + (defId === '' ? ' <span class="dim">（当前默认）</span>' : '') + '</label>';
+  }
+  html += named.map(c => '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value="' + esc(c.id) + '"' + (defId === c.id ? ' checked' : '') + '> ' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span>' + (defId === c.id ? ' <span class="dim">（当前默认）</span>' : '') + '</label>').join('');
+  if(!named.length && !global){
+    html = '<div class="hintline">还没有任何凭证，先加一个。</div>';
+    $('#rnAdd').hidden = false;
+  }
+  $('#rnList').innerHTML = html;
+  const radios = document.querySelectorAll('#rnList input[name="rnCred"]');
+  let checked = false;
+  radios.forEach(r => { if(r.checked) checked = true; });
+  if(!checked && radios.length) radios[0].checked = true;
+  $('#rnGo').disabled = false;
+  $('#rnGo').textContent = '开始续期';
+}
+async function submitRenew(){
+  const btn = $('#rnGo');
+  const sel = document.querySelector('#rnList input[name="rnCred"]:checked');
+  // 没有任何凭证可选：走内嵌新增表单
+  if(!sel){
+    if(!$('#rnAdd').hidden) return submitRenewAdd();
+    return toast('先选一个凭证', true);
+  }
+  if(!confirmBox('立即续期证书 ' + rnDomain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。')) return;
+  btn.disabled = true; btn.textContent = '续期中…';
+  const body = {domain: rnDomain};
+  if(sel.value) body.cred_id = sel.value;
+  const d = await postJSON('/api/certs/renew', body);
+  btn.disabled = false; btn.textContent = '开始续期';
+  if(d.error) return toast(d.error, true);
+  closeModal('certrenew');
+  toast('已续期：' + rnDomain + '，到期 ' + ((d.cert && d.cert.not_after) || ''));
+  loadInfra(); loadNodes(true);
+}
+async function submitRenewAdd(){
+  const kind = $('#rnKind').value;
+  const body = {action: 'add', name: $('#rnName').value.trim(), kind};
+  if(kind === 'token') body.token = $('#rnToken').value.trim();
+  else { body.email = $('#rnEmail').value.trim(); body.key = $('#rnKey').value.trim(); }
+  if(!body.name) return toast('先给凭证起个名字', true);
+  const d = await postJSON('/api/cf/creds', body);
+  if(d.error) return toast(d.error, true);
+  toast('凭证已添加');
+  const store = await api('/api/cf/creds').catch(() => ({}));
+  infraState.cfCreds = store || {};
+  renderRenewCreds(rnDomain, store);
+  // 刚加的默认选中
+  const radios = document.querySelectorAll('#rnList input[name="rnCred"]');
+  if(d.cred && d.cred.id){
+    radios.forEach(r => { r.checked = (r.value === d.cred.id); });
+  }
+  $('#rnAdd').hidden = true;
 }
 
 document.addEventListener('click', async e => {
@@ -881,13 +1030,7 @@ document.addEventListener('click', async e => {
     const card = btn.closest('[data-cert]');
     const domain = card.dataset.cert;
     if(btn.disabled) return;
-    if(!confirmBox('立即续期证书 ' + domain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。')) return;
-    btn.disabled = true;
-    const d = await postJSON('/api/certs/renew', {domain});
-    btn.disabled = false;
-    if(d.error) return toast(d.error, true);
-    toast('已续期：' + domain + '，到期 ' + ((d.cert && d.cert.not_after) || ''));
-    loadInfra(); loadNodes(true);
+    openRenewModal(domain);
     return;
   }
   if(btn.dataset.cact === 'path'){
@@ -976,18 +1119,34 @@ async function submitProxy(){
   loadInfra();
 }
 
-// 申请证书：先选方式（Token / 邮箱+Key / IP）。CF 方式有保存的同类凭证就直接选域名，
-// 没有就先填凭证验证，验证过才出域名；IP 证书不需要凭证。
+// 申请证书：先选凭证（命名凭证 / 全局凭证 / 临时填写），再选方式（Token / 邮箱+Key / IP）。
+// 命名凭证与全局凭证有保存的就直接选域名；临时填写要先填凭证验证，验证过才出域名；
+// IP 证书不需要凭证。
 var ciOK = false;
+var ciCredLoadedFor = '';
+function ciCredVal(){ const el = $('#ciCred'); return el ? el.value : ''; }
+function fillCiCredSelect(){
+  const el = $('#ciCred');
+  if(!el) return;
+  const named = ((infraState.cfCreds || {}).creds || []);
+  const cur = el.value;
+  el.innerHTML = '<option value="">全局凭证</option>'
+    + named.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '（' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + '）</option>').join('')
+    + '<option value="__once">临时填写…</option>';
+  if(cur && (cur === '__once' || named.some(c => c.id === cur))) el.value = cur;
+  else el.value = '';
+}
 function ciSavedOK(){
   const cf = infraState.cf || {};
   return cf.configured && cf.valid !== false && (cf.kind || 'token') === $('#ciAuth').value;
 }
 function syncCertMode(){
   const auth = $('#ciAuth').value, ip = auth === 'ip';
-  const ready = !ip && (ciOK || ciSavedOK());
+  const sel = ciCredVal();
+  const named = sel !== '' && sel !== '__once';
+  const ready = ip || named || (!ip && (ciOK || ciSavedOK()));
   $('#ciIPWrap').hidden = !ip;
-  $('#ciCredWrap').hidden = ip || ready;
+  $('#ciCredWrap').hidden = ip || named || ready;
   $('#ciTokWrap').hidden = auth !== 'token';
   $('#ciGlobWrap').hidden = auth !== 'global';
   $('#ciDomWrap').hidden = !ready;
@@ -995,10 +1154,24 @@ function syncCertMode(){
   $('#ciPrefixWrap').hidden = m !== 'sub';
   $('#ciWildWrap').hidden = m !== 'origin_ca';
   $('#ciGo').disabled = !(ip || ready);
+  // 选了命名凭证时用该凭证拉域名
+  if(named && ciCredLoadedFor !== sel){
+    ciCredLoadedFor = sel;
+    $('#ciZone').innerHTML = '<option value="">正在读取域名…</option>';
+    (async () => {
+      const d = await postJSON('/api/cf/zones', {cred_id: sel});
+      if(d.error){ toast(d.error, true); return; }
+      $('#ciZone').innerHTML = (d.zones || []).map(z => '<option>' + esc(z.name || z) + '</option>').join('')
+        || '<option value="">这个凭证下没有域名</option>';
+    })();
+  }
+  if(!named) ciCredLoadedFor = '';
 }
 function ciReset(){
   ciOK = false;
+  ciCredLoadedFor = '';
   clearCFOnce('ci');
+  fillCiCredSelect();
   if(ciSavedOK()) fillZoneSelect('#ciZone');
   syncCertMode();
 }
@@ -1035,6 +1208,7 @@ function openCertIssue(){
   $('#ciIP').innerHTML = ip ? '<option>' + esc(ip) + '</option>' : '<option value="">（没读到公网 IP）</option>';
   $('#ciAuth').value = (infraState.cf && infraState.cf.configured && infraState.cf.kind) || 'token';
   $('#ciAuth').onchange = ciReset;
+  $('#ciCred').onchange = () => { ciOK = false; clearCFOnce('ci'); syncCertMode(); };
   $('#ciMode').onchange = syncCertMode;
   $('#ciMode').value = 'sub';
   $('#ciSave').checked = false;
@@ -1051,13 +1225,14 @@ async function submitCertIssue(){
   btn.disabled = true;
   const old = btn.textContent;
   btn.textContent = '申请中…（可能要 1-2 分钟）';
+  const credSel = ciCredVal();
   const d = await postJSON('/api/certs/issue', Object.assign({
     zone: $('#ciZone').value,
     mode: $('#ciAuth').value === 'ip' ? 'ip' : $('#ciMode').value,
     prefix: $('#ciPrefix').value.trim(),
     wildcard: $('#ciWild').checked,
     ip: $('#ciIP').value
-  }, $('#ciAuth').value === 'ip' ? {} : cfOnceBody('ci')));
+  }, $('#ciAuth').value === 'ip' ? {} : (credSel !== '' && credSel !== '__once' ? {cred_id: credSel} : cfOnceBody('ci'))));
   btn.disabled = false;
   btn.textContent = old;
   if(!d.error) clearCFOnce('ci');
@@ -1487,6 +1662,13 @@ function initAdmin(){
     if(d.error) return toast(d.error, true);
     closeModal('cfcred'); toast('已删除'); loadInfra();
   };
+
+  $('#ccnKind').onchange = syncCredNewKind;
+  $('#ccnCancel').onclick = () => closeModal('cfcrednew');
+  $('#ccnSave').onclick = submitCredNew;
+  $('#rnKind').onchange = syncRnKind;
+  $('#rnCancel').onclick = () => closeModal('certrenew');
+  $('#rnGo').onclick = submitRenew;
 
   $('#sysRefresh').onclick = () => loadSystem();
   $('#fwSync').onclick = openFwAllow;

@@ -43,6 +43,7 @@ type panelLayout struct {
 	QuickUnitDir  string // systemd 单元目录
 	CFTokenFile   string // /etc/sing-box/token
 	CFGlobalFile  string // 网页保存的 Global Key（脚本只放环境变量，这里落盘 0600）
+	CFCredsFile   string // 多凭证列表（命名凭证 + 各域名默认凭证，0600）
 	AcmeSh        string // acme.sh 路径
 	FanoutDir     string // /var/lib/fanout
 	SubServiceURL string // 订阅服务地址（脚本写死 127.0.0.1:18080）
@@ -83,6 +84,7 @@ func panelPaths() panelLayout {
 		QuickUnitDir:   "/etc/systemd/system",
 		CFTokenFile:    filepath.Join(base, "token"),
 		CFGlobalFile:   filepath.Join(base, "cf-global.json"),
+		CFCredsFile:    filepath.Join(base, "cf-creds.json"),
 		AcmeSh:         filepath.Join(homeDir(), ".acme.sh", "acme.sh"),
 		FanoutDir:      fanoutWorkDir(),
 		SubServiceURL:  "http://127.0.0.1:18080",

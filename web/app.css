@@ -1,4 +1,5 @@
 :root{
+  color-scheme: dark;
   --bg:#12151a; --panel:#181c23; --line:#262c36; --text:#dde3ec;
   --dim:#8b95a5; --accent:#4a9eda; --ok:#3fa66b; --warn:#c9903a; --bad:#c25450;
 }
@@ -110,10 +111,27 @@ label.f>span{display:block;color:var(--dim);font-size:11px;margin-bottom:6px}
 .stepper{display:flex;align-items:center;gap:0;width:fit-content;
   border:1px solid var(--line);border-radius:4px;overflow:hidden;background:#0e1116}
 .stepper button{border:0;border-radius:0;background:transparent;padding:5px 11px}
-select,input[type=search],input[type=text]{font:inherit;background:#0e1116;
+/* 输入框统一样式：黑底 + 浅色文字（面板为深色主题；color-scheme: dark 让浏览器
+   原生控件（下拉、日历、滚动条）也按深色渲染，避免出现白底）。
+   覆盖所有文本类输入（含无 type 的 input），checkbox/radio/button/submit/hidden 不在内。 */
+select,
+input[type=text],input[type=search],input[type=password],input[type=number],
+input[type=email],input[type=url],input[type=tel],input[type=date],
+input[type=datetime-local],input[type=time],input[type=month],input[type=week],
+input:not([type]){font:inherit;background:#0e1116;
   border:1px solid var(--line);color:var(--text);border-radius:4px;
   padding:5px 8px;width:100%}
-select:focus,input[type=search]:focus,input[type=text]:focus{outline:none;border-color:var(--accent)}
+select:focus,
+input[type=text]:focus,input[type=search]:focus,input[type=password]:focus,
+input[type=number]:focus,input[type=email]:focus,input[type=url]:focus,
+input[type=tel]:focus,input[type=date]:focus,input[type=datetime-local]:focus,
+input[type=time]:focus,input[type=month]:focus,input[type=week]:focus,
+input:not([type]):focus{outline:none;border-color:var(--accent)}
+select:disabled,input:disabled{opacity:.55;background:#171b21;color:var(--dim)}
+input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}
+option{background:#0e1116;color:var(--text)}
+input:-webkit-autofill{-webkit-box-shadow:0 0 0 1000px #0e1116 inset;
+  -webkit-text-fill-color:var(--text);caret-color:var(--text)}
 .stepper input[type=text]{width:56px;text-align:center;font:inherit;background:transparent;
   border:0;border-left:1px solid var(--line);border-right:1px solid var(--line);
   color:var(--text);padding:5px 0;font-variant-numeric:tabular-nums}

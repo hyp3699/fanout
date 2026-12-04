@@ -158,6 +158,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/certs/renew", handleCertRenew)
 	mux.HandleFunc("/api/cf", handleCFStatus)
 	mux.HandleFunc("/api/cf/cred", handleCFCred)
+	mux.HandleFunc("/api/cf/creds", handleCFCreds)
 	mux.HandleFunc("/api/cf/zones", handleCFZonesOnce)
 	// 系统
 	mux.HandleFunc("/api/system", handleSystem)
@@ -178,5 +179,5 @@ func safeErrText(s string) string {
 			s = strings.ReplaceAll(s, creds.Key, "***")
 		}
 	}
-	return s
+	return scrubNamedCredSecrets(s)
 }

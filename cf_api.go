@@ -45,10 +45,12 @@ var (
 )
 
 // cfOnce 是请求里带的一次性凭证字段，嵌进各接口的请求体。
+// CredID 是已存命名凭证的 id：指定它时用该凭证（持久凭证，不 scrub acme.sh 的保存）。
 type cfOnce struct {
 	CFToken string `json:"cf_token"`
 	CFEmail string `json:"cf_email"`
 	CFKey   string `json:"cf_key"`
+	CredID  string `json:"cred_id,omitempty"`
 }
 
 // creds 把请求里的字段变成凭证；都没填返回 nil（用已保存的）。
@@ -72,7 +74,15 @@ func (o cfOnce) creds() (*cfCreds, error) {
 }
 
 // withCFOnce 在 fn 执行期间临时使用 o 里的凭证（没填就直接用已保存的），结束后清掉。
+// 指定了已存命名凭证（CredID）时用它，且不 scrub acme.sh 的保存（持久凭证）。
 func withCFOnce(o cfOnce, fn func() error) error {
+	if id := strings.TrimSpace(o.CredID); id != "" {
+		c := namedCredByID(id)
+		if c == nil {
+			return fmt.Errorf("凭证不存在（可能已被删除）")
+		}
+		return withNamedCred(c.toCF(), fn)
+	}
 	c, err := o.creds()
 	if err != nil {
 		return err

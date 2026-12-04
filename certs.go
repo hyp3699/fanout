@@ -387,14 +387,16 @@ func renewOriginCACert(item *certItem) error {
 }
 
 // renewAcmeCert 用 acme.sh 立即续期（--renew --force），再 --installcert 装回原目录。
-func renewAcmeCert(item *certItem, log *strings.Builder) error {
+// creds/credName 是 renewCert 事先定好的凭证（显式指定 > 域名默认 > 全局），
+// 日志里写清用的凭证名字（只写名字，不写凭证值）。
+func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credName string) error {
 	var env []string
 	isIP := net.ParseIP(item.Domain) != nil
 	if !isIP {
-		creds := loadCFCreds()
 		if creds == nil {
 			return fmt.Errorf("先填好 Cloudflare 凭证")
 		}
+		log.WriteString("使用凭证「" + credName + "」续期\n")
 		if creds.Kind == "token" {
 			env = append(env, "CF_Token="+creds.Token)
 		} else {
@@ -462,40 +464,70 @@ func reloadCertServices() error {
 // renewCert 立即续期一张证书。acme.sh 的走 --renew --force 再 --installcert；
 // Origin CA 重新签发；自签重新生成。成功后重载 nginx 与 sing-box。
 // 重载失败只记在日志里警告，不算续期失败（证书文件已经更新）。
-func renewCert(domain string) (*certItem, string, error) {
+// credID 是调用方选中的命名凭证 id（可空）：显式指定 > 该域名默认 > 全局凭证。
+// 用命名凭证续期成功后，把它记为该域名的默认凭证。
+// 返回值里 credName 是本次续期用的凭证名字（自签时为空），供 handler 记 oplog。
+func renewCert(domain, credID string) (*certItem, string, string, error) {
 	item := certByDomain(domain)
 	if item == nil {
-		return nil, "", fmt.Errorf("没有找到 %s 的证书", domain)
+		return nil, "", "", fmt.Errorf("没有找到 %s 的证书", domain)
 	}
 	kind, tip := certIssueKind(*item)
 	if kind == "unknown" {
-		return nil, "", fmt.Errorf("无法续期：%s", tip)
+		return nil, "", "", fmt.Errorf("无法续期：%s", tip)
 	}
 	var log strings.Builder
-	switch kind {
-	case "self":
-		if err := renewSelfSignedCert(item); err != nil {
-			return nil, log.String(), err
+	// 自签不需要凭证；acme 与 Origin CA 先把凭证定下来
+	var creds *cfCreds
+	var credName, namedID string
+	if kind == "acme" || kind == "origin_ca" {
+		var err error
+		creds, credName, namedID, err = resolveRenewCreds(domain, credID)
+		if err != nil {
+			return nil, log.String(), "", err
 		}
-		log.WriteString("已重新生成自签证书（10 年）\n")
-	case "origin_ca":
-		if err := renewOriginCACert(item); err != nil {
-			return nil, log.String(), err
+	}
+	run := func() error {
+		switch kind {
+		case "self":
+			if err := renewSelfSignedCert(item); err != nil {
+				return err
+			}
+			log.WriteString("已重新生成自签证书（10 年）\n")
+		case "origin_ca":
+			if err := renewOriginCACert(item); err != nil {
+				return err
+			}
+			log.WriteString("已重新签发 Cloudflare Origin CA 证书（15 年）\n")
+		case "acme":
+			if err := renewAcmeCert(item, &log, creds, credName); err != nil {
+				return err
+			}
 		}
-		log.WriteString("已重新签发 Cloudflare Origin CA 证书（15 年）\n")
-	case "acme":
-		if err := renewAcmeCert(item, &log); err != nil {
-			return nil, log.String(), err
-		}
+		return nil
+	}
+	var err error
+	if creds != nil {
+		// 让续期全程（包括 Origin CA 的 cfCall）都用选中的凭证
+		err = withNamedCred(creds, run)
+	} else {
+		err = run()
+	}
+	if err != nil {
+		return nil, log.String(), "", err
+	}
+	// 续期成功：把本次用的命名凭证记为该域名的默认
+	if namedID != "" {
+		_ = setDefaultCred(domain, namedID)
 	}
 	if err := reloadCertServices(); err != nil {
 		log.WriteString("注意：重载服务失败（" + err.Error() + "），证书已更新，请手动重载 nginx 与 sing-box\n")
 	}
 	newItem := certByDomain(domain)
 	if newItem == nil {
-		return nil, log.String(), fmt.Errorf("续期后读不到证书文件")
+		return nil, log.String(), credName, fmt.Errorf("续期后读不到证书文件")
 	}
-	return newItem, log.String(), nil
+	return newItem, log.String(), credName, nil
 }
 
 // deleteCert 删证书。被入站/Nginx 用着的拒绝删（脚本同样的保护），

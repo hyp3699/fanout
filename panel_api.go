@@ -239,7 +239,8 @@ func handleCertDelete(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"note": note})
 }
 
-// handleCertRenew 立即续期一张证书。
+// handleCertRenew 立即续期一张证书。body 可带 cred_id（命名凭证 id）：
+// 显式指定 > 该域名默认 > 全局凭证；续期成功后把用的命名凭证记为该域名默认。
 func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -247,6 +248,7 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Domain string `json:"domain"`
+		CredID string `json:"cred_id"`
 	}
 	if !c.decode(&body) {
 		return
@@ -256,13 +258,81 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer certIssueMu.Unlock()
-	item, logs, err := renewCert(body.Domain)
-	recordOp("续期证书", body.Domain, err)
+	item, logs, credName, err := renewCert(body.Domain, body.CredID)
+	detail := body.Domain
+	if credName != "" {
+		detail += "（凭证：" + credName + "）"
+	}
+	recordOp("续期证书", detail, err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s\n%s", safeErrText(err.Error()), safeErrText(logs))
 		return
 	}
 	c.ok(map[string]any{"cert": item, "log": logs})
+}
+
+// handleCFCreds 管理命名凭证（多凭证，各自自定义名字）。
+// GET：列出凭证（只返回 id、名字、kind 与掩码，不返回凭证值）+ 各域名默认映射 + 全局凭证状态。
+// POST action=add：新增 {name, kind, token, email, key}；
+// POST action=rename：只改名 {id, name}；POST action=delete：删除 {id}。
+func handleCFCreds(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if r.Method == http.MethodGet {
+		s := loadCredStore()
+		public := make([]namedCredPublic, 0, len(s.Creds))
+		for _, cred := range s.Creds {
+			public = append(public, cred.public())
+		}
+		global := loadCFCreds()
+		out := map[string]any{"creds": public, "defaults": s.Defaults, "global_configured": global != nil}
+		if global != nil {
+			out["global_kind"] = global.Kind
+			out["global_hint"] = global.masked()
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var body struct {
+		Action string `json:"action"` // add / rename / delete
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Kind   string `json:"kind"` // token / global
+		Token  string `json:"token"`
+		Email  string `json:"email"`
+		Key    string `json:"key"`
+	}
+	if !c.decode(&body) {
+		return
+	}
+	switch body.Action {
+	case "add":
+		p, err := addNamedCred(&namedCred{Name: body.Name, Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key})
+		if err != nil {
+			c.fail(http.StatusBadRequest, "%s", err.Error())
+			return
+		}
+		recordOp("添加凭证", body.Name, nil)
+		c.ok(map[string]any{"cred": p})
+	case "rename":
+		if err := renameNamedCred(body.ID, body.Name); err != nil {
+			c.fail(http.StatusBadRequest, "%s", err.Error())
+			return
+		}
+		recordOp("凭证改名", body.Name, nil)
+		c.ok(nil)
+	case "delete":
+		if err := deleteNamedCred(body.ID); err != nil {
+			c.fail(http.StatusBadRequest, "%s", err.Error())
+			return
+		}
+		recordOp("删除凭证", body.ID, nil)
+		c.ok(nil)
+	default:
+		c.fail(http.StatusBadRequest, "未知操作")
+	}
 }
 
 // ---- Cloudflare ----
@@ -277,12 +347,15 @@ func handleCFZonesOnce(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
-	if cr, err := body.creds(); err != nil || cr == nil {
-		if err == nil {
-			err = fmt.Errorf("先填 Token 或 邮箱 + Global API Key")
+	// 已存命名凭证（cred_id）与一次性凭证二选一；都没给才报错
+	if strings.TrimSpace(body.CredID) == "" {
+		if cr, err := body.creds(); err != nil || cr == nil {
+			if err == nil {
+				err = fmt.Errorf("先填 Token 或 邮箱 + Global API Key")
+			}
+			c.fail(http.StatusOK, "%s", err.Error())
+			return
 		}
-		c.fail(http.StatusOK, "%s", err.Error())
-		return
 	}
 	var zones any
 	err := withCFOnce(body, func() error {

@@ -245,3 +245,40 @@ ctx.infraState.zones = [{ name: 'example.com' }];
 ctx.fillZoneSelect('#ciZone');
 // fillZoneSelect 用的是真实 DOM，这里桩里 el 会返回同一个对象
 assert(true, 'fillZoneSelect 不抛错');
+
+// ---- 续期选凭证弹窗 + 多凭证列表 ----
+ctx.renderRenewCreds('a.example.com', {
+  creds: [
+    { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
+    { id: '1111222233334444', name: '副站', kind: 'global', hint: 'Global Key a@…' },
+  ],
+  defaults: { 'a.example.com': 'aaaabbbbccccdddd' },
+  global_configured: true, global_hint: 'Token 9abc…defg',
+});
+const rnHTML = el('#rnList').innerHTML;
+assert(rnHTML.includes('主站') && rnHTML.includes('副站'), '续期弹窗列出所有已存凭证');
+assert(rnHTML.includes('Token abcd'), '续期弹窗显示凭证掩码');
+assert(!rnHTML.includes('named-token-1234567890abcdef'), '续期弹窗不出现完整凭证值');
+assert(rnHTML.includes('checked'), '域名默认凭证被默认选中');
+assert(rnHTML.includes('全局凭证'), '续期弹窗列出全局凭证选项');
+// 空凭证时提示先加凭证
+ctx.renderRenewCreds('b.example.com', { creds: [], defaults: {}, global_configured: false });
+assert(el('#rnList').innerHTML.includes('还没有任何凭证'), '没有任何凭证时续期弹窗提示先加凭证');
+// 凭证设置里列出命名凭证
+ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true };
+ctx.renderCF();
+assert(el('#cfbox').innerHTML.includes('多凭证'), '凭证设置里有多凭证区块');
+assert(el('#cfbox').innerHTML.includes('主站'), '凭证设置里列出命名凭证');
+assert(el('#cfbox').innerHTML.includes('添加凭证'), '凭证设置里有添加凭证入口');
+
+// ---- 输入框黑底（静态检查 app.css） ----
+const css = fs.readFileSync('web/app.css', 'utf8');
+assert(css.includes('color-scheme: dark'), '全局样式声明 color-scheme: dark');
+assert(css.includes('input[type=password]'), '输入框样式覆盖 password 类型');
+assert(css.includes('input[type=number]'), '输入框样式覆盖 number 类型');
+assert(css.includes('input:not([type])'), '输入框样式覆盖无 type 的 input');
+const pwRule = css.slice(css.indexOf('input[type=password]'));
+assert(pwRule.slice(0, pwRule.indexOf('}')).includes('background:#0e1116'), 'password 输入框黑底');
+assert(css.includes('input::placeholder'), 'placeholder 有可见样式');
+assert(css.includes('input:-webkit-autofill'), '自动填充不被白底覆盖');
+assert(css.includes('input:disabled'), 'disabled 输入框有区分样式');

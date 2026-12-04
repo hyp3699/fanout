@@ -293,7 +293,7 @@ func TestRenewSelfSigned(t *testing.T) {
 	certPEM, keyPEM := makeTestCert(t, "self.example.com")
 	dir := writeTestCertDir(t, lp, "self.example.com", certPEM, keyPEM)
 	before, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
-	item, logs, err := renewCert("self.example.com")
+	item, logs, _, err := renewCert("self.example.com", "")
 	if err != nil {
 		t.Fatalf("自签续期失败: %v 日志: %s", err, logs)
 	}
@@ -321,7 +321,7 @@ func TestRenewOriginCA(t *testing.T) {
 	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
 		t.Fatal(err)
 	}
-	item, logs, err := renewCert("origin.example.com")
+	item, logs, _, err := renewCert("origin.example.com", "")
 	if err != nil {
 		t.Fatalf("Origin CA 续期失败: %v 日志: %s", err, logs)
 	}
@@ -340,7 +340,7 @@ func TestRenewUnknownRejected(t *testing.T) {
 	certPEM, keyPEM := makeCAIssuedCert(t, "weird.example.com", "Some Other CA")
 	writeTestCertDir(t, lp, "weird.example.com", certPEM, keyPEM)
 	before, _ := os.ReadFile(filepath.Join(lp.CertDirs[0], "weird.example.com", "fullchain.pem"))
-	_, _, err := renewCert("weird.example.com")
+	_, _, _, err := renewCert("weird.example.com", "")
 	if err == nil || !strings.Contains(err.Error(), "无法续期") {
 		t.Errorf("未知签发方式应该明确拒绝，实际: %v", err)
 	}
@@ -367,6 +367,7 @@ func writeFakeAcme(t *testing.T, lp panelLayout, certPEM, keyPEM []byte) string 
 	}
 	script := "#!/bin/bash\n" +
 		"echo \"$@\" >> \"" + filepath.Join(home, "acme.log") + "\"\n" +
+		"echo \"CF_Token=$CF_Token CF_Key=$CF_Key CF_Email=$CF_Email\" >> \"" + filepath.Join(home, "acme-env.log") + "\"\n" +
 		"if [ \"$1\" = \"--renew\" ]; then exit 0; fi\n" +
 		"if [ \"$1\" = \"--installcert\" ]; then\n" +
 		"  keyf=\"\"; full=\"\"; prev=\"\"\n" +
@@ -400,7 +401,7 @@ func TestRenewAcme(t *testing.T) {
 	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
 		t.Fatal(err)
 	}
-	item, logs, err := renewCert("acme.example.com")
+	item, logs, _, err := renewCert("acme.example.com", "")
 	if err != nil {
 		t.Fatalf("acme 续期失败: %v 日志: %s", err, logs)
 	}
@@ -438,7 +439,7 @@ func TestRenewAcmeECC(t *testing.T) {
 	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
 		t.Fatal(err)
 	}
-	item, logs, err := renewCert("ecc.example.com")
+	item, logs, _, err := renewCert("ecc.example.com", "")
 	if err != nil {
 		t.Fatalf("_ecc 证书续期失败: %v 日志: %s", err, logs)
 	}
@@ -477,7 +478,7 @@ func TestRenewAcmeFailureKeepsOld(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
-	_, _, err := renewCert("fail.example.com")
+	_, _, _, err := renewCert("fail.example.com", "")
 	if err == nil {
 		t.Error("acme.sh 失败时续期应该报错")
 	}
@@ -489,7 +490,7 @@ func TestRenewAcmeFailureKeepsOld(t *testing.T) {
 
 func TestRenewNotFound(t *testing.T) {
 	_, _ = setupPanel(t)
-	if _, _, err := renewCert("nope.example.com"); err == nil {
+	if _, _, _, err := renewCert("nope.example.com", ""); err == nil {
 		t.Error("没有这个证书应该报错")
 	}
 }

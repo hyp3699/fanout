@@ -80,6 +80,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 		QuickUnitDir:   filepath.Join(dir, "units"),
 		CFTokenFile:    filepath.Join(dir, "token"),
 		CFGlobalFile:   filepath.Join(dir, "cf-global.json"),
+		CFCredsFile:    filepath.Join(dir, "cf-creds.json"),
 		AcmeSh:         filepath.Join(dir, "acme", "acme.sh"),
 		FanoutDir:      dir,
 		SubServiceURL:  "http://127.0.0.1:18080",
