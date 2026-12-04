@@ -55,6 +55,11 @@ type node struct {
 	KeyPath   string `json:"key_path,omitempty"`
 	Method    string `json:"method,omitempty"`
 
+	// 证书绑定（节点入站管理“添加证书”用，见 nodes_cert.go）
+	CertDomain   string `json:"cert_domain"`   // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
+	CertKind     string `json:"cert_kind"`     // self / domain / ip；无证书时 ""
+	CertEligible bool   `json:"cert_eligible"` // 能不能换证书
+
 	// 运行态，读取时现查
 	Quick       bool            `json:"quick"`        // 临时隧道专用入站
 	QuickUnit   string          `json:"quick_unit"`   // cf-quick-… 服务名
@@ -280,6 +285,7 @@ func fillNodeRuntime(nodes []*node) {
 			n.Quick = true
 		}
 		n.CDNDomains = nodeCDNDomains(n)
+		fillNodeCertFields(n)
 		if n.Kind == "hysteria2" {
 			n.HopOn = hy2HopEnabled(n.Number)
 			n.ObfsOn = hy2ObfsEnabled(n)
@@ -750,6 +756,7 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	}
 
 	n := describeNode(file, doc)
+	fillNodeCertFields(n)
 	n.PortOK["tcp"] = contains(protos, "tcp")
 	n.PortOK["udp"] = contains(protos, "udp")
 

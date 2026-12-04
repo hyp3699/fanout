@@ -172,51 +172,57 @@ func setupCF(t *testing.T) (*cfMock, *httptest.Server) {
 	return mock, srv
 }
 
-func TestCFCredsSaveLoadMask(t *testing.T) {
+// setupNamedCredForCF 加一条命名凭证给 Cloudflare API 测试用（全局凭证已移除，
+// cfCall 默认用按名字排序的第一条命名凭证）。
+func setupNamedCredForCF(t *testing.T) {
+	t.Helper()
+	if _, err := addNamedCred(&namedCred{Name: "测试", Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCFTokenFileMigratesToNamedCred(t *testing.T) {
 	lp, _ := setupPanel(t)
 	if c := loadCFCreds(); c != nil {
 		t.Fatal("一开始不该有凭证")
 	}
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
+	if firstNamedCred() != nil {
+		t.Fatal("一开始不该有命名凭证")
+	}
+	// 旧 token 文件第一次读列表时迁移成命名凭证
+	if err := os.WriteFile(lp.CFTokenFile, []byte("abcdefghijklmnopqrstuvwxyz123456\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c := loadCFCreds()
-	if c == nil || c.Kind != "token" {
-		t.Fatalf("没读回 Token: %+v", c)
+	c := firstNamedCred()
+	if c == nil || c.Kind != "token" || c.Token != "abcdefghijklmnopqrstuvwxyz123456" {
+		t.Fatalf("迁移后第一条命名凭证不对: %+v", c)
 	}
-	st, _ := os.Stat(lp.CFTokenFile)
+	if pathExists(lp.CFTokenFile) {
+		t.Error("迁移后 token 文件应被删掉")
+	}
+	st, _ := os.Stat(lp.CFCredsFile)
 	if st.Mode().Perm() != 0600 {
-		t.Errorf("Token 文件权限应该是 0600，实际 %v", st.Mode().Perm())
+		t.Errorf("凭证文件权限应该是 0600，实际 %v", st.Mode().Perm())
 	}
 	if strings.Contains(c.masked(), c.Token) {
 		t.Error("脱敏后不该出现完整 Token")
 	}
-	// 换成 Global Key 应该把 Token 文件清掉
-	if err := saveCFCreds(&cfCreds{Kind: "global", Email: "me@example.com", Key: "0123456789abcdef0123456789abcdef"}); err != nil {
+	// loadCFCreds 只返回操作期间的临时凭证，不再读落盘文件
+	if loadCFCreds() != nil {
+		t.Error("没有临时凭证时 loadCFCreds 应返回 nil")
+	}
+	// 删掉命名凭证后，Cloudflare API 应该报“先配置凭证”
+	if err := deleteNamedCred(loadCredStore().Creds[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if pathExists(lp.CFTokenFile) {
-		t.Error("存 Global Key 后 Token 文件应该删掉")
-	}
-	c = loadCFCreds()
-	if c.Kind != "global" || c.Email != "me@example.com" {
-		t.Fatalf("Global Key 没读回来: %+v", c)
-	}
-	st, _ = os.Stat(lp.CFGlobalFile)
-	if st.Mode().Perm() != 0600 {
-		t.Errorf("Global Key 文件权限应该是 0600")
-	}
-	clearCFCreds()
-	if loadCFCreds() != nil {
-		t.Error("清除后不该还有凭证")
+	if _, err := cfCall("GET", "/zones", nil); err == nil || !strings.Contains(err.Error(), "先配置凭证") {
+		t.Errorf("没有凭证时 cfCall 应该报“先配置凭证”，实际 %v", err)
 	}
 }
 
 func TestCFZonesAndFind(t *testing.T) {
 	_, _ = setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	zones, err := cfZones()
 	if err != nil || len(zones) != 2 {
 		t.Fatalf("域名列表不对: %v %+v", err, zones)
@@ -235,9 +241,7 @@ func TestCFZonesAndFind(t *testing.T) {
 
 func TestCFDNSLifecycle(t *testing.T) {
 	mock, _ := setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	if err := cfUpsertDNS("zone-example", "node.example.com", "203.0.113.9", true); err != nil {
 		t.Fatalf("加 DNS 失败: %v", err)
 	}
@@ -271,9 +275,7 @@ func TestCFDNSLifecycle(t *testing.T) {
 
 func TestCFOriginRules(t *testing.T) {
 	mock, _ := setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	rules, err := cfGetOriginRules("zone-example")
 	if err != nil || len(rules) > 0 {
 		t.Fatalf("一开始没有回源规则，应返回空而不是报错: %v %+v", err, rules)
@@ -313,9 +315,7 @@ func TestCFOriginRules(t *testing.T) {
 
 func TestCFDeleteCDN(t *testing.T) {
 	mock, _ := setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	mock.origin = []any{map[string]any{
 		"description": "Auto_Script:VLESS_WSTLS_CDN_cdn.example.com",
 		"expression":  `(http.host eq "cdn.example.com")`,
@@ -335,9 +335,7 @@ func TestCFDeleteCDN(t *testing.T) {
 func TestCFSetupTunnel(t *testing.T) {
 	mock, _ := setupCF(t)
 	lp, _ := setupPanel(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	tun, host, err := cfSetupTunnel([]tunnelRoute{{Path: "/ws", Port: 23456}}, "example.com", "node")
 	if err != nil {
 		t.Fatalf("配隧道失败: %v", err)
@@ -389,9 +387,7 @@ func TestCFSetupTunnel(t *testing.T) {
 
 func TestCFOriginCA(t *testing.T) {
 	_, _ = setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	cert, key, err := cfOriginCA("origin.example.com")
 	if err != nil {
 		t.Fatalf("申请 Origin CA 失败: %v", err)
@@ -406,9 +402,7 @@ func TestCFOriginCA(t *testing.T) {
 
 func TestCFErrorMessage(t *testing.T) {
 	_, _ = setupCF(t)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
-		t.Fatal(err)
-	}
+	setupNamedCredForCF(t)
 	// 未知接口返回 success:false，错误信息要带出来
 	_, err := cfCall("GET", "/nope", nil)
 	if err == nil || !strings.Contains(err.Error(), "unknown endpoint") {

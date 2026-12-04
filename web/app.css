@@ -90,7 +90,9 @@ main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
 .sheet{background:var(--bg);border:1px solid var(--line);border-radius:6px;
   width:min(680px,100%);max-height:86vh;display:flex;flex-direction:column}
 /* 续期弹窗：居中小对话框，别占满手机屏幕（手机上左右各留 24px 边距，内容超出时内部滚动） */
-#certrenew .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh}
+#certrenew.modal{align-items:center;justify-content:center}
+#certrenew .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh;margin:auto;display:flex;flex-direction:column}
+#certrenew .sheet .body{overflow:auto}
 .sheet .head{display:flex;align-items:center;gap:10px;padding:10px 14px;
   border-bottom:1px solid var(--line);background:var(--panel);border-radius:6px 6px 0 0}
 .sheet .head h2{font-size:12px;margin:0;font-weight:600}

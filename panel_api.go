@@ -167,13 +167,12 @@ func handleNginxLogs(w http.ResponseWriter, r *http.Request) {
 func handleCerts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		creds := loadCFCreds()
 		out := map[string]any{
 			"certs":         listCerts(),
-			"cf_configured": creds != nil,
+			"cf_configured": hasNamedCred(),
 		}
-		if creds != nil {
-			out["cf_hint"] = creds.masked()
+		if first := firstNamedCredPublic(); first != nil {
+			out["cf_hint"] = first.Hint
 			if zones, err := cfZones(); err == nil {
 				out["zones"] = zones
 			} else {
@@ -240,7 +239,7 @@ func handleCertDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCertRenew 立即续期一张证书。body 可带 cred_id（命名凭证 id）：
-// 显式指定 > 该域名默认 > 全局凭证；续期成功后把用的命名凭证记为该域名默认。
+// 显式指定 > 该域名默认；续期成功后把用的命名凭证记为该域名默认。
 func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -271,13 +270,13 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"cert": item, "log": logs})
 }
 
-// handleCFCreds 管理凭证（统一列表：命名凭证 + 全局凭证行）。
-// GET：列出凭证（只返回 id、名字、kind 与掩码，不返回凭证值）+ 各域名默认映射
-// + 全局凭证行（global，没有全局凭证时为 null）。为兼容旧前端，仍保留
-// global_configured / global_kind / global_hint 三个字段。
-// POST action=add：新增 {name, kind, token, email, key}，global=true 时存进全局槽位；
-// POST action=rename：只改名 {id, name}，id="global" 时改全局显示名；
-// POST action=delete：删除 {id}，id="global" 时删全局凭证。
+// handleCFCreds 管理命名凭证。
+// GET：列出凭证（只返回 id、名字、kind 与掩码，不返回凭证值）+ 各域名默认映射。
+// POST action=add：新增 {name, kind, token, email, key}（名字必填；
+// 收到 global 字段也忽略，永远存命名凭证）；
+// POST action=rename：只改名 {id, name}；
+// POST action=delete：删除 {id}。id="global" 不存在，会报错
+// （全局凭证已移除，旧的全局文件第一次读列表时已迁移成命名凭证）。
 func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if r.Method == http.MethodGet {
@@ -286,16 +285,7 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		for _, cred := range s.Creds {
 			public = append(public, cred.public())
 		}
-		global := loadCFCreds()
-		out := map[string]any{"creds": public, "defaults": s.Defaults, "global_configured": global != nil}
-		if global != nil {
-			out["global_kind"] = global.Kind
-			out["global_hint"] = global.masked()
-			if row := globalCredRow(); row != nil {
-				out["global"] = row
-			}
-		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, map[string]any{"creds": public, "defaults": s.Defaults})
 		return
 	}
 	if !c.needMethod(http.MethodPost) {
@@ -305,37 +295,18 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"` // add / rename / delete
 		ID     string `json:"id"`
 		Name   string `json:"name"`
-		Kind   string `json:"kind"` // token / global
+		Kind   string `json:"kind"` // token / global（Global API Key 认证方式）
 		Token  string `json:"token"`
 		Email  string `json:"email"`
 		Key    string `json:"key"`
-		Global bool   `json:"global"` // add 时为 true 表示存进全局槽位（兜底）
+		Global bool   `json:"global"` // 已废弃：收到也忽略，永远存命名凭证
 	}
 	if !c.decode(&body) {
 		return
 	}
+	_ = body.Global
 	switch body.Action {
 	case "add":
-		if body.Global {
-			creds := &cfCreds{Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key}
-			if body.Kind == "" {
-				creds.Kind = "token"
-			}
-			if strings.TrimSpace(body.Name) == "" {
-				body.Name = "全局凭证"
-			}
-			if err := validateNamedCred(&namedCred{Name: body.Name, Kind: creds.Kind, Token: creds.Token, Email: creds.Email, Key: creds.Key}); err != nil {
-				c.fail(http.StatusBadRequest, "%s", err.Error())
-				return
-			}
-			if err := saveGlobalCred(creds, body.Name); err != nil {
-				c.fail(http.StatusBadRequest, "%s", err.Error())
-				return
-			}
-			recordOp("保存全局凭证", body.Name, nil)
-			c.ok(map[string]any{"cred": globalCredRow()})
-			return
-		}
 		p, err := addNamedCred(&namedCred{Name: body.Name, Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key})
 		if err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
@@ -344,15 +315,6 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		recordOp("添加凭证", body.Name, nil)
 		c.ok(map[string]any{"cred": p})
 	case "rename":
-		if body.ID == "global" {
-			if err := setGlobalCredName(body.Name); err != nil {
-				c.fail(http.StatusBadRequest, "%s", err.Error())
-				return
-			}
-			recordOp("凭证改名", body.Name, nil)
-			c.ok(nil)
-			return
-		}
 		if err := renameNamedCred(body.ID, body.Name); err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
 			return
@@ -360,15 +322,6 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 		recordOp("凭证改名", body.Name, nil)
 		c.ok(nil)
 	case "delete":
-		if body.ID == "global" {
-			if err := deleteGlobalCred(); err != nil {
-				c.fail(http.StatusBadRequest, "%s", err.Error())
-				return
-			}
-			recordOp("删除凭证", "全局凭证", nil)
-			c.ok(nil)
-			return
-		}
 		if err := deleteNamedCred(body.ID); err != nil {
 			c.fail(http.StatusBadRequest, "%s", err.Error())
 			return
@@ -423,14 +376,15 @@ func handleCFStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
 		return
 	}
-	creds := loadCFCreds()
-	out := map[string]any{"configured": creds != nil}
-	if creds == nil {
+	// configured = 至少有一条命名凭证；kind/hint 取按名字排序的第一条。
+	first := firstNamedCredPublic()
+	out := map[string]any{"configured": first != nil}
+	if first == nil {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	out["kind"] = creds.Kind
-	out["hint"] = creds.masked()
+	out["kind"] = first.Kind
+	out["hint"] = first.Hint
 	if err := cfVerify(); err != nil {
 		out["valid"] = false
 		out["error"] = safeErrText(err.Error())
@@ -457,7 +411,9 @@ func handleCFStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleCFCred 保存 / 删除 / 验证 Cloudflare 凭证。保存后立刻验证，失败就退回去。
+// handleCFCred 是旧的单凭证保存接口，全局凭证已移除，不再接受保存/删除：
+// 请用 /api/cf/creds（action=add/delete）管理命名凭证。
+// 路由保留是为了让旧客户端拿到明确的提示，而不是静默失败。
 func handleCFCred(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -465,7 +421,7 @@ func handleCFCred(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Action string `json:"action"` // save / delete
-		Kind   string `json:"kind"`   // token / global
+		Kind   string `json:"kind"`
 		Token  string `json:"token"`
 		Email  string `json:"email"`
 		Key    string `json:"key"`
@@ -474,40 +430,9 @@ func handleCFCred(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Action {
-	case "delete":
-		clearCFCreds()
-		recordOp("Cloudflare 凭证", "已删除", nil)
-		c.ok(nil)
-		return
-	case "save":
+	case "save", "delete":
+		c.fail(http.StatusBadRequest, "全局凭证已移除，请在凭证列表里添加/删除命名凭证")
 	default:
 		c.fail(http.StatusBadRequest, "未知操作")
-		return
 	}
-	old := loadCFCreds()
-	creds := &cfCreds{Kind: body.Kind, Token: body.Token, Email: body.Email, Key: body.Key}
-	if body.Kind == "" {
-		creds.Kind = "token"
-	}
-	if err := saveCFCreds(creds); err != nil {
-		c.fail(http.StatusBadRequest, "%s", err.Error())
-		return
-	}
-	if err := cfVerify(); err != nil {
-		// 验证不通过就把原凭证放回去，避免把能用的凭证换成不能用的
-		if old != nil {
-			_ = saveCFCreds(old)
-		} else {
-			clearCFCreds()
-		}
-		recordOp("Cloudflare 凭证", "验证失败", err)
-		c.fail(http.StatusOK, "凭证验证没通过：%s", safeErrText(err.Error()))
-		return
-	}
-	recordOp("Cloudflare 凭证", creds.masked(), nil)
-	out := map[string]any{"hint": creds.masked(), "kind": creds.Kind}
-	if zones, err := cfZones(); err == nil {
-		out["zones"] = zones
-	}
-	c.ok(out)
 }

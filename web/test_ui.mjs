@@ -172,6 +172,78 @@ assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
 wsNode.enc_on = true;
 assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
 
+// ---- 节点证书 ----
+const certNode = {
+  file: 'vless-ws-2.json', kind: 'vless-ws', number: 2, tag: 'vless-ws-2',
+  protocol: 'vless', port: 60002, listen: '::', users: [], port_ok: { tcp: true, udp: false },
+  cdn_domains: [], quick: false, enc_on: false, links: [],
+  cert_eligible: true, cert_domain: 'node.example.com', cert_kind: 'domain',
+};
+ctx.nodesState.nodes.push(certNode);
+ctx.renderNodes();
+assert(el('#nodes').innerHTML.includes('证书：node.example.com（域名）'), '节点卡片显示当前证书');
+ctx.nodeCertOpts = { current: { domain: 'node.example.com', kind: 'domain', days: 100 } };
+const certSheet = ctx.nodeSheetHTML(certNode, '{}');
+assert(certSheet.includes('更换证书'), '可绑证书的入站面板有证书区块与更换按钮');
+assert(certSheet.includes('当前证书：node.example.com（域名）'), '入站面板显示当前证书与类型');
+assert(certSheet.includes('剩 100 天'), '入站面板显示当前证书剩余天数');
+assert(certSheet.includes('nCertUnbind'), 'WS 入站有解绑按钮');
+assert(certSheet.includes('nCertChange'), '入站面板有更换证书按钮');
+const domNode = Object.assign({}, certNode, { file: 'vless-tcp-tls-1.json', kind: 'vless-tcp-tls', tag: 'vless-tcp-tls-1' });
+const domSheet = ctx.nodeSheetHTML(domNode, '{}');
+assert(domSheet.includes('更换证书') && !domSheet.includes('nCertUnbind'), 'domain 类入站没有解绑按钮');
+const rSheet2 = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
+assert(!rSheet2.includes('nCertChange'), 'Reality 入站没有证书入口');
+assert(!rSheet2.includes('证书'), 'Reality 入站面板不出现证书区块');
+const unboundNode = Object.assign({}, certNode, { file: 'vless-ws-3.json', kind: 'vless-ws', tag: 'vless-ws-3', cert_domain: '', cert_kind: '' });
+ctx.nodeCertOpts = { current: null };
+assert(ctx.nodeSheetHTML(unboundNode, '{}').includes('添加证书'), '未绑证书的入站面板显示添加证书');
+assert(ctx.nodeSheetHTML(unboundNode, '{}').includes('未绑定证书'), '未绑证书的入站面板显示未绑定');
+// 证书选择列表：三组标题都在，空组显示“暂无”，不可用组置灰并显示原因
+const certOpts = {
+  eligible: true,
+  current: { domain: 'node.example.com', kind: 'domain', days: 100 },
+  types: [
+    { type: 'self', available: false, reason: '自签证书不能用在这个入站上', certs: [] },
+    { type: 'domain', available: true, certs: [{ domain: 'node.example.com', days: 100, not_after: '2027-01-01' }, { domain: 'other.example.com', days: 50, not_after: '2026-06-01' }] },
+    { type: 'ip', available: true, certs: [] },
+  ],
+};
+const ncHTML = ctx.nodeCertBoxHTML(certOpts);
+assert(ncHTML.includes('自签证书') && ncHTML.includes('域名证书') && ncHTML.includes('IP 证书'), '证书选择列表三组都有标题');
+assert(ncHTML.includes('暂无'), '没有可用证书的组显示“暂无”');
+assert(ncHTML.includes('自签证书不能用在这个入站上'), '不可用组显示原因');
+assert(ncHTML.includes('opacity:.55'), '不可用组置灰');
+assert(ncHTML.includes('value="node.example.com" checked'), '当前证书默认选中');
+assert(ncHTML.includes('other.example.com'), '域名证书组列出全部证书');
+// 自签组可用时列出自签证书一项
+const ncHTML2 = ctx.nodeCertBoxHTML({ eligible: true, current: null, types: [
+  { type: 'self', available: true, certs: [{ domain: 'self', label: '自签证书', days: 3650 }] },
+  { type: 'domain', available: true, certs: [] },
+  { type: 'ip', available: true, certs: [] },
+]});
+assert(ncHTML2.includes('value="self"'), '自签证书选项的值是 self');
+// 确认绑定发 bind 与选中的证书域名
+let lastCertBody = null;
+const realFetch3 = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/nodes/cert' && opts && opts.body) {
+    lastCertBody = opts.body;
+    return { ok: true, status: 200, json: async () => ({ node: certNode }) };
+  }
+  const r = await realFetch3(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+ctx.nodeCertFile = 'vless-ws-2.json';
+el('#ncbody input[name="ncCert"]:checked').value = 'other.example.com';
+await ctx.submitNodeCertBind();
+assert(lastCertBody && JSON.parse(lastCertBody).action === 'bind' && JSON.parse(lastCertBody).domain === 'other.example.com', '确认绑定发 bind 与选中的证书域名');
+assert(lastCertBody && JSON.parse(lastCertBody).file === 'vless-ws-2.json', '确认绑定带入站文件');
+// 注意：submitNodeCertBind 成功后会在后台不 await 地刷新入站面板（openNodeSheet），
+// 这个 wrapper 要一直留着（不能马上恢复成基础桩，否则后台那次 detail 请求会抛未捕获异常）；
+// 后面的测试块都会自己再包一层 fetch，不受影响。
+// （不恢复 ctx.fetch = realFetch3）
+
 // ---- 用户卡片 ----
 ctx.subsState = { subs: [{
   name: 'alice', uuid: 'u-1', path: '/abc', sub_url: 'https://sub.example.com/abc',
@@ -189,11 +261,13 @@ ctx.infraState = {
   status: { installed: true, active: true, test_ok: true, version: 'nginx/1.24', conf_count: 2 },
   sub_domain: 'sub.example.com', sub_port: '443',
   sites: [{ name: 'app.conf', listen: ['443 ssl'], server_names: ['app.example.com'], proxy_pass: ['http://127.0.0.1:9393'], protected: false, user_site: false }],
-  certs: [{ domain: 'node.example.com', cert_path: '/root/cert/node.example.com/fullchain.pem', key_path: '/k.pem', not_after: '2027-01-01 00:00', days: 400, self_signed: false, issuer: 'R3', used_by: ['入站 hysteria2-1.json'], renewable: true },
-    { domain: 'ye.example.com', cert_path: '/root/cert/ye.example.com/fullchain.pem', key_path: '/k3.pem', not_after: '2027-01-01 00:00', days: 300, self_signed: false, issuer: 'YE2', used_by: [], renewable: true },
-    { domain: 'old.example.com', cert_path: '/root/cert/old.example.com/fullchain.pem', key_path: '/k2.pem', not_after: '2026-01-01 00:00', days: -10, self_signed: false, issuer: 'Some CA', used_by: [], renewable: false, renew_tip: '无法判断签发方式' }],
+  certs: [{ domain: 'node.example.com', cert_path: '/root/cert/node.example.com/fullchain.pem', key_path: '/k.pem', not_after: '2027-01-01 00:00', days: 400, self_signed: false, issuer: 'R3', used_by: ['入站 hysteria2-1.json'], renewable: true, auto_renew: 'on' },
+    { domain: 'ye.example.com', cert_path: '/root/cert/ye.example.com/fullchain.pem', key_path: '/k3.pem', not_after: '2027-01-01 00:00', days: 300, self_signed: false, issuer: 'YE2', used_by: [], renewable: true, auto_renew: 'off' },
+    { domain: 'old.example.com', cert_path: '/root/cert/old.example.com/fullchain.pem', key_path: '/k2.pem', not_after: '2026-01-01 00:00', days: -10, self_signed: false, issuer: 'Some CA', used_by: [], renewable: false, renew_tip: '无法判断签发方式', auto_renew: 'na' }],
   zones: [{ name: 'example.com' }],
   cf: { configured: true, valid: true, hint: 'Token abcd…wxyz', kind: 'token', zones: [{ name: 'example.com' }], tunnels: [] },
+  // v1.5.14：凭证掩码只来自命名凭证（/api/cf/creds），不再有全局行兜底
+  cfCreds: { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {} },
 };
 ctx.renderNginx();
 ctx.renderCerts();
@@ -206,6 +280,9 @@ const certHTML = el('#certs').innerHTML;
 assert(certHTML.indexOf('data-cact="renew"') !== -1 && certHTML.indexOf('data-cact="renew"') < certHTML.indexOf('data-cact="path"'), '续期按钮在复制路径之前');
 assert(certHTML.includes('disabled') && certHTML.includes('无法判断签发方式'), '无法续期的证书按钮置灰并说明原因');
 assert(certHTML.includes('ye.example.com') && (certHTML.match(/disabled/g) || []).length === 1, 'YE2 中间证书的续期按钮可用（只有无法判断的那张置灰）');
+assert(certHTML.includes('自动续期：已开启'), '证书卡片显示自动续期已开启');
+assert(certHTML.includes('自动续期：未开启'), '证书卡片显示自动续期未开启');
+assert(certHTML.includes('自动续期：不适用'), '证书卡片显示自动续期不适用');
 assert(el('#cfbox').innerHTML.includes('Token abcd'), 'CF 凭证提示（脱敏）');
 
 // ---- 系统 ----
@@ -261,11 +338,23 @@ assert(rnHTML.includes('主站') && rnHTML.includes('副站'), '续期弹窗列�
 assert(rnHTML.includes('Token abcd'), '续期弹窗显示凭证掩码');
 assert(!rnHTML.includes('named-token-1234567890abcdef'), '续期弹窗不出现完整凭证值');
 assert(rnHTML.includes('checked'), '域名默认凭证被默认选中');
-assert(rnHTML.includes('全局凭证'), '续期弹窗列出全局凭证选项');
+assert(!rnHTML.includes('全局凭证'), '续期弹窗不再列出全局凭证选项');
+assert(!rnHTML.includes('value="global"'), '续期弹窗 radio 里不再有 global 值');
+assert(el('#rnCurrent').innerHTML.includes('主站'), '续期弹窗摘要显示域名默认凭证');
+assert(el('#rnChangeBtn').hidden === false, '有凭证时显示更换凭证按钮');
+assert(el('#rnList').hidden === true, '续期弹窗默认只显示摘要，完整列表收起');
+// 点“更换凭证”展开完整列表，再点收起
+el('#rnChangeBtn').onclick();
+assert(el('#rnList').hidden === false, '点更换凭证展开完整列表');
+assert(el('#rnChangeBtn').textContent.includes('收起'), '展开后按钮变成收起');
+el('#rnChangeBtn').onclick();
+assert(el('#rnList').hidden === true, '再点更换凭证收起列表');
 // 空凭证时直接展开新增表单，不再显示“还没有任何凭证”之类的提示
 ctx.renderRenewCreds('b.example.com', { creds: [], defaults: {}, global_configured: false });
 assert(!el('#rnList').innerHTML.includes('还没有任何凭证'), '续期弹窗不再显示“还没有任何凭证”');
 assert(el('#rnAdd').hidden === false, '没有任何凭证时续期弹窗直接展开新增表单');
+assert(el('#rnChangeBtn').hidden === true, '没有任何凭证时不显示更换凭证按钮');
+assert(el('#rnCurrent').innerHTML.includes('未选择默认凭证'), '没有任何凭证时摘要显示未选择默认凭证');
 // 凭证设置统一成一个“设置凭证”区：只一个添加凭证入口，每行有修改与删除
 ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true, global_kind: 'token', global_hint: 'Token 9abc…defg' };
 ctx.renderCF();
@@ -274,13 +363,21 @@ assert(cfHTML.includes('设置凭证'), '凭证设置统一成一个设置凭证
 assert(!cfHTML.includes('多凭证'), '不再有单独的多凭证卡');
 assert((cfHTML.match(/添加凭证/g) || []).length === 1, '整个凭证区只有一个添加凭证入口');
 assert(cfHTML.includes('主站'), '凭证设置里列出命名凭证');
-assert(cfHTML.includes('全局'), '全局凭证作为列表里的一行出现');
+assert(!cfHTML.includes('全局凭证'), '凭证设置里不再有全局凭证行');
+assert(!cfHTML.includes('设为全局'), '凭证设置里不再有设为全局文案');
 assert(cfHTML.includes('>修改<') && cfHTML.includes('>删除<'), '每行凭证有修改与删除按钮');
-// 静态检查：只剩一个加凭证入口，旧的全局凭证弹窗已删
+// 静态检查：添加凭证弹窗已删掉设为全局选项，续期弹窗有更换凭证按钮与摘要行
 const webGo = fs.readFileSync('web.go', 'utf8');
 assert(!webGo.includes('id="cfEdit"'), '已删掉单独的设置凭证按钮');
 assert(!webGo.includes('id="cfcred"'), '已删掉旧的全局凭证弹窗');
-assert(webGo.includes('id="ccnGlobal"'), '添加凭证弹窗有设为全局凭证选项');
+assert(!webGo.includes('id="ccnGlobal"'), '添加凭证弹窗已删掉设为全局凭证选项');
+assert(webGo.includes('id="rnChangeBtn"'), '续期弹窗有更换凭证按钮');
+assert(webGo.includes('id="rnCurrent"'), '续期弹窗有当前默认凭证摘要行');
+assert(webGo.includes('id="nodecert"'), '有节点证书选择弹窗');
+assert(webGo.includes('id="ciName"'), '申请证书保存凭证时有名字输入');
+const adminSrc = fs.readFileSync('web/admin.js', 'utf8');
+assert(!adminSrc.includes("'/api/cf/cred'"), '申请证书保存凭证不再调已废弃的全局凭证接口');
+assert(adminSrc.includes("postJSON('/api/cf/creds', save)"), '申请证书保存凭证走命名凭证接口');
 
 // ---- 输入框黑底（静态检查 app.css） ----
 const css = fs.readFileSync('web/app.css', 'utf8');
@@ -305,8 +402,16 @@ assert(css.includes('#certrenew .sheet'), '续期弹窗有独立的尺寸样式'
 const rnSheetRule = css.slice(css.indexOf('#certrenew .sheet'));
 assert(rnSheetRule.slice(0, rnSheetRule.indexOf('}')).includes('480px'), '续期弹窗宽度不超过 480px');
 assert(rnSheetRule.slice(0, rnSheetRule.indexOf('}')).includes('max-height:72vh'), '续期弹窗高度受限、内容内部滚动');
+// ---- 续期弹窗居中：modal 显式居中 + sheet 用 margin:auto 双向居中 ----
+assert(css.includes('#certrenew.modal'), '续期弹窗 modal 有显式居中样式');
+const rnModalRule = css.slice(css.indexOf('#certrenew.modal'));
+assert(rnModalRule.slice(0, rnModalRule.indexOf('}')).includes('align-items:center'), '续期弹窗 modal 垂直居中');
+assert(rnModalRule.slice(0, rnModalRule.indexOf('}')).includes('justify-content:center'), '续期弹窗 modal 水平居中');
+const rnSheetRules = css.split('#certrenew .sheet').slice(1);
+assert(rnSheetRules.some(r => r.slice(0, r.indexOf('}')).includes('margin:auto')), '续期弹窗 sheet 有 margin:auto');
+assert(rnSheetRules.some(r => r.slice(0, r.indexOf('}')).includes('display:flex')), '续期弹窗 sheet 是 flex column');
 
-// ---- 续期改选凭证：全局选项有真实 value，选中全局提交时发 cred_id="global" ----
+// ---- 续期改选凭证：没有全局了，选中命名凭证提交时发它的 cred_id ----
 let lastRenewBody = null;
 const realFetch = ctx.fetch;
 ctx.fetch = async (url, opts) => {
@@ -322,12 +427,14 @@ responses['api/cf/creds'] = {
 responses['api/certs/renew'] = { cert: { not_after: '2027-01-01' } };
 await ctx.openRenewModal('a.example.com');
 const rnHTML2 = el('#rnList').innerHTML;
-assert(rnHTML2.includes('value="global"'), '续期弹窗全局选项有真实 value（可改选回全局）');
+assert(!rnHTML2.includes('value="global"'), '续期弹窗不再有全局选项');
 assert(rnHTML2.includes('value="aaaabbbbccccdddd" checked'), '域名默认凭证仍被默认选中');
 assert(el('#rnAddBtn').hidden === false, '已有凭证时续期弹窗里也能再添加凭证');
-el('#rnList input[name="rnCred"]:checked').value = 'global';
+assert(el('#rnChangeBtn').hidden === false, '已有凭证时续期弹窗里有更换凭证按钮');
+assert(el('#rnCurrent').innerHTML.includes('主站'), '打开续期弹窗时摘要显示当前默认凭证');
+el('#rnList input[name="rnCred"]:checked').value = 'aaaabbbbccccdddd';
 await ctx.submitRenew();
-assert(lastRenewBody && JSON.parse(lastRenewBody).cred_id === 'global', '选中全局提交时 cred_id 发 "global"');
+assert(lastRenewBody && JSON.parse(lastRenewBody).cred_id === 'aaaabbbbccccdddd', '选中命名凭证提交时 cred_id 发该凭证 id');
 assert(lastRenewBody && JSON.parse(lastRenewBody).domain === 'a.example.com', '续期提交带域名');
 ctx.fetch = realFetch;
 
@@ -362,7 +469,11 @@ assert(el('#ciIPWrap').hidden === false, '选 IP 证书时 IP 选择显示');
 ctx.infraState.cf = { configured: true, valid: true, kind: 'token' };
 el('#ciAuth').value = 'token';
 ctx.syncCertMode();
-assert(el('#ciDomWrap').hidden === false, '切回域名证书时域名区恢复显示');
+assert(el('#ciDomWrap').hidden === true, '切回域名证书但未选凭证时域名区仍隐藏（无全局兜底）');
+// 选一条命名凭证后域名区恢复显示
+el('#ciCred').value = 'aaaabbbbccccdddd';
+ctx.syncCertMode();
+assert(el('#ciDomWrap').hidden === false, '切回域名证书并选了凭证后域名区恢复显示');
 assert(el('#ciPrefixWrap').hidden === false, '切回域名证书时子域名前缀恢复显示');
 
 // ---- 申请证书 IP 下拉：IPv4 与 IPv6 都列出 ----
@@ -373,6 +484,9 @@ ctx.openCertIssue();
 assert(el('#ciIP').innerHTML.includes('2001:db8::1'), 'IP 证书下拉列出 IPv6 地址');
 assert(el('#ciIP').innerHTML.includes('2400:cb00::1'), 'IP 证书下拉列出多个 IPv6 地址');
 assert(el('#ciIP').innerHTML.includes('203.0.113.9'), 'IP 证书下拉列出 IPv4 地址');
+// v1.5.14：没有全局凭证兜底——有命名凭证但没选时，申请按钮置灰、凭证表单可见，必须先选一条
+assert(el('#ciGo').disabled === true, '申请证书未选凭证时开始申请置灰');
+assert(el('#ciCredWrap').hidden === false, '申请证书未选凭证时凭证表单可见');
 
 // ---- 新建出口：向导里有刷新节点列表按钮；空池时打开自动重试拉取 ----
 // （用包装的 fetch 控制 /api/regions 先后两次的返回：第一次空、第二次有日本）

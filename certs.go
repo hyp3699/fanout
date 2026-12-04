@@ -40,8 +40,9 @@ type certItem struct {
 	KeyEC     bool     `json:"key_ec,omitempty"`     // 叶子证书是不是 ECDSA 密钥（acme.sh 的 _ecc 配置对应它）
 	UsedBy    []string `json:"used_by"`              // 哪些入站 / Nginx 站点在用
 	HasKey    bool     `json:"has_key"`
-	Renewable bool     `json:"renewable"` // 能不能一键续期
-	RenewTip  string   `json:"renew_tip"` // 不能续期时的原因
+	Renewable bool     `json:"renewable"`  // 能不能一键续期
+	RenewTip  string   `json:"renew_tip"`  // 不能续期时的原因
+	AutoRenew string   `json:"auto_renew"` // 自动续期状态："on" | "off" | "na"
 }
 
 // ensureSelfSignedCert 保证 /etc/sing-box/cert.pem 与 private.key 在。
@@ -101,8 +102,10 @@ func generateSelfSignedPEM() ([]byte, []byte, error) {
 }
 
 // listCerts 列出所有证书目录里的证书，并标出被谁用着。
+// 自动续期状态在开头算一次 acme.sh 定时任务（每张证书都算一次太贵）。
 func listCerts() []certItem {
 	lp := panelPaths()
+	cronInstalled := acmeCronInstalled()
 	seen := map[string]bool{}
 	var out []certItem
 	for _, base := range lp.CertDirs {
@@ -140,12 +143,14 @@ func listCerts() []certItem {
 				item.IssuerOrg = info.issuerOrg
 				item.KeyEC = info.keyEC
 			}
-			if kind, tip := certIssueKind(item); kind == "unknown" {
+			kind, tip := certIssueKind(item)
+			if kind == "unknown" {
 				item.Renewable = false
 				item.RenewTip = tip
 			} else {
 				item.Renewable = true
 			}
+			item.AutoRenew = certAutoRenew(kind, cronInstalled)
 			item.UsedBy = certUsedBy(domain, certPath)
 			key := base + "/" + domain
 			if seen[key] {
@@ -246,6 +251,58 @@ func certUsedBy(domain, certPath string) []string {
 		writeMeta(lp.NginxConfDir, "Nginx ", files)
 	}
 	return out
+}
+
+// acmeCronExtraDirs 是除 root crontab 外还要扫的 cron 目录（acme.sh 的
+// --cron 任务可能装在这里）。做成变量是为了单测能指向临时目录。
+var acmeCronExtraDirs = []string{"/etc/cron.d", "/var/spool/cron/crontabs"}
+
+// acmeCronInstalled 检查系统里有没有 acme.sh 的定时续期任务：
+// root 的 crontab（crontab -l）里同时出现 "acme.sh" 与 "--cron"，
+// 或 /etc/cron.d/*、/var/spool/cron/crontabs/* 里有这样的行。
+// crontab 命令不存在 / 没有 crontab 时返回 false。
+func acmeCronInstalled() bool {
+	if out, err := adminExec("crontab", "-l"); err == nil {
+		if strings.Contains(out, "acme.sh") && strings.Contains(out, "--cron") {
+			return true
+		}
+	}
+	for _, dir := range acmeCronExtraDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			blob, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			if strings.Contains(string(blob), "acme.sh") && strings.Contains(string(blob), "--cron") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// certAutoRenew 按签发方式与系统里有没有 acme.sh 定时任务，判定一张证书的
+// 自动续期状态：acme + 有 cron → "on"；acme + 无 cron → "off"；
+// 自签与 Origin CA 不适用 → "na"（绝不是已开启）；无法判断签发方式 → "off"。
+func certAutoRenew(kind string, cronInstalled bool) string {
+	switch kind {
+	case "acme":
+		if cronInstalled {
+			return "on"
+		}
+		return "off"
+	case "self", "origin_ca":
+		return "na"
+	default:
+		return "off"
+	}
 }
 
 // certByDomain 找一个证书。
@@ -421,9 +478,11 @@ func renewSelfSignedCert(item *certItem) error {
 }
 
 // renewOriginCACert 重新签发一张 Origin CA 证书。重签失败时旧文件不动。
-func renewOriginCACert(item *certItem) error {
-	if loadCFCreds() == nil {
-		return fmt.Errorf("先填好 Cloudflare 凭证")
+// creds 是 renewCert 事先定好的命名凭证（显式指定或域名默认）；
+// 没有凭证就报错，不读任何全局凭证。
+func renewOriginCACert(item *certItem, creds *cfCreds) error {
+	if creds == nil {
+		return fmt.Errorf("先选一个凭证")
 	}
 	certPEM, keyPEM, err := cfOriginCA(item.Domain)
 	if err != nil {
@@ -439,14 +498,14 @@ func renewOriginCACert(item *certItem) error {
 }
 
 // renewAcmeCert 用 acme.sh 立即续期（--renew --force），再 --installcert 装回原目录。
-// creds/credName 是 renewCert 事先定好的凭证（显式指定 > 域名默认 > 全局），
+// creds/credName 是 renewCert 事先定好的凭证（显式指定 > 域名默认），
 // 日志里写清用的凭证名字（只写名字，不写凭证值）。
 func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credName string) error {
 	var env []string
 	isIP := net.ParseIP(item.Domain) != nil
 	if !isIP {
 		if creds == nil {
-			return fmt.Errorf("先填好 Cloudflare 凭证")
+			return fmt.Errorf("先选一个凭证")
 		}
 		log.WriteString("使用凭证「" + credName + "」续期\n")
 		if creds.Kind == "token" {
@@ -527,7 +586,7 @@ func reloadCertServices() error {
 // renewCert 立即续期一张证书。acme.sh 的走 --renew --force 再 --installcert；
 // Origin CA 重新签发；自签重新生成。成功后重载 nginx 与 sing-box。
 // 重载失败只记在日志里警告，不算续期失败（证书文件已经更新）。
-// credID 是调用方选中的命名凭证 id（可空）：显式指定 > 该域名默认 > 全局凭证。
+// credID 是调用方选中的命名凭证 id（可空）：显式指定 > 该域名默认。
 // 用命名凭证续期成功后，把它记为该域名的默认凭证。
 // 返回值里 credName 是本次续期用的凭证名字（自签时为空），供 handler 记 oplog。
 func renewCert(domain, credID string) (*certItem, string, string, error) {
@@ -558,7 +617,7 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 			}
 			log.WriteString("已重新生成自签证书（10 年）\n")
 		case "origin_ca":
-			if err := renewOriginCACert(item); err != nil {
+			if err := renewOriginCACert(item, creds); err != nil {
 				return err
 			}
 			log.WriteString("已重新签发 Cloudflare Origin CA 证书（15 年）\n")
@@ -579,11 +638,8 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 	if err != nil {
 		return nil, log.String(), "", err
 	}
-	// 续期成功：把本次用的命名凭证记为该域名的默认；
-	// 显式选了全局凭证（namedID == "global"）时清掉域名默认，以后默认走全局。
-	if namedID == "global" {
-		_ = setDefaultCred(domain, "")
-	} else if namedID != "" {
+	// 续期成功：把本次用的命名凭证记为该域名的默认。
+	if namedID != "" {
 		_ = setDefaultCred(domain, namedID)
 	}
 	if err := reloadCertServices(); err != nil {
@@ -720,9 +776,11 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 		return issueIPCert(spec)
 	}
 	lp := panelPaths()
+	// 申请要用的凭证：withCFOnce 期间临时指定的（CredID 指定的命名凭证或
+	// 一次性字段）；都没指定就报错，不再回落任何已保存的全局凭证。
 	creds := loadCFCreds()
 	if creds == nil {
-		return nil, "", fmt.Errorf("先在这里或脚本的 token 管理里填好 Cloudflare 凭证")
+		return nil, "", fmt.Errorf("先选一个凭证")
 	}
 	domain, err := certDomainFor(spec)
 	if err != nil {

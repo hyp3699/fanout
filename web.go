@@ -717,6 +717,7 @@ const indexTemplate = `<!DOCTYPE html>
         <label class="field" id="ciTokWrap"><span>API Token</span><input id="ciTok" type="password" autocomplete="off" spellcheck="false"></label>
         <div class="row2" id="ciGlobWrap"><label class="field"><span>邮箱</span><input id="ciMail" type="text" autocomplete="off" spellcheck="false"></label>
         <label class="field"><span>Global API Key</span><input id="ciKey" type="password" autocomplete="off" spellcheck="false"></label></div>
+        <label class="field" id="ciNameWrap"><span>名字（保存凭证时用）</span><input id="ciName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
         <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="ciSave"> 保存凭证</label>
         <button type="button" id="ciVerify">验证</button>
       </div>
@@ -755,7 +756,6 @@ const indexTemplate = `<!DOCTYPE html>
       <div class="hintline">多凭证各自起个名字（比如按域名：主站、副站），续期时按名字选，选后该域名以后默认用它。凭证只存本机，永不回传完整值。</div>
       <label class="field" style="margin-top:10px"><span>名字</span>
         <input id="ccnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
-      <label class="chk" style="margin-top:8px"><input type="checkbox" id="ccnGlobal"> 设为全局凭证（兜底，所有域名没选专属凭证时用它）</label>
       <label class="field"><span>认证方式</span>
         <select id="ccnKind">
           <option value="token">API Token（推荐）</option>
@@ -791,8 +791,9 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div class="sub" id="rnDomain"></div>
+      <div class="sub" id="rnCurrent" style="margin-top:10px">未选择默认凭证</div>
       <div id="rnList" style="margin-top:10px"></div>
-      <div class="acts" style="margin-top:10px"><button type="button" id="rnAddBtn" hidden>添加凭证</button></div>
+      <div class="rowbtn" style="margin-top:10px"><button type="button" id="rnChangeBtn" hidden>更换凭证</button><button type="button" id="rnAddBtn" hidden>添加凭证</button></div>
       <div id="rnAdd" hidden>
         <label class="field" style="margin-top:10px"><span>名字</span>
           <input id="rnName" type="text" autocomplete="off" spellcheck="false" placeholder="比如：主站"></label>
@@ -818,6 +819,24 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button id="rnCancel">取消</button>
       <button class="primary" id="rnGo">开始续期</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="nodecert">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="nctitle">选择证书</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="nodecert" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="ncbody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="nodecert">取消</button>
+      <button class="primary" id="ncGoBind">确认绑定</button>
     </div>
   </div>
 </div>

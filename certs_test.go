@@ -318,9 +318,7 @@ func TestRenewOriginCA(t *testing.T) {
 	// 假服务返回一张新的有效证书
 	newCert, newKey := makeCAIssuedCert(t, "origin.example.com", "CloudFlare Origin ECC Certificate Authority")
 	mock.certPEM, mock.keyPEM = string(newCert), string(newKey)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCred(t, "origin.example.com")
 	item, logs, _, err := renewCert("origin.example.com", "")
 	if err != nil {
 		t.Fatalf("Origin CA 续期失败: %v 日志: %s", err, logs)
@@ -347,6 +345,24 @@ func TestRenewUnknownRejected(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(lp.CertDirs[0], "weird.example.com", "fullchain.pem"))
 	if string(before) != string(after) {
 		t.Error("拒绝续期时旧证书不能被动")
+	}
+}
+
+// setupRenewCred 给续期测试加一条命名凭证并设为该域名的默认（全局凭证已移除，
+// 续期不指定时只走域名默认）。
+func setupRenewCred(t *testing.T, domain string) {
+	t.Helper()
+	setupRenewCredToken(t, domain, "test-token-1234567890abcdef")
+}
+
+func setupRenewCredToken(t *testing.T, domain, tok string) {
+	t.Helper()
+	p, err := addNamedCred(&namedCred{Name: "测试", Kind: "token", Token: tok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setDefaultCred(domain, p.ID); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -399,9 +415,7 @@ func TestRenewAcme(t *testing.T) {
 	}
 	newCert, newKey := makeCAIssuedCert(t, "acme.example.com", "Test CA")
 	writeFakeAcme(t, lp, newCert, newKey)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCred(t, "acme.example.com")
 	item, logs, _, err := renewCert("acme.example.com", "")
 	if err != nil {
 		t.Fatalf("acme 续期失败: %v 日志: %s", err, logs)
@@ -437,9 +451,7 @@ func TestRenewAcmeECC(t *testing.T) {
 	}
 	newCert, newKey := makeCAIssuedCertOrg(t, "ecc.example.com", "YE2", "Let's Encrypt")
 	writeFakeAcme(t, lp, newCert, newKey)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCred(t, "ecc.example.com")
 	item, logs, _, err := renewCert("ecc.example.com", "")
 	if err != nil {
 		t.Fatalf("_ecc 证书续期失败: %v 日志: %s", err, logs)
@@ -540,9 +552,7 @@ func TestRenewAcmeECCWrongHome(t *testing.T) {
 	newCert, newKey := makeCAIssuedCertOrg(t, "wronghome.example.com", "YE2", "Let's Encrypt")
 	writeFakeAcme(t, lp, newCert, newKey)
 	const tok = "test-token-1234567890abcdef"
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: tok}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCredToken(t, "wronghome.example.com", tok)
 	_, logs, _, err := renewCert("wronghome.example.com", "")
 	if err != nil {
 		t.Fatalf("$HOME 指错时续期失败: %v 日志: %s", err, logs)
@@ -577,9 +587,7 @@ func TestRenewAcmeKeyECFallback(t *testing.T) {
 	// 故意不建任何配置目录
 	newCert, newKey := makeCAIssuedCertOrg(t, "keyec.example.com", "YE2", "Let's Encrypt")
 	writeFakeAcme(t, lp, newCert, newKey)
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCred(t, "keyec.example.com")
 	if _, _, _, err := renewCert("keyec.example.com", ""); err != nil {
 		t.Fatalf("无配置目录时 EC 证书续期失败: %v", err)
 	}
@@ -608,9 +616,7 @@ func TestRenewAcmeFailureKeepsOld(t *testing.T) {
 	if err := os.WriteFile(lp.AcmeSh, []byte("#!/bin/bash\necho renew-failed >&2\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveCFCreds(&cfCreds{Kind: "token", Token: "test-token-1234567890abcdef"}); err != nil {
-		t.Fatal(err)
-	}
+	setupRenewCred(t, "fail.example.com")
 	before, _ := os.ReadFile(filepath.Join(dir, "fullchain.pem"))
 	_, _, _, err := renewCert("fail.example.com", "")
 	if err == nil {

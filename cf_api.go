@@ -15,10 +15,10 @@ import (
 	"time"
 )
 
-// Cloudflare API。凭证与 sing-box-08.sh 共用：
-//
-//	Token      → /etc/sing-box/token（脚本本来就存这里，0600）
-//	Global Key → /etc/sing-box/cf-global.json（脚本只放环境变量，网页这边落盘，0600）
+// Cloudflare API。凭证存在命名凭证列表（/etc/sing-box/cf-creds.json，0600）里，
+// 调 API 时默认用按名字排序的第一条；某次操作指定了凭证（CredID 或一次性
+// 字段）时用指定的。旧的全局凭证文件（token / cf-global.json）已废弃，
+// 第一次读凭证列表时迁移成命名凭证并删掉。
 //
 // 网页永远不把完整凭证回传给前端，只给提示（前 4 位 + 长度）。
 
@@ -130,7 +130,10 @@ func scrubAcmeSavedCF() {
 	}
 }
 
-// loadCFCreds 读出当前凭证（一次性凭证优先）；没有时返回 nil。
+// loadCFCreds 读出当前生效的一次性/已选凭证（withCFOnce / withNamedCred
+// 在操作期间临时设置的）；没有时返回 nil。
+// 注意：这里不再读任何落盘的全局凭证文件——全局凭证已迁移成命名凭证，
+// 落盘文件也不再由面板读写；平时要用的凭证走 firstNamedCred()。
 func loadCFCreds() *cfCreds {
 	cfTempRW.RLock()
 	t := cfTemp
@@ -139,60 +142,19 @@ func loadCFCreds() *cfCreds {
 		cp := *t
 		return &cp
 	}
-	lp := panelPaths()
-	if blob, err := os.ReadFile(lp.CFTokenFile); err == nil {
-		if tok := strings.TrimSpace(string(blob)); tok != "" {
-			return &cfCreds{Kind: "token", Token: tok}
-		}
-	}
-	if blob, err := os.ReadFile(lp.CFGlobalFile); err == nil {
-		// 单独用一个结构体读盘：cfCreds 里的 Key/Token 标了 json:"-"，直接解不出来
-		var stored struct {
-			Email string `json:"email"`
-			Key   string `json:"key"`
-		}
-		if json.Unmarshal(blob, &stored) == nil && stored.Email != "" && stored.Key != "" {
-			return &cfCreds{Kind: "global", Email: stored.Email, Key: stored.Key}
-		}
-	}
 	return nil
 }
 
-// saveCFCreds 落盘。Token 与 Global Key 互斥：存一种就清掉另一种，
-// 否则脚本那边会读到旧 Token，一直用错身份。
-func saveCFCreds(c *cfCreds) error {
-	lp := panelPaths()
-	switch c.Kind {
-	case "token":
-		tok := strings.TrimSpace(c.Token)
-		if len(tok) < 20 {
-			return fmt.Errorf("Token 太短，看着不像 Cloudflare API Token")
-		}
-		if err := writeFileAtomic(lp.CFTokenFile, []byte(tok+"\n"), 0600); err != nil {
-			return err
-		}
-		_ = os.Remove(lp.CFGlobalFile)
-	case "global":
-		email := strings.TrimSpace(c.Email)
-		key := strings.TrimSpace(c.Key)
-		if !strings.Contains(email, "@") || len(key) < 20 {
-			return fmt.Errorf("邮箱或 Global API Key 格式不对")
-		}
-		blob, _ := json.MarshalIndent(map[string]string{"email": email, "key": key}, "", "  ")
-		if err := writeFileAtomic(lp.CFGlobalFile, append(blob, '\n'), 0600); err != nil {
-			return err
-		}
-		_ = os.Remove(lp.CFTokenFile)
-	default:
-		return fmt.Errorf("未知的凭证类型")
+// effectiveCFCreds 取调 Cloudflare API 时实际用的凭证：操作期间临时指定的
+// 优先，否则用按名字排序的第一条命名凭证；都没有就报错（先配置凭证）。
+func effectiveCFCreds() (*cfCreds, error) {
+	if c := loadCFCreds(); c != nil {
+		return c, nil
 	}
-	return nil
-}
-
-func clearCFCreds() {
-	lp := panelPaths()
-	_ = os.Remove(lp.CFTokenFile)
-	_ = os.Remove(lp.CFGlobalFile)
+	if c := firstNamedCred(); c != nil {
+		return c, nil
+	}
+	return nil, fmt.Errorf("先配置凭证")
 }
 
 // masked 给界面看的凭证提示。
@@ -214,10 +176,11 @@ func maskSecret(s string) string {
 }
 
 // cfCall 发一次 API 请求，返回解析后的 JSON。Cloudflare 的错误信息原样带出来。
+// 凭证用 effectiveCFCreds：临时指定的优先，否则第一条命名凭证。
 func cfCall(method, path string, payload any) (map[string]any, error) {
-	creds := loadCFCreds()
-	if creds == nil {
-		return nil, fmt.Errorf("还没有配置 Cloudflare 凭证")
+	creds, err := effectiveCFCreds()
+	if err != nil {
+		return nil, err
 	}
 	var body io.Reader
 	if payload != nil {
@@ -287,15 +250,10 @@ func cfResultList(m map[string]any) []any {
 }
 
 // cfVerify 验证凭证是否可用。账户令牌不支持 /user/tokens/verify，所以退一步查 zones。
+// 用 effectiveCFCreds 的凭证（临时指定优先，否则第一条命名凭证）。
 func cfVerify() error {
-	creds := loadCFCreds()
-	if creds == nil {
-		return fmt.Errorf("还没有配置 Cloudflare 凭证")
-	}
-	if creds.Kind == "token" {
-		if _, err := cfCall("GET", "/zones?per_page=1", nil); err == nil {
-			return nil
-		}
+	if _, err := effectiveCFCreds(); err != nil {
+		return err
 	}
 	if _, err := cfCall("GET", "/zones?per_page=1", nil); err != nil {
 		return fmt.Errorf("凭证无效: %w", err)
@@ -521,7 +479,10 @@ func cfRemoveOriginPort(zoneID, domain string) error {
 
 // cfDeleteCDN 删掉一个 CDN 域名的回源规则与 DNS（脚本 cf_remove_cdn_rules）。
 func cfDeleteCDN(domain string) error {
-	if !validDomain(domain) || loadCFCreds() == nil {
+	if !validDomain(domain) {
+		return nil
+	}
+	if _, err := effectiveCFCreds(); err != nil {
 		return nil
 	}
 	zone, err := cfFindZone(domain)

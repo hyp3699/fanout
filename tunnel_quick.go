@@ -758,7 +758,7 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 	if n.Path == "" {
 		return "", "", fmt.Errorf("入站没有 WS/XHTTP 路径")
 	}
-	if loadCFCreds() == nil {
+	if loadCFCreds() == nil && !hasNamedCred() {
 		return "", "", fmt.Errorf("先配置 Cloudflare 凭证")
 	}
 	zone, err := cfFindZone(zoneName)
