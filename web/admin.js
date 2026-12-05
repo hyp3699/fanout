@@ -40,6 +40,41 @@ async function cfOnceLoadZones(prefix, selects){
   selects.forEach(sel => { const el = $(sel); if(el) el.innerHTML = opts; });
   toast('已读取 ' + (d.zones || []).length + ' 个域名');
 }
+
+// CDN/隧道弹窗的凭证选择（v1.5.22）：已保存的命名凭证下拉 + 临时填写。
+// 选中命名凭证后读域名、开 CDN/建隧道都用它（cred_id）；临时填写的优先；
+// 两者都没有时调用方先报“先选一个凭证”。
+function cfSavedCredSelectHTML(prefix){
+  const named = ((typeof infraState !== 'undefined' && infraState.cfCreds && infraState.cfCreds.creds) || []);
+  const opts = named.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '（' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '）</option>').join('');
+  return '<label class="field"><span>选择已保存的凭证</span><select id="' + prefix + 'Cred">'
+    + (named.length ? opts : '<option value="">还没有已保存的凭证</option>')
+    + '</select></label>';
+}
+function cfSavedCredVal(prefix){
+  const el = document.getElementById(prefix + 'Cred');
+  return el ? (el.value || '') : '';
+}
+// 发请求时的凭证字段：临时填写的优先（填了就用它），否则用选中的已保存凭证；
+// 两者都没有返回 null，调用方先报“先选一个凭证”。
+function cfCredRequestBody(prefix){
+  const once = cfOnceBody(prefix);
+  if(once.cf_token || once.cf_email) return once;
+  const id = cfSavedCredVal(prefix);
+  if(id) return {cred_id: id};
+  return null;
+}
+// 用选中的凭证（或临时填写的）读域名，填进给定的下拉框；quiet 时不弹“已读取”提示。
+async function cfCredLoadZones(prefix, selects, quiet){
+  const body = cfCredRequestBody(prefix);
+  if(!body) return toast('先选一个凭证', true);
+  const d = await postJSON('/api/cf/zones', body);
+  if(d.error) return toast(d.error, true);
+  const opts = (d.zones || []).map(z => '<option>' + esc(z.name || z) + '</option>').join('')
+    || '<option value="">这个凭证下没有域名</option>';
+  selects.forEach(sel => { const el = $(sel); if(el) el.innerHTML = opts; });
+  if(!quiet) toast('已读取 ' + (d.zones || []).length + ' 个域名');
+}
 function clearCFOnce(prefix){
   ['Tok', 'Mail', 'Key'].forEach(k => { const el = document.getElementById(prefix + k); if(el) el.value = ''; });
 }
@@ -724,7 +759,7 @@ function cdnBoxHTML(n){
   const cdn = (n.cdn_domains || []).map(d =>
     '<div class="drow"><span class="grow">' + esc(d) + '</span>'
     + '<button class="danger" data-delcdn="' + esc(d) + '">删除</button></div>').join('');
-  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfOnceHTML('nCDN') + '</div>'
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfSavedCredSelectHTML('nCDN') + cfOnceHTML('nCDN') + '</div>'
     + '<div class="sec"><h3>已开的 CDN</h3>' + (cdn || '<div class="hintline">还没有开 CDN</div>') + '</div>'
     + '<div class="sec"><h3>开新的 CDN</h3>'
     + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="nCDNZone"><option value="">加载中…</option></select></label>'
@@ -732,7 +767,10 @@ function cdnBoxHTML(n){
     + '<div class="rowbtn"><button class="primary" id="nCDNOn">开启 CDN</button></div></div>';
 }
 
-function openCDNBox(n){
+async function openCDNBox(n){
+  // 打开前重拉一次凭证列表（与续期弹窗同款做法），免得在别处刚加的凭证这里看不到
+  const store = await api('/api/cf/creds').catch(() => ({}));
+  if(store && store.creds) infraState.cfCreds = store;
   $('#cdtitle').textContent = 'CDN · ' + n.tag;
   $('#cdnbody').innerHTML = cdnBoxHTML(n);
   bindCDNBox(n);
@@ -745,15 +783,20 @@ function bindCDNBox(n){
     b.onclick = async () => {
       const dom = b.dataset.delcdn;
       if(!(await confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。'))) return;
-      nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cfOnceBody('nCDN')), 'CDN 已删除', file);
+      const cred = cfCredRequestBody('nCDN');
+      if(!cred) return toast('先选一个凭证', true);
+      nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cred), 'CDN 已删除', file);
     };
   });
-  if($('#nCDNLoad')) $('#nCDNLoad').onclick = () => cfOnceLoadZones('nCDN', ['#nCDNZone']);
+  if($('#nCDNLoad')) $('#nCDNLoad').onclick = () => cfCredLoadZones('nCDN', ['#nCDNZone']);
+  if($('#nCDNCred')) $('#nCDNCred').onchange = () => cfCredLoadZones('nCDN', ['#nCDNZone'], true);
   fillZoneSelect('#nCDNZone');
   if($('#nCDNOn')) $('#nCDNOn').onclick = async () => {
     const zone = $('#nCDNZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
-    const d = await postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cfOnceBody('nCDN')));
+    const cred = cfCredRequestBody('nCDN');
+    if(!cred) return toast('先选一个凭证', true);
+    const d = await postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cred));
     clearCFOnce('nCDN');
     if(d.error) return toast(d.error, true);
     toast('CDN 已开：' + (d.domain || ''));
@@ -765,14 +808,17 @@ function bindCDNBox(n){
 
 // 隧道弹窗内容：域名下拉 + 前缀 + 开启按钮；凭证也在这个窗口里填。
 function tunBoxHTML(n){
-  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfOnceHTML('nTun') + '</div>'
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfSavedCredSelectHTML('nTun') + cfOnceHTML('nTun') + '</div>'
     + '<div class="sec"><h3>开固定隧道</h3>'
     + '<div class="row2"><label class="field"><span>域名</span><select id="nTunZone"><option value="">加载中…</option></select></label>'
     + '<label class="field"><span>前缀（留空用根域名）</span><input id="nTunPrefix" type="text" placeholder="node"></label></div>'
     + '<div class="rowbtn"><button class="primary" id="nTunOn">开启隧道</button></div></div>';
 }
 
-function openTunBox(n){
+async function openTunBox(n){
+  // 打开前重拉一次凭证列表（与续期弹窗同款做法），免得在别处刚加的凭证这里看不到
+  const store = await api('/api/cf/creds').catch(() => ({}));
+  if(store && store.creds) infraState.cfCreds = store;
   $('#tuntitle').textContent = '固定隧道 · ' + n.tag;
   $('#tunbody').innerHTML = tunBoxHTML(n);
   bindTunBox(n);
@@ -781,12 +827,15 @@ function openTunBox(n){
 
 function bindTunBox(n){
   const file = n.file;
-  if($('#nTunLoad')) $('#nTunLoad').onclick = () => cfOnceLoadZones('nTun', ['#nTunZone']);
+  if($('#nTunLoad')) $('#nTunLoad').onclick = () => cfCredLoadZones('nTun', ['#nTunZone']);
+  if($('#nTunCred')) $('#nTunCred').onchange = () => cfCredLoadZones('nTun', ['#nTunZone'], true);
   fillZoneSelect('#nTunZone');
   if($('#nTunOn')) $('#nTunOn').onclick = async () => {
     const zone = $('#nTunZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
-    const d = await postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cfOnceBody('nTun')));
+    const cred = cfCredRequestBody('nTun');
+    if(!cred) return toast('先选一个凭证', true);
+    const d = await postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cred));
     clearCFOnce('nTun');
     if(d.error) return toast(d.error, true);
     toast('隧道已开：' + (d.domain || ''));

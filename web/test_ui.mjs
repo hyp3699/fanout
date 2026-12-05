@@ -165,12 +165,67 @@ const cdnHtml = ctx.cdnBoxHTML(wsNode);
 assert(cdnHtml.includes('nCDNZone') && cdnHtml.includes('nCDNPrefix') && cdnHtml.includes('nCDNOn') && cdnHtml.includes('nCDNTok'), 'CDN 弹窗里有域名下拉、前缀、开启按钮和凭证');
 const tunHtml = ctx.tunBoxHTML(wsNode);
 assert(tunHtml.includes('nTunZone') && tunHtml.includes('nTunPrefix') && tunHtml.includes('nTunOn') && tunHtml.includes('nTunTok'), '隧道弹窗里有域名下拉、前缀、开启按钮和凭证');
-ctx.openCDNBox(wsNode);
+await ctx.openCDNBox(wsNode);
 assert(el('#cdnbody').innerHTML.includes('nCDNZone'), 'CDN 弹窗能打开');
-ctx.openTunBox(wsNode);
+await ctx.openTunBox(wsNode);
 assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
 wsNode.enc_on = true;
 assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
+
+// ---- v1.5.22：开 CDN / 开隧道能选已保存的凭证 ----
+const cdnCreds = { creds: [
+  { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
+  { id: 'eeeeffffgggghhhh', name: '备用', kind: 'global', hint: 'a@example.com / Global Key 1234…5678' },
+], defaults: {} };
+ctx.infraState.cfCreds = cdnCreds;
+const cdnHtml2 = ctx.cdnBoxHTML(wsNode);
+assert(cdnHtml2.includes('nCDNCred'), 'CDN 弹窗里有已保存凭证下拉');
+assert(cdnHtml2.includes('主站') && cdnHtml2.includes('备用'), 'CDN 弹窗列出全部已保存凭证');
+assert(cdnHtml2.includes('Token abcd…wxyz') && cdnHtml2.includes('Global Key'), 'CDN 弹窗凭证显示类型与掩码');
+assert(cdnHtml2.indexOf('value="aaaabbbbccccdddd"') < cdnHtml2.indexOf('value="eeeeffffgggghhhh"'), '默认选中第一条命名凭证');
+const tunHtml2 = ctx.tunBoxHTML(wsNode);
+assert(tunHtml2.includes('nTunCred') && tunHtml2.includes('主站') && tunHtml2.includes('备用'), '隧道弹窗里也有已保存凭证下拉');
+ctx.infraState.cfCreds = { creds: [], defaults: {} };
+assert(ctx.cdnBoxHTML(wsNode).includes('还没有已保存的凭证'), '没有已保存凭证时下拉显示提示而不是空');
+ctx.infraState.cfCreds = cdnCreds;
+// 选一条已保存凭证开 CDN：请求里带它的 cred_id，不带一次性字段
+responses['api/cf/creds'] = cdnCreds;
+let cdnBodies = [];
+const realFetchCdn = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/nodes/cdn' && opts && opts.body) cdnBodies.push(opts.body);
+  const r = await realFetchCdn(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+await ctx.openCDNBox(wsNode);
+el('#nCDNZone').value = 'example.com';
+el('#nCDNCred').value = 'eeeeffffgggghhhh';
+el('#nCDNTok').value = ''; el('#nCDNMail').value = ''; el('#nCDNKey').value = '';
+await el('#nCDNOn').onclick();
+assert(cdnBodies.length === 1 && JSON.parse(cdnBodies[0]).cred_id === 'eeeeffffgggghhhh', '选已保存凭证开 CDN 时发它的 cred_id');
+assert(cdnBodies.length === 1 && JSON.parse(cdnBodies[0]).zone === 'example.com', '开 CDN 请求带选中的域名');
+// 临时填写优先于已保存凭证
+el('#nCDNTok').value = 'once-token-1234567890abcdefghij';
+await el('#nCDNOn').onclick();
+assert(cdnBodies.length === 2 && JSON.parse(cdnBodies[1]).cf_token === 'once-token-1234567890abcdefghij' && !JSON.parse(cdnBodies[1]).cred_id, '填了临时凭证时优先用它，不发 cred_id');
+// 两者都不填：报错“先选一个凭证”，不发请求
+el('#nCDNTok').value = ''; el('#nCDNMail').value = ''; el('#nCDNKey').value = '';
+el('#nCDNCred').value = '';
+await el('#nCDNOn').onclick();
+assert(cdnBodies.length === 2, '两者都不填时不开 CDN、不发请求');
+assert(el('#toast').textContent.includes('先选一个凭证'), '两者都不填时提示先选一个凭证');
+// 用选中的凭证读域名：发 cred_id
+el('#nCDNCred').value = 'aaaabbbbccccdddd';
+let zoneBodies = [];
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/cf/zones' && opts && opts.body) zoneBodies.push(opts.body);
+  const r = await realFetchCdn(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+responses['api/cf/zones'] = { zones: [{ name: 'example.com' }, { name: 'example.org' }] };
+await ctx.cfCredLoadZones('nCDN', ['#nCDNZone']);
+assert(zoneBodies.length === 1 && JSON.parse(zoneBodies[0]).cred_id === 'aaaabbbbccccdddd', '用选中的凭证读域名时发它的 cred_id');
+ctx.fetch = realFetchCdn;
 
 // ---- 节点证书 ----
 const certNode = {
