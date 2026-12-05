@@ -23,7 +23,10 @@ var selfCertKinds = map[string]bool{"hysteria2": true, "tuic": true, "anytls": t
 
 // optionalTLSKinds 是可选 TLS 的入站类型：没加 TLS 时“添加证书”= 启用 TLS
 // 并绑一张证书。
-var optionalTLSKinds = map[string]bool{"vless-ws": true, "vmess-ws": true, "vless-xhttp": true}
+var optionalTLSKinds = map[string]bool{
+	"vless-ws": true, "vmess-ws": true, "vless-xhttp": true,
+	"trojan-ws": true, "vmess-xhttp": true, "trojan-xhttp": true,
+}
 
 // fillNodeCertFields 补上节点的证书信息：当前绑的证书域名/类型与能不能换证书。
 // 运行时态（Quick）要在 fillNodeRuntime 里定下来之后再算。
@@ -259,7 +262,8 @@ func setNodeCert(file, domain string) (*node, error) {
 
 // unbindNodeCert 给一个入站解绑证书：
 //   - hysteria2 / TUIC / AnyTLS → 恢复成共享自签证书；
-//   - vless-ws / vmess-ws / vless-xhttp → 整个删掉 tls 节（回到明文）；
+//   - vless-ws / vmess-ws / vless-xhttp / trojan-ws / vmess-xhttp / trojan-xhttp
+//     → 整个删掉 tls 节（回到明文）；
 //   - vless-tcp-tls / xhttp-udp-tls / naiveproxy 等必须用受信任证书的入站 → 报错。
 func unbindNodeCert(file string) (*node, error) {
 	n, doc, err := loadNode(file)
@@ -292,7 +296,7 @@ func unbindNodeCert(file string) (*node, error) {
 		tls["certificate_path"] = c
 		tls["key_path"] = k
 		delete(tls, "server_name")
-	case "vless-ws", "vmess-ws", "vless-xhttp":
+	case "vless-ws", "vmess-ws", "vless-xhttp", "trojan-ws", "vmess-xhttp", "trojan-xhttp":
 		if !n.TLS {
 			return nil, fmt.Errorf("该入站当前没有绑定证书")
 		}

@@ -751,7 +751,7 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 		return "", "", err
 	}
 	switch n.Kind {
-	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "xhttp-udp-tls":
+	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "xhttp-udp-tls", "vmess-xhttp", "trojan-xhttp":
 	default:
 		return "", "", fmt.Errorf("%s 不支持 CDN（只有 WS / XHTTP 类可以）", n.Kind)
 	}
@@ -822,6 +822,17 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 	case "vless-xhttp", "xhttp-udp-tls":
 		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
 			uuid, cdnPreferredHost, vlessEncParam(n), domain, domain, path, eq)
+	case "vmess-xhttp":
+		vm := map[string]any{
+			"v": "2", "ps": remark, "add": cdnPreferredHost, "port": "443", "id": uuid,
+			"aid": "0", "encryption": "auto", "net": "xhttp", "type": "auto",
+			"host": domain, "path": path, "tls": "tls", "sni": domain,
+			"alpn": "", "fp": "firefox", "allowInsecure": false,
+		}
+		link = vmessLink(vm)
+	case "trojan-xhttp":
+		link = fmt.Sprintf("trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
+			password, cdnPreferredHost, domain, domain, path, eq)
 	}
 	urlFile := nodeURLFile(n)
 	blob, _ := os.ReadFile(urlFile)
@@ -888,7 +899,7 @@ func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
 		return "", "", err
 	}
 	switch n.Kind {
-	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "xhttp-udp-tls":
+	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "xhttp-udp-tls", "vmess-xhttp", "trojan-xhttp":
 	default:
 		return "", "", fmt.Errorf("%s 不支持固定隧道", n.Kind)
 	}
@@ -930,6 +941,17 @@ func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
 	case "vless-xhttp", "xhttp-udp-tls":
 		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&alpn=h3&host=%s&path=%s#%s",
 			uuid, host, vlessEncParam(n), hostname, hostname, path, eq)
+	case "vmess-xhttp":
+		vm := map[string]any{
+			"v": "2", "ps": remark, "add": host, "port": "443", "id": uuid,
+			"aid": "0", "encryption": "auto", "net": "xhttp", "type": "auto",
+			"host": hostname, "path": path, "tls": "tls", "sni": hostname,
+			"alpn": "", "fp": "firefox", "allowInsecure": false,
+		}
+		link = vmessLink(vm)
+	case "trojan-xhttp":
+		link = fmt.Sprintf("trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
+			password, host, hostname, hostname, path, eq)
 	}
 	urlFile := nodeURLFile(n)
 	blob, _ := os.ReadFile(urlFile)

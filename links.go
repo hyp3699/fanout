@@ -204,8 +204,41 @@ func applyUserCred(src, userLine, uuid string) string {
 		return replaceUserinfo(src, sp.Scheme, uuid)
 	case "socks", "socks5", "naive+https", "naive+quic", "https":
 		return replaceUserinfo(src, sp.Scheme, up.Userinfo)
+	case "ss":
+		// ss 链接的 userinfo 是 base64(method:密码)：解出来换上新密码再编回去；
+		// 解不出来（老式整段 base64 的链接）就原样返回。
+		if pw, ok := ssUserinfoPassword(sp.Userinfo, up.Userinfo); ok {
+			return replaceUserinfo(src, "ss", pw)
+		}
+		return src
+	case "shadowtls":
+		return replaceUserinfo(src, "shadowtls", up.Userinfo)
 	}
 	return src
+}
+
+// ssUserinfoPassword 把 ss 链接里的 userinfo（base64(method:旧密码)）
+// 换成新密码，返回编好的新 userinfo。解不出来返回 false。
+func ssUserinfoPassword(oldUserinfo, newPassword string) (string, bool) {
+	raw, err := decodeSSUserinfo(oldUserinfo)
+	if err != nil {
+		return "", false
+	}
+	i := strings.Index(raw, ":")
+	if i < 0 {
+		return "", false
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(raw[:i+1] + newPassword)), true
+}
+
+// decodeSSUserinfo 解 ss 链接的 userinfo（base64url 优先，兼容标准 base64）。
+func decodeSSUserinfo(s string) (string, error) {
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return string(b), nil
+		}
+	}
+	return "", fmt.Errorf("解不出 ss userinfo")
 }
 
 // replaceUserinfo 只替换 scheme://<userinfo>@ 这一段。

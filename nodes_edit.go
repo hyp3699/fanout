@@ -85,7 +85,7 @@ func setNodePort(file string, newPort int) (*node, error) {
 		return n, nil
 	}
 	proto := "tcp"
-	if n.Kind == "hysteria2" || n.Kind == "tuic" {
+	if kindNetProtos(n.Kind)[0] == "udp" {
 		proto = "udp"
 	}
 	if portInUse(newPort, proto) {
@@ -99,13 +99,7 @@ func setNodePort(file string, newPort int) (*node, error) {
 	if err := saveNodeDoc(file, doc); err != nil {
 		return nil, err
 	}
-	protos := []string{"tcp"}
-	switch n.Kind {
-	case "hysteria2", "tuic":
-		protos = []string{"udp"}
-	case "xhttp-udp-tls", "naiveproxy":
-		protos = []string{"tcp", "udp"}
-	}
+	protos := kindNetProtos(n.Kind)
 	for _, p := range protos {
 		_ = allowPort(newPort, p)
 	}
@@ -167,7 +161,13 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 	}
 	newVal := strings.TrimSpace(value)
 	if newVal == "" {
-		newVal = newUUID()
+		// Shadowsocks 2022 方法的口令必须是 base64 密钥，拿 UUID 当口令
+		// 会在 sing-box 启动时报 decode psk 失败。
+		if str(ib["type"]) == "shadowsocks" && ss2022KeyLen(str(ib["method"])) > 0 {
+			newVal = ssPasswordForMethod(str(ib["method"]))
+		} else {
+			newVal = newUUID()
+		}
 	}
 	if len(newVal) < 4 || len(newVal) > 128 {
 		return "", fmt.Errorf("新值长度要在 4-128 之间")

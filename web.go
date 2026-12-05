@@ -476,14 +476,21 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <label class="field"><span>类型</span><select id="ncKind"></select></label>
+      <div class="sec" id="ncProtoSec"><h3>第一部分 · 协议</h3>
+      <label class="field"><span>协议</span><select id="ncProto"></select></label></div>
+      <div class="sec" id="ncTransportSec"><h3>第二部分 · 传输</h3>
+      <label class="field"><span>传输</span><select id="ncTransport"></select></label></div>
+      <div class="sec" id="ncSecuritySec"><h3>第三部分 · <span id="ncSecurityTitle">安全</span></h3>
+      <label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label>
+      <div class="hintline" id="ncComboNote" hidden></div></div>
       <label class="field" style="margin-top:12px"><span>端口（留空自动挑一个空闲端口）</span>
         <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
       <div id="ncSNIWrap"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
       <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
+      <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">
         <label class="field" id="ncDomainWrap"><span>证书域名</span><select id="ncDomain"></select></label>
-        <label class="chk" id="ncAddTLSWrap" style="margin-bottom:12px"><input type="checkbox" id="ncAddTLS"> 给这个入站加 TLS（用上面选的证书）</label>
+        <div class="hintline" id="ncSelfCertNote" hidden>证书：自签证书（自动生成）</div>
       </div>
     </div>
     <div class="foot">

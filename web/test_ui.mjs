@@ -201,7 +201,9 @@ const unboundNode = Object.assign({}, certNode, { file: 'vless-ws-3.json', kind:
 ctx.nodeCertOpts = { current: null };
 assert(ctx.nodeSheetHTML(unboundNode, '{}').includes('添加证书'), '未绑证书的入站面板显示添加证书');
 assert(ctx.nodeSheetHTML(unboundNode, '{}').includes('未绑定证书'), '未绑证书的入站面板显示未绑定');
-// 证书选择列表：三组标题都在，空组显示“暂无”，不可用组置灰并显示原因
+// 证书选择列表：可用组才有标题，空组显示“暂无”；
+// v1.5.17：不可用的组直接不显示（不置灰、不列原因）——
+// 比如 VLESS 入站不能选自签证书，自签组根本不出现。
 const certOpts = {
   eligible: true,
   current: { domain: 'node.example.com', kind: 'domain', days: 100 },
@@ -212,10 +214,11 @@ const certOpts = {
   ],
 };
 const ncHTML = ctx.nodeCertBoxHTML(certOpts);
-assert(ncHTML.includes('自签证书') && ncHTML.includes('域名证书') && ncHTML.includes('IP 证书'), '证书选择列表三组都有标题');
+assert(!ncHTML.includes('自签证书'), '不可用的证书组直接不显示（VLESS 不能选自签）');
+assert(!ncHTML.includes('自签证书不能用在这个入站上'), '不可用的组不列原因');
+assert(!ncHTML.includes('opacity:.55'), '不可用的组不置灰显示');
+assert(ncHTML.includes('域名证书') && ncHTML.includes('IP 证书'), '可用组有标题');
 assert(ncHTML.includes('暂无'), '没有可用证书的组显示“暂无”');
-assert(ncHTML.includes('自签证书不能用在这个入站上'), '不可用组显示原因');
-assert(ncHTML.includes('opacity:.55'), '不可用组置灰');
 assert(ncHTML.includes('value="node.example.com" checked'), '当前证书默认选中');
 assert(ncHTML.includes('other.example.com'), '域名证书组列出全部证书');
 // 自签组可用时列出自签证书一项
@@ -245,6 +248,108 @@ assert(lastCertBody && JSON.parse(lastCertBody).file === 'vless-ws-2.json', '确
 // 这个 wrapper 要一直留着（不能马上恢复成基础桩，否则后台那次 detail 请求会抛未捕获异常）；
 // 后面的测试块都会自己再包一层 fetch，不受影响。
 // （不恢复 ctx.fetch = realFetch3）
+
+// ---- 添加入站（三项组合：协议 × 传输 × 安全）----
+const comboRows = [];
+function comboRow(p, t, s, kind, cert, extra = {}) {
+  comboRows.push({ protocol: p, transport: t, security: s, kind, cert, needs_sni: !!extra.sni, needs_hs: !!extra.hs });
+}
+comboRow('vless', 'tcp', 'none', 'vless-tcp', 'none');
+comboRow('vless', 'tcp', 'tls', 'vless-tcp-tls', 'domain');
+comboRow('vless', 'tcp', 'reality', 'vless-reality', 'none', { sni: true });
+comboRow('vless', 'ws', 'none', 'vless-ws', 'none');
+comboRow('vless', 'ws', 'tls', 'vless-ws', 'domain');
+comboRow('vless', 'quic', 'tls', 'vless-quic-tls', 'domain');
+comboRow('vless', 'xhttp', 'none', 'vless-xhttp', 'none');
+comboRow('vless', 'xhttp', 'tls', 'vless-xhttp', 'domain');
+comboRow('vless', 'xhttp-udp', 'tls', 'xhttp-udp-tls', 'domain');
+comboRow('vmess', 'tcp', 'none', 'vmess-tcp', 'none');
+comboRow('vmess', 'tcp', 'tls', 'vmess-tcp-tls', 'domain');
+comboRow('trojan', 'tcp', 'none', 'trojan-tcp', 'none');
+comboRow('trojan', 'tcp', 'tls', 'trojan-tcp-tls', 'domain');
+comboRow('trojan', 'tcp', 'reality', 'trojan-reality', 'none', { sni: true });
+comboRow('trojan', 'ws', 'tls', 'trojan-ws', 'domain');
+comboRow('hysteria2', 'native', 'tls', 'hysteria2', 'self');
+comboRow('tuic', 'native', 'tls', 'tuic', 'self');
+comboRow('anytls', 'native', 'tls', 'anytls', 'self');
+comboRow('naive', 'native', 'tls', 'naiveproxy', 'domain');
+comboRow('socks5', 'native', 'none', 'socks5', 'none');
+for (const m of ['aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm']) comboRow('shadowsocks', 'native', m, 'shadowsocks', 'none');
+for (const v of ['v1', 'v2', 'v3']) comboRow('shadowtls', 'native', v, 'shadowtls', 'none', { hs: true });
+ctx.nodesState.combos = {
+  protocols: [
+    { id: 'vless', label: 'VLESS' }, { id: 'vmess', label: 'VMess' }, { id: 'trojan', label: 'Trojan' },
+    { id: 'shadowsocks', label: 'Shadowsocks' }, { id: 'hysteria2', label: 'Hysteria2' }, { id: 'tuic', label: 'TUIC' },
+    { id: 'anytls', label: 'AnyTLS' }, { id: 'naive', label: 'NaiveProxy' }, { id: 'socks5', label: 'SOCKS5' },
+    { id: 'shadowtls', label: 'ShadowTLS' },
+  ],
+  combos: comboRows,
+  transport_labels: { tcp: 'TCP', ws: 'WebSocket', http: 'HTTP', grpc: 'gRPC', quic: 'QUIC', httpupgrade: 'HTTPUpgrade', xhttp: 'XHTTP', 'xhttp-udp': 'XHTTP (UDP)', native: '原生' },
+  security_labels: { none: '无', tls: 'TLS', reality: 'Reality', 'aes-128-gcm': 'aes-128-gcm', 'aes-256-gcm': 'aes-256-gcm', 'chacha20-ietf-poly1305': 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305': 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm': '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm': '2022-blake3-aes-256-gcm', v1: 'v1', v2: 'v2', v3: 'v3' },
+  transport_order: ['tcp', 'ws', 'http', 'grpc', 'quic', 'httpupgrade', 'xhttp', 'xhttp-udp', 'native'],
+};
+// 打开添加入站：协议下拉列出全部协议
+ctx.openNodeCreate();
+assert(el('#ncProto').innerHTML.includes('VLESS') && el('#ncProto').innerHTML.includes('TUIC') && el('#ncProto').innerHTML.includes('Shadowsocks'), '添加入站协议下拉列出全部协议');
+// VLESS：三部分都可选；QUIC 只有 TLS
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+assert(!el('#ncTransportSec').hidden, 'VLESS 有传输选择');
+assert(el('#ncTransport').innerHTML.includes('WebSocket') && el('#ncTransport').innerHTML.includes('QUIC') && el('#ncTransport').innerHTML.includes('XHTTP') && !el('#ncTransport').innerHTML.includes('原生'), 'VLESS 传输下拉只列合法选项');
+el('#ncTransport').value = 'quic';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('TLS') && !el('#ncSecurity').innerHTML.includes('Reality') && !el('#ncSecurity').innerHTML.includes('>无<'), 'QUIC 只有 TLS 一档');
+el('#ncTransport').value = 'tcp';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + TCP 有 Reality');
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(!el('#ncTLSWrap').hidden && !el('#ncDomainWrap').hidden && el('#ncSelfCertNote').hidden, 'VLESS + TLS 显示证书域名、不显示自签提示');
+assert(el('#ncDomain').innerHTML.includes('node.example.com') && !el('#ncDomain').innerHTML.includes('自签'), 'VLESS 选 TLS 时证书列表只有域名/IP 证书、没有自签');
+// TUIC：传输部分不可选，安全没有 Reality，用自签证书
+el('#ncProto').value = 'tuic';
+ctx.updateComboProto();
+assert(el('#ncTransportSec').hidden, 'TUIC 没有传输选择（第二部分隐藏）');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('TLS') && !el('#ncSecurity').innerHTML.includes('Reality'), 'TUIC 安全部分没有 Reality');
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(!el('#ncSelfCertNote').hidden && el('#ncDomainWrap').hidden, 'TUIC 选 TLS 时用自签证书、不选域名证书');
+// Hysteria2 同样：无传输、无 Reality
+el('#ncProto').value = 'hysteria2';
+ctx.updateComboProto();
+assert(el('#ncTransportSec').hidden, 'Hysteria2 没有传输选择');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+assert(!el('#ncSecurity').innerHTML.includes('Reality'), 'Hysteria2 安全部分没有 Reality');
+// Reality：只给 TCP，伪装域名框出现、不显示证书
+el('#ncProto').value = 'trojan';
+ctx.updateComboProto();
+el('#ncTransport').value = 'tcp';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'reality';
+ctx.updateComboFields();
+assert(!el('#ncSNIWrap').hidden && el('#ncTLSWrap').hidden, 'Reality 显示伪装域名、不显示证书');
+// Shadowsocks：第三部分是加密方法
+el('#ncProto').value = 'shadowsocks';
+ctx.updateComboProto();
+assert(el('#ncTransportSec').hidden, 'Shadowsocks 没有传输选择');
+assert(el('#ncSecurityTitle').textContent === '加密方法', 'Shadowsocks 第三部分标题是加密方法');
+// 注意：测试桩里 select 的 value 不会随 innerHTML 重置（真浏览器会），
+// 所以这里按浏览器行为手动把传输切到第一个选项再刷新安全下拉。
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('aes-256-gcm') && el('#ncSecurity').innerHTML.includes('2022-blake3-aes-256-gcm'), 'Shadowsocks 第三部分列加密方法');
+// ShadowTLS：第三部分是版本，握手域名框出现
+el('#ncProto').value = 'shadowtls';
+ctx.updateComboProto();
+assert(el('#ncSecurityTitle').textContent === '版本', 'ShadowTLS 第三部分标题是版本');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'v3';
+ctx.updateComboFields();
+assert(!el('#ncHSWrap').hidden, 'ShadowTLS 显示握手域名');
 
 // ---- 用户卡片 ----
 ctx.subsState = { subs: [{

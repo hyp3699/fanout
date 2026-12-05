@@ -34,6 +34,39 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 	"naiveproxy":    {"Naiveproxy", "需要域名证书"},
 	"vmess-ws":      {"VMess WS", "可加 CDN / 固定隧道 / 临时隧道"},
 	"vless-ws":      {"VLESS WS", "可加 CDN / 固定隧道 / 临时隧道"},
+	// v1.5.17 组合式添加入站新增的类型
+	"vless-tcp":              {"VLESS TCP", "明文 TCP"},
+	"vless-http":             {"VLESS HTTP", "明文 HTTP"},
+	"vless-http-tls":         {"VLESS HTTP TLS", "需要域名证书"},
+	"vless-grpc":             {"VLESS gRPC", "明文 gRPC"},
+	"vless-grpc-tls":         {"VLESS gRPC TLS", "需要域名证书"},
+	"vless-quic-tls":         {"VLESS QUIC TLS", "QUIC 必须配 TLS，需要域名证书"},
+	"vless-httpupgrade":      {"VLESS HTTPUpgrade", "明文 HTTPUpgrade"},
+	"vless-httpupgrade-tls":  {"VLESS HTTPUpgrade TLS", "需要域名证书"},
+	"vmess-tcp":              {"VMess TCP", "明文 TCP"},
+	"vmess-tcp-tls":          {"VMess TCP TLS", "需要域名证书"},
+	"vmess-http":             {"VMess HTTP", "明文 HTTP"},
+	"vmess-http-tls":         {"VMess HTTP TLS", "需要域名证书"},
+	"vmess-grpc":             {"VMess gRPC", "明文 gRPC"},
+	"vmess-grpc-tls":         {"VMess gRPC TLS", "需要域名证书"},
+	"vmess-quic-tls":         {"VMess QUIC TLS", "QUIC 必须配 TLS，需要域名证书"},
+	"vmess-httpupgrade":      {"VMess HTTPUpgrade", "明文 HTTPUpgrade"},
+	"vmess-httpupgrade-tls":  {"VMess HTTPUpgrade TLS", "需要域名证书"},
+	"vmess-xhttp":            {"VMess XHTTP", "可加 CDN / 固定隧道"},
+	"trojan-tcp":             {"Trojan TCP", "明文 TCP"},
+	"trojan-tcp-tls":         {"Trojan TCP TLS", "需要域名证书"},
+	"trojan-reality":         {"Trojan Reality", "Reality 仅支持 TCP"},
+	"trojan-ws":              {"Trojan WS", "可加 CDN / 固定隧道"},
+	"trojan-http":            {"Trojan HTTP", "明文 HTTP"},
+	"trojan-http-tls":        {"Trojan HTTP TLS", "需要域名证书"},
+	"trojan-grpc":            {"Trojan gRPC", "明文 gRPC"},
+	"trojan-grpc-tls":        {"Trojan gRPC TLS", "需要域名证书"},
+	"trojan-quic-tls":        {"Trojan QUIC TLS", "QUIC 必须配 TLS，需要域名证书"},
+	"trojan-httpupgrade":     {"Trojan HTTPUpgrade", "明文 HTTPUpgrade"},
+	"trojan-httpupgrade-tls": {"Trojan HTTPUpgrade TLS", "需要域名证书"},
+	"trojan-xhttp":           {"Trojan XHTTP", "可加 CDN / 固定隧道"},
+	"shadowsocks":            {"Shadowsocks", "选加密方法，无传输与安全选择"},
+	"shadowtls":              {"ShadowTLS", "选版本与握手域名"},
 }
 
 func nodeKindOptions() []nodeKindOption {
@@ -76,6 +109,7 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes":         nodes,
 		"kinds":         nodeKindOptions(),
+		"combos":        comboOptions(),
 		"reality_sites": realitySites,
 		"cert_domains":  certDomains,
 		"quick":         listQuickTunnels(),
@@ -131,7 +165,12 @@ func handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := createNode(spec)
-	recordOp("添加入站", spec.Kind, err)
+	// 组合式添加时 Kind 是解析出来的，记录里写三项选择，免得是空的。
+	rec := spec.Kind
+	if rec == "" {
+		rec = spec.Protocol + "/" + spec.Transport + "/" + spec.Security
+	}
+	recordOp("添加入站", rec, err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 		return

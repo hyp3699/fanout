@@ -77,11 +77,21 @@ type node struct {
 // 脚本 generate_vars 的做法一样。单测里可以固定成空串。
 var nodeRemarkEmoji = "🌐"
 
-// nodeKinds 是脚本支持的 14 种普通入站，顺序与选项 9 的菜单一致。
+// nodeKinds 是脚本支持的 14 种普通入站，顺序与选项 9 的菜单一致；
+// 后面是 v1.5.17 组合式添加入站新增的类型（只在面板里建，脚本菜单没有）。
 var nodeKinds = []string{
 	"vless-reality", "hysteria2", "tuic", "http-reality", "grpc-reality",
 	"anytls", "socks5", "xhttp-reality", "vless-xhttp", "xhttp-udp-tls",
 	"vless-tcp-tls", "naiveproxy", "vmess-ws", "vless-ws",
+	"vless-tcp", "vless-http", "vless-http-tls", "vless-grpc", "vless-grpc-tls",
+	"vless-quic-tls", "vless-httpupgrade", "vless-httpupgrade-tls",
+	"vmess-tcp", "vmess-tcp-tls", "vmess-http", "vmess-http-tls",
+	"vmess-grpc", "vmess-grpc-tls", "vmess-quic-tls",
+	"vmess-httpupgrade", "vmess-httpupgrade-tls", "vmess-xhttp",
+	"trojan-tcp", "trojan-tcp-tls", "trojan-reality", "trojan-ws",
+	"trojan-http", "trojan-http-tls", "trojan-grpc", "trojan-grpc-tls",
+	"trojan-quic-tls", "trojan-httpupgrade", "trojan-httpupgrade-tls", "trojan-xhttp",
+	"shadowsocks", "shadowtls",
 }
 
 // nodeKindInfo 描述一种入站：文件前缀、tag 前缀、协议、默认自签证书。
@@ -109,6 +119,39 @@ var nodeKindInfos = map[string]nodeKindInfo{
 	"naiveproxy":    {"naiveproxy", "naive", "naive-user", "naive", "tcp", "domain"},
 	"vmess-ws":      {"vmess-ws", "vmess-ws", "vmess-ws-user", "vmess", "tcp", "optional"},
 	"vless-ws":      {"vless-ws", "vless-ws", "vless-ws-user", "vless", "tcp", "optional"},
+	// v1.5.17 组合式添加入站新增的类型
+	"vless-tcp":              {"vless-tcp", "vless-tcp", "vless-tcp-user", "vless", "tcp", "none"},
+	"vless-http":             {"vless-http", "vless-http", "vless-http-user", "vless", "tcp", "none"},
+	"vless-http-tls":         {"vless-http-tls", "vless-http-tls", "vless-http-tls-user", "vless", "tcp", "domain"},
+	"vless-grpc":             {"vless-grpc", "vless-grpc", "vless-grpc-user", "vless", "tcp", "none"},
+	"vless-grpc-tls":         {"vless-grpc-tls", "vless-grpc-tls", "vless-grpc-tls-user", "vless", "tcp", "domain"},
+	"vless-quic-tls":         {"vless-quic-tls", "vless-quic-tls", "vless-quic-tls-user", "vless", "udp", "domain"},
+	"vless-httpupgrade":      {"vless-httpupgrade", "vless-httpupgrade", "vless-httpupgrade-user", "vless", "tcp", "none"},
+	"vless-httpupgrade-tls":  {"vless-httpupgrade-tls", "vless-httpupgrade-tls", "vless-httpupgrade-tls-user", "vless", "tcp", "domain"},
+	"vmess-tcp":              {"vmess-tcp", "vmess-tcp", "vmess-tcp-user", "vmess", "tcp", "none"},
+	"vmess-tcp-tls":          {"vmess-tcp-tls", "vmess-tcp-tls", "vmess-tcp-tls-user", "vmess", "tcp", "domain"},
+	"vmess-http":             {"vmess-http", "vmess-http", "vmess-http-user", "vmess", "tcp", "none"},
+	"vmess-http-tls":         {"vmess-http-tls", "vmess-http-tls", "vmess-http-tls-user", "vmess", "tcp", "domain"},
+	"vmess-grpc":             {"vmess-grpc", "vmess-grpc", "vmess-grpc-user", "vmess", "tcp", "none"},
+	"vmess-grpc-tls":         {"vmess-grpc-tls", "vmess-grpc-tls", "vmess-grpc-tls-user", "vmess", "tcp", "domain"},
+	"vmess-quic-tls":         {"vmess-quic-tls", "vmess-quic-tls", "vmess-quic-tls-user", "vmess", "udp", "domain"},
+	"vmess-httpupgrade":      {"vmess-httpupgrade", "vmess-httpupgrade", "vmess-httpupgrade-user", "vmess", "tcp", "none"},
+	"vmess-httpupgrade-tls":  {"vmess-httpupgrade-tls", "vmess-httpupgrade-tls", "vmess-httpupgrade-tls-user", "vmess", "tcp", "domain"},
+	"vmess-xhttp":            {"vmess-xhttp", "vmess-xhttp", "vmess-xhttp-user", "vmess", "tcp", "optional"},
+	"trojan-tcp":             {"trojan-tcp", "trojan-tcp", "trojan-tcp-user", "trojan", "tcp", "none"},
+	"trojan-tcp-tls":         {"trojan-tcp-tls", "trojan-tcp-tls", "trojan-tcp-tls-user", "trojan", "tcp", "domain"},
+	"trojan-reality":         {"trojan-reality", "trojan-reality", "trojan-reality-user", "trojan", "tcp", "reality"},
+	"trojan-ws":              {"trojan-ws", "trojan-ws", "trojan-ws-user", "trojan", "tcp", "optional"},
+	"trojan-http":            {"trojan-http", "trojan-http", "trojan-http-user", "trojan", "tcp", "none"},
+	"trojan-http-tls":        {"trojan-http-tls", "trojan-http-tls", "trojan-http-tls-user", "trojan", "tcp", "domain"},
+	"trojan-grpc":            {"trojan-grpc", "trojan-grpc", "trojan-grpc-user", "trojan", "tcp", "none"},
+	"trojan-grpc-tls":        {"trojan-grpc-tls", "trojan-grpc-tls", "trojan-grpc-tls-user", "trojan", "tcp", "domain"},
+	"trojan-quic-tls":        {"trojan-quic-tls", "trojan-quic-tls", "trojan-quic-tls-user", "trojan", "udp", "domain"},
+	"trojan-httpupgrade":     {"trojan-httpupgrade", "trojan-httpupgrade", "trojan-httpupgrade-user", "trojan", "tcp", "none"},
+	"trojan-httpupgrade-tls": {"trojan-httpupgrade-tls", "trojan-httpupgrade-tls", "trojan-httpupgrade-tls-user", "trojan", "tcp", "domain"},
+	"trojan-xhttp":           {"trojan-xhttp", "trojan-xhttp", "trojan-xhttp-user", "trojan", "tcp", "optional"},
+	"shadowsocks":            {"shadowsocks", "shadowsocks", "shadowsocks-user", "shadowsocks", "tcp", "none"},
+	"shadowtls":              {"shadowtls", "shadowtls", "shadowtls-user", "shadowtls", "tcp", "none"},
 }
 
 // knownNodeFile 判断文件名是不是脚本会建的入站文件（config.json 等不算）。
@@ -248,6 +291,12 @@ func describeNode(file string, doc map[string]any) *node {
 			if n.SNI == "" {
 				n.SNI = n.Handshake
 			}
+		}
+	}
+	// ShadowTLS 的握手域名在入站顶层 handshake 节里（不是 tls 里）。
+	if n.Handshake == "" {
+		if hs := obj(ib["handshake"]); hs != nil {
+			n.Handshake = str(hs["server"])
 		}
 	}
 	n.Remark = nodeRemark(n)
@@ -429,14 +478,20 @@ func applySingboxReload() error {
 // ---- 创建入站 ----
 
 // nodeCreateSpec 是网页上「添加入站」的表单。
+// v1.5.17 起用三项组合：Protocol / Transport / Security；Kind 为空时按组合解析。
+// Security 一栏对 Shadowsocks 是加密方法，对 ShadowTLS 是版本号（v1/v2/v3）。
 type nodeCreateSpec struct {
-	Kind     string `json:"kind"`
-	Port     int    `json:"port"`      // 0 = 自动挑一个空闲端口
-	CertMode string `json:"cert_mode"` // self / domain（TLS 类入站）
-	Domain   string `json:"domain"`    // CertMode=domain 时用它的证书
-	AddTLS   bool   `json:"add_tls"`   // ws / xhttp 类可选加证书
-	SNI      string `json:"sni"`       // Reality 伪装域名
-	Quick    bool   `json:"quick"`     // 建完立刻开临时隧道（脚本「添加临时隧道」那一项）
+	Kind      string `json:"kind"`
+	Protocol  string `json:"protocol"`
+	Transport string `json:"transport"`
+	Security  string `json:"security"`
+	Handshake string `json:"handshake"` // ShadowTLS 握手域名
+	Port      int    `json:"port"`      // 0 = 自动挑一个空闲端口
+	CertMode  string `json:"cert_mode"` // self / domain（TLS 类入站）
+	Domain    string `json:"domain"`    // CertMode=domain 时用它的证书
+	AddTLS    bool   `json:"add_tls"`   // ws / xhttp 类可选加证书
+	SNI       string `json:"sni"`       // Reality 伪装域名
+	Quick     bool   `json:"quick"`     // 建完立刻开临时隧道（脚本「添加临时隧道」那一项）
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -458,6 +513,17 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if spec.Kind == quickKindAlias {
 		spec.Kind = "vmess-ws"
 		spec.Quick = true
+	}
+	// v1.5.17 组合式添加：Kind 为空时按三项选择解析；不合法直接报错。
+	if spec.Kind == "" {
+		kind, addTLS, err := resolveCombo(spec.Protocol, spec.Transport, spec.Security)
+		if err != nil {
+			return nil, nodeUser{}, err
+		}
+		spec.Kind = kind
+		if addTLS {
+			spec.AddTLS = true
+		}
 	}
 	info, ok := nodeKindInfos[spec.Kind]
 	if !ok {
@@ -632,11 +698,131 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 				"certificate_path": certPath, "key_path": keyPath,
 			}
 		}
+	case "trojan-reality":
+		// Trojan + Reality（只给 TCP）：与 vless-reality 同款 reality 节，没有 flow。
+		priv, _, err := newRealityKeyPair()
+		if err != nil {
+			return nil, user, err
+		}
+		user = nodeUser{Name: userName, Password: password}
+		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
+		ib["tls"] = map[string]any{
+			"enabled":     true,
+			"server_name": sni,
+			"reality": map[string]any{
+				"enabled": true,
+				"handshake": map[string]any{
+					"server":      sni,
+					"server_port": 443,
+				},
+				"private_key": priv,
+				"short_id":    []any{shortID},
+			},
+		}
+	case "shadowsocks":
+		// 顶层 method + password 与 users[] 各一份、口令相同（实测 check 通过；
+		// users[] 让面板的用户模型能正常加人；占位用户不给 ss 加，见 addPlaceholderUser）。
+		method := strings.TrimSpace(spec.Security)
+		if method == "" {
+			return nil, user, fmt.Errorf("请选择 Shadowsocks 加密方法")
+		}
+		if !contains(ssMethods, method) {
+			return nil, user, fmt.Errorf("不支持的 Shadowsocks 方法 %q", method)
+		}
+		pw := ssPasswordForMethod(method)
+		user = nodeUser{Name: userName, Password: pw}
+		ib["method"] = method
+		ib["password"] = pw
+		ib["users"] = []any{map[string]any{"name": userName, "password": pw}}
+	case "shadowtls":
+		ver := 0
+		switch strings.TrimSpace(spec.Security) {
+		case "v1":
+			ver = 1
+		case "v2":
+			ver = 2
+		case "v3":
+			ver = 3
+		default:
+			return nil, user, fmt.Errorf("请选择 ShadowTLS 版本（v1/v2/v3）")
+		}
+		hs := strings.TrimSpace(spec.Handshake)
+		if hs == "" {
+			hs = "www.bing.com"
+		}
+		if !validDomain(hs) {
+			return nil, user, fmt.Errorf("ShadowTLS 握手域名格式无效")
+		}
+		user = nodeUser{Name: userName, Password: password}
+		ib["version"] = ver
+		ib["password"] = password
+		ib["handshake"] = map[string]any{"server": hs, "server_port": 443}
+		ib["users"] = []any{map[string]any{"name": userName, "password": password}}
+	case "vless-tcp", "vless-http", "vless-grpc", "vless-httpupgrade",
+		"vmess-tcp", "vmess-http", "vmess-grpc", "vmess-httpupgrade",
+		"trojan-tcp", "trojan-http", "trojan-grpc", "trojan-httpupgrade",
+		"vless-http-tls", "vless-grpc-tls", "vless-httpupgrade-tls",
+		"vmess-tcp-tls", "vmess-http-tls", "vmess-grpc-tls", "vmess-httpupgrade-tls",
+		"trojan-tcp-tls", "trojan-http-tls", "trojan-grpc-tls", "trojan-httpupgrade-tls",
+		"vless-quic-tls", "vmess-quic-tls", "trojan-quic-tls",
+		"trojan-ws", "vmess-xhttp", "trojan-xhttp":
+		// 组合式新建的流式入站（v1.5.17）：传输与 TLS 按类型名派生，
+		// 与 14 种老类型同款写法。
+		if err := buildStreamInbound(ib, spec, &user, certPath, keyPath, sni, useTLS); err != nil {
+			return nil, user, err
+		}
 	default:
 		return nil, user, fmt.Errorf("这个入站类型网页暂不支持：%s", spec.Kind)
 	}
 	addPlaceholderUser(ib)
 	return map[string]any{"inbounds": []any{ib}}, user, nil
+}
+
+// buildStreamInbound 给组合式新建的流式入站（VLESS / VMess / Trojan）
+// 补 users / transport / tls 三节。QUIC 必须配 TLS（不配时 sing-box 报
+// "quic: TLS required"，矩阵里本来就不给 quic 配 none）。
+func buildStreamInbound(ib map[string]any, spec nodeCreateSpec, user *nodeUser, certPath, keyPath, sni string, useTLS bool) error {
+	c, ok := comboForKind(spec.Kind)
+	if !ok {
+		return fmt.Errorf("这个入站类型网页暂不支持：%s", spec.Kind)
+	}
+	if c.Protocol == "trojan" {
+		// sing-box 的 trojan 用户只有 name + password，uuid 字段会被 check 拒绝
+		// （unknown field "uuid"），所以这里把 UUID 丢掉。
+		*user = nodeUser{Name: user.Name, Password: user.Password}
+		ib["users"] = []any{map[string]any{"name": user.Name, "password": user.Password}}
+	} else {
+		ib["users"] = []any{userMap(*user)}
+	}
+	switch c.Transport {
+	case "tcp":
+		// 明文 TCP：没有 transport 节
+	case "ws":
+		path := "/" + randomHex(6) + "-ws"
+		ib["transport"] = map[string]any{
+			"type": "ws", "path": path,
+			"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol",
+		}
+	case "http":
+		ib["transport"] = map[string]any{"type": "http"}
+	case "grpc":
+		ib["transport"] = map[string]any{"type": "grpc", "service_name": "grpc"}
+	case "quic":
+		ib["transport"] = map[string]any{"type": "quic"}
+	case "httpupgrade":
+		ib["transport"] = map[string]any{"type": "httpupgrade", "path": "/" + randomHex(6) + "-hu"}
+	case "xhttp":
+		ib["transport"] = map[string]any{"type": "xhttp", "path": "/" + randomHex(6) + "-xhttp"}
+	default:
+		return fmt.Errorf("不支持的传输 %q", c.Transport)
+	}
+	if useTLS {
+		ib["tls"] = map[string]any{
+			"enabled": true, "server_name": sni,
+			"certificate_path": certPath, "key_path": keyPath,
+		}
+	}
+	return nil
 }
 
 // placeholderUser 是脚本在每个入站里放的占位用户：真实用户到量被停用后
@@ -700,6 +886,19 @@ func userMap(u nodeUser) map[string]any {
 	return m
 }
 
+// kindNetProtos 返回某类型入站要放行的协议：Net 是 udp 的放 UDP
+// （hysteria2 / tuic / QUIC 类），xhttp-udp-tls / naiveproxy 两个都放，其余 TCP。
+func kindNetProtos(kind string) []string {
+	switch kind {
+	case "xhttp-udp-tls", "naiveproxy":
+		return []string{"tcp", "udp"}
+	}
+	if info, ok := nodeKindInfos[kind]; ok && info.Net == "udp" {
+		return []string{"udp"}
+	}
+	return []string{"tcp"}
+}
+
 // createNode 建入站：写配置 → 放行端口 → 写链接 → 重建订阅 → 重载。
 func createNode(spec nodeCreateSpec) (*node, error) {
 	if spec.Kind == quickKindAlias {
@@ -707,6 +906,17 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 		spec.Quick = true
 		if spec.Port == 0 {
 			spec.Port = 8101
+		}
+	}
+	// v1.5.17 组合式添加：Kind 为空时按三项选择解析；不合法直接报错。
+	if spec.Kind == "" {
+		kind, addTLS, err := resolveCombo(spec.Protocol, spec.Transport, spec.Security)
+		if err != nil {
+			return nil, err
+		}
+		spec.Kind = kind
+		if addTLS {
+			spec.AddTLS = true
 		}
 	}
 	info, ok := nodeKindInfos[spec.Kind]
@@ -750,13 +960,7 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	}
 
 	// 与脚本一致：TCP 一律放行，UDP 类协议放 UDP；xhttp-udp-tls / naive 两个都放
-	protos := []string{"tcp"}
-	switch spec.Kind {
-	case "hysteria2", "tuic":
-		protos = []string{"udp"}
-	case "xhttp-udp-tls", "naiveproxy":
-		protos = []string{"tcp", "udp"}
-	}
+	protos := kindNetProtos(spec.Kind)
 	for _, proto := range protos {
 		if err := allowPort(port, proto); err != nil {
 			cleanup()
@@ -840,6 +1044,19 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	eq := urlEscape(remark)
 
 	switch n.Kind {
+	case "trojan-reality":
+		priv := realityPrivateKeyOf(n)
+		pub, _ := realityPublicKey(priv)
+		sid := realityShortIDOf(n)
+		sni := n.SNI
+		if sni == "" {
+			sni = n.Handshake
+			if sni == "" {
+				sni = defaultRealitySNI()
+			}
+		}
+		q := "security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp"
+		return []string{fmt.Sprintf("trojan://%s@%s:%d?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	case "vless-reality", "http-reality", "grpc-reality", "xhttp-reality":
 		priv := realityPrivateKeyOf(n)
 		pub, _ := realityPublicKey(priv)
@@ -945,9 +1162,136 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		}
 		q += "&type=ws&path=" + path + "?ed=2048"
 		return []string{fmt.Sprintf("vless://%s@%s:%d?%s#%s", user.UUID, bracketIPv6(host), port, q, eq)}
+	case "vless-tcp", "vless-http", "vless-http-tls", "vless-grpc", "vless-grpc-tls",
+		"vless-quic-tls", "vless-httpupgrade", "vless-httpupgrade-tls",
+		"vmess-tcp", "vmess-tcp-tls", "vmess-http", "vmess-http-tls",
+		"vmess-grpc", "vmess-grpc-tls", "vmess-quic-tls",
+		"vmess-httpupgrade", "vmess-httpupgrade-tls", "vmess-xhttp",
+		"trojan-tcp", "trojan-tcp-tls", "trojan-ws",
+		"trojan-http", "trojan-http-tls", "trojan-grpc", "trojan-grpc-tls",
+		"trojan-quic-tls", "trojan-httpupgrade", "trojan-httpupgrade-tls", "trojan-xhttp":
+		return streamLink(n, user, host, port, path, remark, eq)
+	case "shadowsocks":
+		// ss 链接用第二种写法（只有 userinfo 部分 base64），host:port 在外面，
+		// 改端口、订阅取凭据才能直接解析。
+		ui := base64.RawURLEncoding.EncodeToString([]byte(n.Method + ":" + user.Password))
+		return []string{fmt.Sprintf("ss://%s@%s:%d#%s", ui, bracketIPv6(host), port, eq)}
+	case "shadowtls":
+		q := fmt.Sprintf("version=%d", shadowtlsVersionOf(n))
+		if n.Handshake != "" {
+			q += "&sni=" + n.Handshake
+		}
+		return []string{fmt.Sprintf("shadowtls://%s@%s:%d?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	}
 	if len(n.Links) > 0 {
 		return n.Links
+	}
+	return nil
+}
+
+// linkSNI 取链接里的 sni：入站有 server_name 就用它，没有用本机 IP。
+func linkSNI(n *node, host string) string {
+	if n.SNI != "" {
+		return n.SNI
+	}
+	return host
+}
+
+// shadowtlsVersionOf 从入站配置里读 ShadowTLS 版本（链接 version 参数用）。
+func shadowtlsVersionOf(n *node) int {
+	doc, err := readNodeDoc(n.File)
+	if err != nil {
+		return 3
+	}
+	ib := firstInbound(doc)
+	if ib == nil {
+		return 3
+	}
+	if v := num(ib["version"]); v >= 1 && v <= 3 {
+		return int(v)
+	}
+	return 3
+}
+
+// streamLink 给组合式新建的流式入站（VLESS / VMess / Trojan）生成直连链接。
+// 只给新类型用；14 种老类型的链接格式一字不动。
+func streamLink(n *node, user nodeUser, host string, port int, path, remark, eq string) []string {
+	c, ok := comboForKind(n.Kind)
+	if !ok {
+		return nil
+	}
+	switch c.Protocol {
+	case "vless":
+		sec := "none"
+		q := ""
+		if n.TLS {
+			sec = "tls"
+			q = "&sni=" + linkSNI(n, host)
+		}
+		switch c.Transport {
+		case "tcp":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=tcp#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, eq)}
+		case "http":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=http#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, eq)}
+		case "grpc":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=grpc&serviceName=grpc#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, eq)}
+		case "quic":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=tls&sni=%s&type=quic#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), linkSNI(n, host), eq)}
+		case "httpupgrade":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=httpupgrade&path=%s#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, path, eq)}
+		case "xhttp":
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=xhttp&path=%s#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, path, eq)}
+		}
+	case "vmess":
+		vm := map[string]any{
+			"v": "2", "ps": remark, "add": host, "port": strconv.Itoa(port),
+			"id": user.UUID, "aid": "0", "encryption": "auto",
+			"net": c.Transport, "type": "auto",
+		}
+		switch c.Transport {
+		case "tcp":
+			vm["type"] = "none"
+		case "grpc":
+			vm["path"] = "grpc"
+		case "httpupgrade", "xhttp":
+			vm["path"] = path
+		}
+		if n.TLS {
+			vm["host"] = n.SNI
+			vm["tls"] = "tls"
+			vm["sni"] = n.SNI
+			vm["alpn"] = ""
+			vm["fp"] = "firefox"
+			vm["allowInsecure"] = false
+		}
+		return []string{vmessLink(vm)}
+	case "trojan":
+		sec := "none"
+		q := ""
+		if n.TLS {
+			sec = "tls"
+			q = "&sni=" + linkSNI(n, host)
+		}
+		switch c.Transport {
+		case "tcp":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=tcp#%s", user.Password, bracketIPv6(host), port, sec, q, eq)}
+		case "ws":
+			// 与脚本 trojan-ws 的 CDN 链接同款格式；明文时没有 sni/host。
+			if n.TLS {
+				return []string{fmt.Sprintf("trojan://%s@%s:%d?ed=2048&eh=Sec-WebSocket-Protocol&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s", user.Password, bracketIPv6(host), port, n.SNI, n.SNI, path, eq)}
+			}
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?ed=2048&eh=Sec-WebSocket-Protocol&security=none&type=ws&path=%s?ed=2048#%s", user.Password, bracketIPv6(host), port, path, eq)}
+		case "http":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=http#%s", user.Password, bracketIPv6(host), port, sec, q, eq)}
+		case "grpc":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=grpc&serviceName=grpc#%s", user.Password, bracketIPv6(host), port, sec, q, eq)}
+		case "quic":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=tls&sni=%s&type=quic#%s", user.Password, bracketIPv6(host), port, linkSNI(n, host), eq)}
+		case "httpupgrade":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=httpupgrade&path=%s#%s", user.Password, bracketIPv6(host), port, sec, q, path, eq)}
+		case "xhttp":
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=xhttp&path=%s#%s", user.Password, bracketIPv6(host), port, sec, q, path, eq)}
+		}
 	}
 	return nil
 }
@@ -984,6 +1328,70 @@ func nodeLinkRemark(n *node) string {
 		return emoji + "vmess_ws"
 	case "vless-ws":
 		return emoji + "vless_ws"
+	case "vless-tcp":
+		return emoji + "vless_tcp"
+	case "vless-http":
+		return emoji + "vless_http"
+	case "vless-http-tls":
+		return emoji + "vless_http_tls"
+	case "vless-grpc":
+		return emoji + "vless_grpc"
+	case "vless-grpc-tls":
+		return emoji + "vless_grpc_tls"
+	case "vless-quic-tls":
+		return emoji + "vless_quic_tls"
+	case "vless-httpupgrade":
+		return emoji + "vless_httpupgrade"
+	case "vless-httpupgrade-tls":
+		return emoji + "vless_httpupgrade_tls"
+	case "vmess-tcp":
+		return emoji + "vmess_tcp"
+	case "vmess-tcp-tls":
+		return emoji + "vmess_tcp_tls"
+	case "vmess-http":
+		return emoji + "vmess_http"
+	case "vmess-http-tls":
+		return emoji + "vmess_http_tls"
+	case "vmess-grpc":
+		return emoji + "vmess_grpc"
+	case "vmess-grpc-tls":
+		return emoji + "vmess_grpc_tls"
+	case "vmess-quic-tls":
+		return emoji + "vmess_quic_tls"
+	case "vmess-httpupgrade":
+		return emoji + "vmess_httpupgrade"
+	case "vmess-httpupgrade-tls":
+		return emoji + "vmess_httpupgrade_tls"
+	case "vmess-xhttp":
+		return emoji + "vmess_xhttp"
+	case "trojan-tcp":
+		return emoji + "trojan_tcp"
+	case "trojan-tcp-tls":
+		return emoji + "trojan_tcp_tls"
+	case "trojan-reality":
+		return emoji + "trojan_reality"
+	case "trojan-ws":
+		return emoji + "trojan_ws"
+	case "trojan-http":
+		return emoji + "trojan_http"
+	case "trojan-http-tls":
+		return emoji + "trojan_http_tls"
+	case "trojan-grpc":
+		return emoji + "trojan_grpc"
+	case "trojan-grpc-tls":
+		return emoji + "trojan_grpc_tls"
+	case "trojan-quic-tls":
+		return emoji + "trojan_quic_tls"
+	case "trojan-httpupgrade":
+		return emoji + "trojan_httpupgrade"
+	case "trojan-httpupgrade-tls":
+		return emoji + "trojan_httpupgrade_tls"
+	case "trojan-xhttp":
+		return emoji + "trojan_xhttp"
+	case "shadowsocks":
+		return emoji + "shadowsocks"
+	case "shadowtls":
+		return emoji + "shadowtls"
 	}
 	return emoji + n.Kind
 }

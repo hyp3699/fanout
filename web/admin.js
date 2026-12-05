@@ -145,7 +145,7 @@ function nodeBadges(n){
   const out = [];
   const okT = n.port_ok && n.port_ok.tcp;
   const okU = n.port_ok && n.port_ok.udp;
-  const need = (n.kind === 'hysteria2' || n.kind === 'tuic') ? 'udp'
+  const need = (n.kind === 'hysteria2' || n.kind === 'tuic' || n.transport === 'quic') ? 'udp'
     : (n.kind === 'xhttp-udp-tls' || n.kind === 'naiveproxy') ? 'both' : 'tcp';
   if(need === 'both') out.push((okT && okU) ? tag('ok', 'TCP/UDP 已放行') : tag('bad', '端口未放行'));
   else if(need === 'udp') out.push(okU ? tag('ok', 'UDP 已放行') : tag('bad', 'UDP 未放行'));
@@ -350,7 +350,7 @@ function nodeSheetHTML(n, config){
   const isReality = n.reality;
   const isHy2 = n.kind === 'hysteria2';
   // 临时隧道专用入站只显示隧道相关；普通节点不出现临时隧道
-  const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls'].includes(n.kind);
+  const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls', 'vmess-xhttp', 'trojan-xhttp'].includes(n.kind);
   const canTunnel = canCDN;
   const canEnc = !n.quick && n.protocol === 'vless';
   const canQuick = !!n.quick;
@@ -639,12 +639,11 @@ function nodeCertBoxHTML(opts){
   if(opts.eligible === false) return '<div class="hintline">' + esc(opts.reason || '这个入站不能绑证书') + '</div>';
   const cur = opts.current || null;
   const titles = {self: '自签证书', domain: '域名证书', ip: 'IP 证书'};
-  const groups = (opts.types || []).map(t => {
+  // 不可用的组直接不显示（不置灰、不列原因）。
+  const groups = (opts.types || []).filter(t => t.available).map(t => {
     const title = titles[t.type] || t.type;
     let inner = '';
-    if(!t.available){
-      inner = '<div class="hintline">' + esc(t.reason || '不可用') + '</div>';
-    } else if(!(t.certs || []).length){
+    if(!(t.certs || []).length){
       inner = '<div class="hintline">暂无</div>';
     } else {
       inner = (t.certs || []).map(c => {
@@ -654,7 +653,7 @@ function nodeCertBoxHTML(opts){
         return '<label class="chk" style="margin-bottom:8px"><input type="radio" name="ncCert" value="' + esc(c.domain) + '"' + (checked ? ' checked' : '') + '> ' + esc(label) + ' <span class="dim">剩 ' + c.days + ' 天</span></label>';
       }).join('');
     }
-    return '<div class="sec"' + (t.available ? '' : ' style="opacity:.55"') + '><h3>' + title + '</h3>' + inner + '</div>';
+    return '<div class="sec"><h3>' + title + '</h3>' + inner + '</div>';
   }).join('');
   return groups || '<div class="hintline">暂无可选证书</div>';
 }
@@ -686,27 +685,85 @@ async function submitNodeCertBind(){
   openNodeSheet(nodeCertFile); loadNodes(true);
 }
 
-// ---- 添加入站 ----
+// ---- 添加入站（三项组合：协议 × 传输 × 安全）----
+
+function comboList(){
+  const c = nodesState.combos || {};
+  return c.combos || [];
+}
+function comboTransports(proto){
+  const order = (nodesState.combos && nodesState.combos.transport_order) || [];
+  const seen = [];
+  comboList().forEach(c => { if(c.protocol === proto && !seen.includes(c.transport)) seen.push(c.transport); });
+  return order.filter(t => seen.includes(t)).concat(seen.filter(t => !order.includes(t)));
+}
+function comboSecurities(proto, transport){
+  const seen = [];
+  comboList().forEach(c => { if(c.protocol === proto && c.transport === transport && !seen.includes(c.security)) seen.push(c.security); });
+  return seen;
+}
+function comboFind(proto, transport, security){
+  return comboList().find(c => c.protocol === proto && c.transport === transport && c.security === security) || null;
+}
+function comboSecurityTitle(proto){
+  if(proto === 'shadowsocks') return '加密方法';
+  if(proto === 'shadowtls') return '版本';
+  return '安全';
+}
+function comboSecurityLabel(sec){
+  const labels = (nodesState.combos && nodesState.combos.security_labels) || {};
+  return labels[sec] || sec;
+}
+function comboTransportLabel(t){
+  const labels = (nodesState.combos && nodesState.combos.transport_labels) || {};
+  return labels[t] || t;
+}
 
 function openNodeCreate(){
-  const kinds = (nodesState.kinds || []).filter(k => k.kind !== 'cf-quick');
-  $('#ncKind').innerHTML = kinds.map(k => '<option value="' + k.kind + '">' + esc(k.label) + '</option>').join('');
+  const protos = (nodesState.combos && nodesState.combos.protocols) || [];
+  $('#ncProto').innerHTML = protos.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
   $('#ncSNI').innerHTML = (nodesState.reality_sites || []).map(s => '<option>' + esc(s) + '</option>').join('');
   $('#ncSNI').value = (nodesState.reality_sites || []).slice(-1)[0] || 'www.iij.ad.jp';
   $('#ncSNICustom').value = '';
+  $('#ncHandshake').value = '';
+  $('#ncPort').value = '';
   fillCertSelect('#ncDomain');
-  updateKindFields();
+  updateComboProto();
   openModal('nodecreate');
 }
 
-function updateKindFields(){
-  const kind = $('#ncKind').value;
-  const k = (nodesState.kinds || []).find(x => x.kind === kind) || {};
-  const tls = k.tls || 'none';
-  $('#ncTLSWrap').hidden = !(tls === 'domain' || tls === 'optional');
-  $('#ncDomainWrap').hidden = !(tls === 'domain');
-  $('#ncAddTLSWrap').hidden = (tls !== 'optional');
-  $('#ncSNIWrap').hidden = (tls !== 'reality');
+// 选了协议：重建传输选项（只列合法的），再重建安全选项；切换时清掉旧传输参数。
+function updateComboProto(){
+  const proto = $('#ncProto').value;
+  const transports = comboTransports(proto);
+  $('#ncTransport').innerHTML = transports.map(t => '<option value="' + esc(t) + '">' + esc(comboTransportLabel(t)) + '</option>').join('');
+  // 原生传输的协议没有传输选择：整个第二部分隐藏。
+  $('#ncTransportSec').hidden = transports.length === 1 && transports[0] === 'native';
+  $('#ncSecurityTitle').textContent = comboSecurityTitle(proto);
+  $('#ncSecurityLabel').textContent = comboSecurityTitle(proto);
+  updateComboTransport();
+}
+
+// 选了传输：重建安全选项（只列合法的）。
+function updateComboTransport(){
+  const proto = $('#ncProto').value;
+  const transport = $('#ncTransport').value;
+  const secs = comboSecurities(proto, transport);
+  $('#ncSecurity').innerHTML = secs.map(s => '<option value="' + esc(s) + '">' + esc(comboSecurityLabel(s)) + '</option>').join('');
+  updateComboFields();
+}
+
+// 按当前组合显示/隐藏条件字段：Reality 伪装域名、证书域名、自签证书提示、握手域名。
+function updateComboFields(){
+  const c = comboFind($('#ncProto').value, $('#ncTransport').value, $('#ncSecurity').value) || {};
+  $('#ncSNIWrap').hidden = !c.needs_sni;
+  $('#ncHSWrap').hidden = !c.needs_hs;
+  $('#ncTLSWrap').hidden = !(c.cert === 'domain' || c.cert === 'self');
+  $('#ncDomainWrap').hidden = (c.cert !== 'domain');
+  $('#ncSelfCertNote').hidden = (c.cert !== 'self');
+  const note = $('#ncComboNote');
+  if(c.note){ note.hidden = false; note.textContent = c.note; }
+  else { note.hidden = true; note.textContent = ''; }
 }
 
 function fillCertSelect(sel){
@@ -1715,22 +1772,22 @@ function initAdmin(){
   };
   $('#ciVerify').onclick = ciVerify;
   $('#nodeRefresh').onclick = () => loadNodes();
-  $('#ncKind').onchange = updateKindFields;
+  $('#ncProto').onchange = updateComboProto;
+  $('#ncTransport').onchange = updateComboTransport;
+  $('#ncSecurity').onchange = updateComboFields;
   $('#ncCancel').onclick = () => closeModal('nodecreate');
   $('#ncGo').onclick = async () => {
-    const kind = $('#ncKind').value;
-    const k = (nodesState.kinds || []).find(x => x.kind === kind) || {};
-    const tls = k.tls || 'none';
-    const body = {kind, port: Number($('#ncPort').value) || 0,
-      sni: $('#ncSNICustom').value.trim() || $('#ncSNI').value, domain: $('#ncDomain').value};
-    if(tls === 'optional') body.add_tls = $('#ncAddTLS').checked;
+    const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
+      security: $('#ncSecurity').value, port: Number($('#ncPort').value) || 0,
+      sni: $('#ncSNICustom').value.trim() || $('#ncSNI').value, domain: $('#ncDomain').value,
+      handshake: $('#ncHandshake').value.trim()};
     const btn = $('#ncGo');
     btn.disabled = true;
     const d = await postJSON('/api/nodes/create', body);
     btn.disabled = false;
     if(d.error) return toast(d.error, true);
     closeModal('nodecreate');
-    toast('已添加 ' + (d.node && d.node.tag || kind));
+    toast('已添加 ' + (d.node && d.node.tag || body.protocol));
     loadNodes();
   };
 
