@@ -315,6 +315,10 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 // addUserToInbound 往入站里加一个用户（脚本 add_user_to_config 的逻辑）。
 func addUserToInbound(ib map[string]any, name, uuid string) error {
 	proto := str(ib["type"])
+	// Snell 只有一个顶层共享 psk，没有 users 数组，加不了人。
+	if proto == "snell" {
+		return fmt.Errorf("Snell 只有一个共享密钥，不支持再加用户")
+	}
 	users, _ := ib["users"].([]any)
 	if users == nil {
 		return fmt.Errorf("入站没有 users 数组")
@@ -361,8 +365,18 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 			newUser["password"] = uuid
 		}
 	}
-	if newUser["uuid"] == nil && (proto == "vless" || proto == "vmess" || proto == "trojan") {
+	// 注意：trojan 用户只有 name + password，uuid 字段会被 sing-box check
+	// 以 unknown field 拒绝（实测），所以不要给 trojan 用户补 uuid。
+	// trojan 的密码就是上面按模板填的 uuid（订阅链接里 trojan://<uuid>@…）。
+	if newUser["uuid"] == nil && (proto == "vless" || proto == "vmess") {
 		newUser["uuid"] = uuid
+	}
+	// Shadowsocks 2022 方法的口令必须是 base64 密钥（16/32 字节），
+	// 拿 UUID 当口令会在 sing-box 启动时报 decode psk 失败。
+	if proto == "shadowsocks" {
+		if n := ss2022KeyLen(str(ib["method"])); n > 0 {
+			newUser["password"] = ssPasswordForMethod(str(ib["method"]))
+		}
 	}
 	/* 协议兜底：没有模板时上面已经按需要填了 uuid / password */
 	ib["users"] = append(users, newUser)

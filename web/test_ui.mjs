@@ -228,6 +228,15 @@ const ncHTML2 = ctx.nodeCertBoxHTML({ eligible: true, current: null, types: [
   { type: 'ip', available: true, certs: [] },
 ]});
 assert(ncHTML2.includes('value="self"'), '自签证书选项的值是 self');
+// v1.5.18：自签组能列多张（共享 + 指定域名），默认选中按域名区分
+const ncHTML3 = ctx.nodeCertBoxHTML({ eligible: true, current: { domain: 'self.example.com', kind: 'self', days: 3000 }, types: [
+  { type: 'self', available: true, certs: [{ domain: 'self', label: '自签证书', days: 3650 }, { domain: 'self.example.com', label: 'self.example.com（自签）', days: 3000 }] },
+  { type: 'domain', available: true, certs: [] },
+  { type: 'ip', available: true, certs: [] },
+]});
+assert(ncHTML3.includes('value="self"') && ncHTML3.includes('value="self.example.com"'), '自签组列出共享与指定域名两张证书');
+assert(ncHTML3.includes('value="self.example.com" checked'), '当前绑的是指定域名自签时默认选中它');
+assert(!ncHTML3.includes('value="self" checked'), '共享自签那项不该被选中');
 // 确认绑定发 bind 与选中的证书域名
 let lastCertBody = null;
 const realFetch3 = ctx.fetch;
@@ -252,16 +261,23 @@ assert(lastCertBody && JSON.parse(lastCertBody).file === 'vless-ws-2.json', '确
 // ---- 添加入站（三项组合：协议 × 传输 × 安全）----
 const comboRows = [];
 function comboRow(p, t, s, kind, cert, extra = {}) {
-  comboRows.push({ protocol: p, transport: t, security: s, kind, cert, needs_sni: !!extra.sni, needs_hs: !!extra.hs });
+  comboRows.push({ protocol: p, transport: t, security: s, kind, cert, needs_sni: !!extra.sni, needs_hs: !!extra.hs, note: extra.note || '' });
 }
 comboRow('vless', 'tcp', 'none', 'vless-tcp', 'none');
 comboRow('vless', 'tcp', 'tls', 'vless-tcp-tls', 'domain');
 comboRow('vless', 'tcp', 'reality', 'vless-reality', 'none', { sni: true });
 comboRow('vless', 'ws', 'none', 'vless-ws', 'none');
 comboRow('vless', 'ws', 'tls', 'vless-ws', 'domain');
+comboRow('vless', 'http', 'none', 'vless-http', 'none');
+comboRow('vless', 'http', 'tls', 'vless-http-tls', 'domain');
+comboRow('vless', 'http', 'reality', 'http-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
+comboRow('vless', 'grpc', 'none', 'vless-grpc', 'none');
+comboRow('vless', 'grpc', 'tls', 'vless-grpc-tls', 'domain');
+comboRow('vless', 'grpc', 'reality', 'grpc-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
 comboRow('vless', 'quic', 'tls', 'vless-quic-tls', 'domain');
 comboRow('vless', 'xhttp', 'none', 'vless-xhttp', 'none');
 comboRow('vless', 'xhttp', 'tls', 'vless-xhttp', 'domain');
+comboRow('vless', 'xhttp', 'reality', 'xhttp-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
 comboRow('vless', 'xhttp-udp', 'tls', 'xhttp-udp-tls', 'domain');
 comboRow('vmess', 'tcp', 'none', 'vmess-tcp', 'none');
 comboRow('vmess', 'tcp', 'tls', 'vmess-tcp-tls', 'domain');
@@ -276,16 +292,17 @@ comboRow('naive', 'native', 'tls', 'naiveproxy', 'domain');
 comboRow('socks5', 'native', 'none', 'socks5', 'none');
 for (const m of ['aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm']) comboRow('shadowsocks', 'native', m, 'shadowsocks', 'none');
 for (const v of ['v1', 'v2', 'v3']) comboRow('shadowtls', 'native', v, 'shadowtls', 'none', { hs: true });
+for (const m of ['default', 'unshaped', 'unsafe-raw']) comboRow('snell', 'native', m, 'snell', 'none');
 ctx.nodesState.combos = {
   protocols: [
     { id: 'vless', label: 'VLESS' }, { id: 'vmess', label: 'VMess' }, { id: 'trojan', label: 'Trojan' },
     { id: 'shadowsocks', label: 'Shadowsocks' }, { id: 'hysteria2', label: 'Hysteria2' }, { id: 'tuic', label: 'TUIC' },
     { id: 'anytls', label: 'AnyTLS' }, { id: 'naive', label: 'NaiveProxy' }, { id: 'socks5', label: 'SOCKS5' },
-    { id: 'shadowtls', label: 'ShadowTLS' },
+    { id: 'shadowtls', label: 'ShadowTLS' }, { id: 'snell', label: 'Snell' },
   ],
   combos: comboRows,
   transport_labels: { tcp: 'TCP', ws: 'WebSocket', http: 'HTTP', grpc: 'gRPC', quic: 'QUIC', httpupgrade: 'HTTPUpgrade', xhttp: 'XHTTP', 'xhttp-udp': 'XHTTP (UDP)', native: '原生' },
-  security_labels: { none: '无', tls: 'TLS', reality: 'Reality', 'aes-128-gcm': 'aes-128-gcm', 'aes-256-gcm': 'aes-256-gcm', 'chacha20-ietf-poly1305': 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305': 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm': '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm': '2022-blake3-aes-256-gcm', v1: 'v1', v2: 'v2', v3: 'v3' },
+  security_labels: { none: '无', tls: 'TLS', reality: 'Reality', 'aes-128-gcm': 'aes-128-gcm', 'aes-256-gcm': 'aes-256-gcm', 'chacha20-ietf-poly1305': 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305': 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm': '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm': '2022-blake3-aes-256-gcm', v1: 'v1', v2: 'v2', v3: 'v3', default: '默认', 'unshaped': '无塑形', 'unsafe-raw': '原始' },
   transport_order: ['tcp', 'ws', 'http', 'grpc', 'quic', 'httpupgrade', 'xhttp', 'xhttp-udp', 'native'],
 };
 // 打开添加入站：协议下拉列出全部协议
@@ -304,9 +321,10 @@ ctx.updateComboTransport();
 assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + TCP 有 Reality');
 el('#ncSecurity').value = 'tls';
 ctx.updateComboFields();
-assert(!el('#ncTLSWrap').hidden && !el('#ncDomainWrap').hidden && el('#ncSelfCertNote').hidden, 'VLESS + TLS 显示证书域名、不显示自签提示');
+assert(!el('#ncTLSWrap').hidden && !el('#ncDomainWrap').hidden, 'VLESS + TLS 显示证书域名');
+assert(el('#ncDomainLabel').textContent === '证书域名', 'VLESS + TLS 时证书下拉标题是证书域名');
 assert(el('#ncDomain').innerHTML.includes('node.example.com') && !el('#ncDomain').innerHTML.includes('自签'), 'VLESS 选 TLS 时证书列表只有域名/IP 证书、没有自签');
-// TUIC：传输部分不可选，安全没有 Reality，用自签证书
+// TUIC：传输部分不可选，安全没有 Reality；创建时能选证书（默认自签，也能选域名/IP 证书）
 el('#ncProto').value = 'tuic';
 ctx.updateComboProto();
 assert(el('#ncTransportSec').hidden, 'TUIC 没有传输选择（第二部分隐藏）');
@@ -315,7 +333,10 @@ ctx.updateComboTransport();
 assert(el('#ncSecurity').innerHTML.includes('TLS') && !el('#ncSecurity').innerHTML.includes('Reality'), 'TUIC 安全部分没有 Reality');
 el('#ncSecurity').value = 'tls';
 ctx.updateComboFields();
-assert(!el('#ncSelfCertNote').hidden && el('#ncDomainWrap').hidden, 'TUIC 选 TLS 时用自签证书、不选域名证书');
+assert(!el('#ncDomainWrap').hidden, 'TUIC 选 TLS 时显示证书选择');
+assert(el('#ncDomain').innerHTML.includes('自签证书（自动生成）'), 'TUIC 证书下拉第一项是自签证书');
+assert(el('#ncDomain').innerHTML.includes('node.example.com'), 'TUIC 证书下拉也能选域名证书');
+assert(el('#ncDomainLabel').textContent === '证书', 'TUIC 证书下拉标题是证书');
 // Hysteria2 同样：无传输、无 Reality
 el('#ncProto').value = 'hysteria2';
 ctx.updateComboProto();
@@ -350,6 +371,26 @@ ctx.updateComboTransport();
 el('#ncSecurity').value = 'v3';
 ctx.updateComboFields();
 assert(!el('#ncHSWrap').hidden, 'ShadowTLS 显示握手域名');
+// v1.5.18：Snell 第三部分是模式；VLESS + HTTP/gRPC/XHTTP 有 Reality
+el('#ncProto').value = 'snell';
+ctx.updateComboProto();
+assert(el('#ncSecurityTitle').textContent === '模式', 'Snell 第三部分标题是模式');
+assert(el('#ncTransportSec').hidden, 'Snell 没有传输选择');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('默认') && el('#ncSecurity').innerHTML.includes('无塑形') && el('#ncSecurity').innerHTML.includes('原始'), 'Snell 第三部分列三种模式');
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+el('#ncTransport').value = 'http';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + HTTP 有 Reality');
+el('#ncSecurity').value = 'reality';
+ctx.updateComboFields();
+assert(!el('#ncSNIWrap').hidden && el('#ncTLSWrap').hidden, 'VLESS + HTTP + Reality 显示伪装域名、不显示证书');
+assert(!el('#ncComboNote').hidden && el('#ncComboNote').textContent.includes('仅 sing-box 客户端支持'), 'Reality + 非 TCP 传输注明仅 sing-box 客户端支持');
+el('#ncTransport').value = 'xhttp';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + XHTTP 有 Reality');
 
 // ---- 用户卡片 ----
 ctx.subsState = { subs: [{
@@ -490,6 +531,10 @@ assert(!webGo.includes('id="ccnGlobal"'), '添加凭证弹窗已删掉设为全�
 assert(webGo.includes('id="rnChangeBtn"'), '续期弹窗有更换凭证按钮');
 assert(webGo.includes('id="rnCurrent"'), '续期弹窗有当前默认凭证摘要行');
 assert(webGo.includes('id="nodecert"'), '有节点证书选择弹窗');
+assert(webGo.includes('value="self">自签证书'), '申请证书有自签证书模式');
+assert(webGo.includes('id="ciSelfWrap"'), '申请证书自签模式有域名输入');
+assert(webGo.includes('id="ncDomainLabel"'), '添加入站证书下拉有标题 id');
+assert(!webGo.includes('ncSelfCertNote'), '添加入站不再有单独的自签提示（改成证书下拉里的选项）');
 assert(webGo.includes('id="ciName"'), '申请证书保存凭证时有名字输入');
 const adminSrc = fs.readFileSync('web/admin.js', 'utf8');
 assert(!adminSrc.includes("'/api/cf/cred'"), '申请证书保存凭证不再调已废弃的全局凭证接口');
@@ -506,6 +551,22 @@ assert(pwRule.slice(0, pwRule.indexOf('}')).includes('background:#0e1116'), 'pas
 assert(css.includes('input::placeholder'), 'placeholder 有可见样式');
 assert(css.includes('input:-webkit-autofill'), '自动填充不被白底覆盖');
 assert(css.includes('input:disabled'), 'disabled 输入框有区分样式');
+
+// ---- 弹窗改黑（v1.5.18）：原生 confirm 已换成面板自己的深色弹窗 ----
+// <meta name="color-scheme"> 让原生 select 下拉也按深色渲染
+assert(webGo.includes('name="color-scheme" content="dark"'), 'HTML 里有 color-scheme: dark 的 meta');
+assert(webGo.includes('id="confirmbox"'), '有自定义确认弹窗');
+assert(webGo.includes('id="cfText"') && webGo.includes('id="cfOk"') && webGo.includes('id="cfCancel"'), '确认弹窗有文案与确定/取消按钮');
+assert(css.includes('#confirmbox .sheet'), '确认弹窗有独立的尺寸样式');
+const cfSheetRule = css.slice(css.indexOf('#confirmbox .sheet'));
+assert(cfSheetRule.slice(0, cfSheetRule.indexOf('}')).includes('420px'), '确认弹窗宽度不超过 420px');
+// 不再直接调用原生 confirm：admin.js 只剩 confirmBox 里的回退分支，app.js 一处都没有
+assert((adminSrc.match(/confirm\(/g) || []).length === 1, 'admin.js 里原生 confirm 只剩 confirmBox 的回退分支');
+const appSrc = fs.readFileSync('web/app.js', 'utf8');
+assert(!(appSrc.match(/confirm\(/g) || []).length, 'app.js 不再调用原生 confirm');
+// confirmBox 是异步的：返回 thenable（vm 沙箱里的 Promise 与宿主的不是同一个
+// 构造函数，instanceof 跨 realm 会误判，所以只认 .then），调用处必须 await
+assert(typeof ctx.confirmBox('测试').then === 'function', '确认弹窗返回 Promise（不再是同步的原生 confirm）');
 
 // ---- 两句提示已删（静态检查 admin.js 与 web.go） ----
 const adminJs = fs.readFileSync('web/admin.js', 'utf8');
@@ -549,7 +610,10 @@ assert(el('#rnAddBtn').hidden === false, '已有凭证时续期弹窗里也能�
 assert(el('#rnChangeBtn').hidden === false, '已有凭证时续期弹窗里有更换凭证按钮');
 assert(el('#rnCurrent').innerHTML.includes('主站'), '打开续期弹窗时摘要显示当前默认凭证');
 el('#rnList input[name="rnCred"]:checked').value = 'aaaabbbbccccdddd';
-await ctx.submitRenew();
+// submitRenew 会先弹确认弹窗：测试里直接点“确定”放行（走真实的 confirmBox/cfDone 路径）
+const renewP = ctx.submitRenew();
+ctx.cfDone(true);
+await renewP;
 assert(lastRenewBody && JSON.parse(lastRenewBody).cred_id === 'aaaabbbbccccdddd', '选中命名凭证提交时 cred_id 发该凭证 id');
 assert(lastRenewBody && JSON.parse(lastRenewBody).domain === 'a.example.com', '续期提交带域名');
 ctx.fetch = realFetch;

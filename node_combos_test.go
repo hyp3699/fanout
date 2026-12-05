@@ -94,13 +94,16 @@ var legalCombos = []struct {
 	{"vless", "ws", "tls", "vless-ws"},
 	{"vless", "http", "none", "vless-http"},
 	{"vless", "http", "tls", "vless-http-tls"},
+	{"vless", "http", "reality", "http-reality"},
 	{"vless", "grpc", "none", "vless-grpc"},
 	{"vless", "grpc", "tls", "vless-grpc-tls"},
+	{"vless", "grpc", "reality", "grpc-reality"},
 	{"vless", "quic", "tls", "vless-quic-tls"},
 	{"vless", "httpupgrade", "none", "vless-httpupgrade"},
 	{"vless", "httpupgrade", "tls", "vless-httpupgrade-tls"},
 	{"vless", "xhttp", "none", "vless-xhttp"},
 	{"vless", "xhttp", "tls", "vless-xhttp"},
+	{"vless", "xhttp", "reality", "xhttp-reality"},
 	{"vless", "xhttp-udp", "tls", "xhttp-udp-tls"},
 	// VMess
 	{"vmess", "tcp", "none", "vmess-tcp"},
@@ -146,14 +149,16 @@ var legalCombos = []struct {
 	{"shadowtls", "native", "v1", "shadowtls"},
 	{"shadowtls", "native", "v2", "shadowtls"},
 	{"shadowtls", "native", "v3", "shadowtls"},
+	{"snell", "native", "default", "snell"},
+	{"snell", "native", "unshaped", "snell"},
+	{"snell", "native", "unsafe-raw", "snell"},
 }
 
 // 不合法组合：解析必须报错。
 var illegalCombos = []struct{ proto, transport, security string }{
 	{"vless", "quic", "none"},            // QUIC 必须配 TLS
-	{"vless", "quic", "reality"},         // Reality 只给 TCP
-	{"vless", "ws", "reality"},           // Reality 只给 TCP
-	{"vless", "grpc", "reality"},         // Reality 只给 TCP
+	{"vless", "quic", "reality"},         // QUIC 只有 TLS 一档
+	{"vless", "ws", "reality"},           // Reality 只给 TCP/HTTP/gRPC/XHTTP
 	{"vmess", "tcp", "reality"},          // Reality 不给 VMess
 	{"trojan", "ws", "reality"},          // Reality 只给 TCP
 	{"trojan", "http", "reality"},        // Reality 只给 TCP
@@ -173,7 +178,7 @@ var illegalCombos = []struct{ proto, transport, security string }{
 	{"", "tcp", "none"},                  // 没选协议
 	{"vless", "", "none"},                // 没选传输
 	{"vless", "tcp", ""},                 // 没选安全
-	{"snell", "native", "none"},          // Snell 不做（构建不支持）
+	{"snell", "native", "none"},          // Snell 第三栏是模式，没有 none
 	{"vless", "xhttp-udp", "none"},       // XHTTP(UDP) 必须配 TLS
 	{"vmess", "xhttp-udp", "tls"},        // XHTTP(UDP) 仅 VLESS
 	{"trojan", "xhttp-udp", "tls"},       // XHTTP(UDP) 仅 VLESS
@@ -221,13 +226,13 @@ func TestComboForKindRoundTrip(t *testing.T) {
 			t.Errorf("comboForKind(%q) 找不到", c.kind)
 			continue
 		}
-		// shadowsocks / shadowtls 一个类型对应多条组合（方法/版本不同），
+		// shadowsocks / shadowtls / snell 一个类型对应多条组合（方法/版本/模式不同），
 		// 这里只核对协议与传输；安全项由 TestResolveComboLegal 逐条核对。
 		if got.Protocol != c.proto || got.Transport != c.transport {
 			t.Errorf("comboForKind(%q) = %+v，想要 %s/%s", c.kind, got, c.proto, c.transport)
 			continue
 		}
-		if c.kind != "shadowsocks" && c.kind != "shadowtls" && got.Security != c.security {
+		if c.kind != "shadowsocks" && c.kind != "shadowtls" && c.kind != "snell" && got.Security != c.security {
 			t.Errorf("comboForKind(%q) = %+v，想要 %s/%s/%s", c.kind, got, c.proto, c.transport, c.security)
 		}
 	}
@@ -239,15 +244,14 @@ func TestComboOptionsCoversAllKinds(t *testing.T) {
 	if len(combos) != len(legalCombos) {
 		t.Errorf("comboOptions 下发 %d 条组合，想要 %d 条", len(combos), len(legalCombos))
 	}
-	// 每种 nodeKinds 里可新建的类型都有一条组合（除 cf-quick 临时隧道与
-	// 3 种老 reality 类型：http-reality / grpc-reality / xhttp-reality
-	// 不再能新建、vless-reality 已在矩阵里）。
+	// 每种 nodeKinds 里可新建的类型都有一条组合（除 cf-quick 临时隧道）。
+	// v1.5.18 起 http-reality / grpc-reality / xhttp-reality 与 snell 都在矩阵里。
 	byKind := map[string]bool{}
 	for _, c := range combos {
 		byKind[c.Kind] = true
 	}
 	for _, kind := range nodeKinds {
-		if kind == quickKindAlias || kind == "http-reality" || kind == "grpc-reality" || kind == "xhttp-reality" {
+		if kind == quickKindAlias {
 			continue
 		}
 		if !byKind[kind] {

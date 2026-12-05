@@ -294,8 +294,8 @@ $('#uspeedsave').onclick = e => {
   if(!v || !(speedBps(v) > 0)){ toast('请输入限速，例如 10、0.5、500KB、100Mbps', true); return; }
   userPost('/api/users/speed', {name: curUser, speed: v, mode: $('#umode').value}, e.target, '限速已保存');
 };
-$('#uspeeddel').onclick = e => {
-  if(!confirm('取消 ' + curUser + ' 的限速？')) return;
+$('#uspeeddel').onclick = async e => {
+  if(!(await confirmBox('取消 ' + curUser + ' 的限速？'))) return;
   $('#uspeed').value = ''; calcSpeedHint();
   userPost('/api/users/speed', {name: curUser, speed: ''}, e.target, '已取消限速');
 };
@@ -304,8 +304,8 @@ $('#utrafsave').onclick = e => {
   if(!v || v === '0'){ toast('请输入流量限制，例如 2（=2GB）、500MB', true); return; }
   userPost('/api/users/traffic', {name: curUser, limit: v, period: $('#uperiod').value}, e.target, '流量限制已保存，本周期流量已清零');
 };
-$('#utrafdel').onclick = e => {
-  if(!confirm('取消 ' + curUser + ' 的流量限制？')) return;
+$('#utrafdel').onclick = async e => {
+  if(!(await confirmBox('取消 ' + curUser + ' 的流量限制？'))) return;
   $('#ulimit').value = '';
   userPost('/api/users/traffic', {name: curUser, limit: '0'}, e.target, '已取消流量限制');
 };
@@ -355,8 +355,11 @@ document.addEventListener('click', e => {
   if(c) closeModal(c.dataset.close);
 });
 document.addEventListener('keydown', e => {
-  if(e.key === 'Escape') document.querySelectorAll('.modal.open')
-    .forEach(m => m.classList.remove('open'));
+  if(e.key !== 'Escape') return;
+  // 确认弹窗开着时 Esc = 取消确认，不动底下的弹窗（cfDone 在 admin.js 里）。
+  const cb = document.getElementById('confirmbox');
+  if(cb && cb.classList.contains('open') && typeof cfDone === 'function'){ cfDone(false); return; }
+  document.querySelectorAll('.modal.open').forEach(m => m.classList.remove('open'));
 });
 document.querySelectorAll('.modal').forEach(m => {
   m.onclick = e => { if(e.target === m) m.classList.remove('open'); };
@@ -508,7 +511,7 @@ document.addEventListener('click', async e => {
 });
 
 $('#stopall').onclick = async e => {
-  if(!confirm('停止全部 ' + view.exits.length + ' 个出口？')) return;
+  if(!(await confirmBox('停止全部 ' + view.exits.length + ' 个出口？'))) return;
   e.target.disabled = true;
   for(const x of view.exits){
     try{ await api('/api/stop?slot=' + x.slot, {method:'POST'}); }catch(err){}
@@ -712,7 +715,7 @@ document.addEventListener('click', async e => {
   }
   const del = e.target.closest('[data-rdel]');
   if(del){
-    if(!confirm('删除分流规则「' + del.dataset.name + '」？')) return;
+    if(!(await confirmBox('删除分流规则「' + del.dataset.name + '」？'))) return;
     del.disabled = true;
     try{
       await api('/api/rules/delete?id=' + del.dataset.rdel, {method:'POST'});
@@ -863,7 +866,7 @@ $('#sessKick').onclick = async () => {
   }catch(err){ toast(err.message, true); }
 };
 $('#logoutBtn').onclick = async () => {
-  if(!confirm('退出登录？')) return;
+  if(!(await confirmBox('退出登录？'))) return;
   try{ await fetch('logout', {method:'POST'}); }catch(e){}
   location.reload();
 };
@@ -918,7 +921,7 @@ $('#updCheck').onclick = async e => {
 
 // 一键更新：后端下载替换二进制并重启服务，进程重启期间界面会短暂断连
 $('#updApply').onclick = async e => {
-  if(!confirm('更新到 ' + $('#updApplyVer').textContent + '？服务会重启，界面会短暂断开。')) return;
+  if(!(await confirmBox('更新到 ' + $('#updApplyVer').textContent + '？服务会重启，界面会短暂断开。'))) return;
   e.target.disabled = true;
   e.target.textContent = '更新中…';
   try{

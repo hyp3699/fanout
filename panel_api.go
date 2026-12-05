@@ -209,7 +209,12 @@ func handleCertIssue(w http.ResponseWriter, r *http.Request) {
 		item, logs, e = issueCert(spec)
 		return e
 	})
-	recordOp("申请证书", spec.Zone+"/"+spec.Mode, err)
+	recordOp("申请证书", func() string {
+		if spec.Zone != "" {
+			return spec.Zone + "/" + spec.Mode
+		}
+		return spec.Domain + "/" + spec.Mode
+	}(), err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s\n%s", safeErrText(err.Error()), logs)
 		return

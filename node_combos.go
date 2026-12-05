@@ -7,20 +7,23 @@ import (
 	"strings"
 )
 
-// 协议 × 传输 × 安全 组合矩阵（v1.5.17，s-ui 矩阵为底 + XHTTP + VLESS 加密）。
+// 协议 × 传输 × 安全 组合矩阵（v1.5.17，s-ui 矩阵为底 + XHTTP + VLESS 加密；
+// v1.5.18 加回 Snell v6 与 http/grpc/xhttp-reality，见下面）。
 //
-// 规则（全部用真 sing-box v1.14.7 带补丁构建实测过，见 ~/workspace/sb-check/validate_shapes*.py）：
+// 规则（全部用真 sing-box v1.14.7 带补丁构建实测过，见 ~/workspace/sb-check/validate_shapes*.py
+// 与 ~/workspace/sb-check/retest/）：
 //   - 传输只有 VLESS / VMess / Trojan 能选：tcp / ws / http / grpc / quic / httpupgrade / xhttp；
-//     Hysteria2 / TUIC / AnyTLS / Naive / Shadowsocks / ShadowTLS / SOCKS5 是原生传输，没有传输选择。
+//     Hysteria2 / TUIC / AnyTLS / Naive / Shadowsocks / ShadowTLS / SOCKS5 / Snell 是原生传输，没有传输选择。
 //   - QUIC 必须配 TLS（不配 TLS 时 sing-box 报 "quic: TLS required"，启动失败），
 //     所以 quic 只有 tls 一档，没有 none。
-//   - Reality 只给 VLESS、Trojan，且传输只给 TCP（s-ui 同款限制；
-//     Hysteria2 / TUIC 走 QUIC 配 Reality 会报 unsupported usage for reality；
-//     VMess / AnyTLS 配 Reality 时订阅链接表达不出公钥与 short ID）。
-//     例外：面板已有的 http-reality / grpc-reality / xhttp-reality 三种类型继续管理
-//     （老文件照常用），但新版添加页面不再提供——按用户的决定，Reality 只给 TCP。
-//   - Snell 不在矩阵里：sing-box v1.14.7 的 snell 入站所有版本（v2/v3/v4）
-//     都报 "unsupported version"，根本建不出来，给了也是坏按钮。
+//   - Reality：VLESS / Trojan + TCP 是老组合；v1.5.18 加回 VLESS + http / grpc / xhttp 三档
+//     （复测：服务端 check 通过，sing-box 客户端 + uTLS 能握手连通；Xray 客户端不认
+//     Reality+非 TCP 传输，界面上注明）。Hysteria2 / TUIC 走 QUIC 配 Reality 会报
+//     unsupported usage for reality；VMess / AnyTLS 配 Reality 时订阅链接表达不出公钥与 short ID。
+//   - Snell：只做 v6（mode default / unshaped / unsafe-raw）。v1.5.17 测 v2/v3/v4 报
+//     unsupported version 是核心真不支持（复测：v1/v2/v3/v4 入站全部报 unsupported version: N，
+//     v5 入站能跑但 sing-box 出站没有 v5、Throne 也不支持 v5，建出来客户端连不上，所以 v5 也不做）。
+//     Snell 入站没有 users 数组，psk 是顶层字段（见 buildInboundDoc）。
 //   - XHTTP 是我们自己编译的 vendored xhttp 库才有的传输；xhttp-udp 是
 //     XHTTP over UDP（alpn h3，TCP/UDP 端口都放行），只有 VLESS + TLS 这一档。
 
@@ -38,14 +41,14 @@ type comboEntry struct {
 
 var comboProtocolOrder = []string{
 	"vless", "vmess", "trojan", "shadowsocks", "hysteria2",
-	"tuic", "anytls", "naive", "socks5", "shadowtls",
+	"tuic", "anytls", "naive", "socks5", "shadowtls", "snell",
 }
 
 var comboProtocolLabels = map[string]string{
 	"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan",
 	"shadowsocks": "Shadowsocks", "hysteria2": "Hysteria2", "tuic": "TUIC",
 	"anytls": "AnyTLS", "naive": "NaiveProxy", "socks5": "SOCKS5",
-	"shadowtls": "ShadowTLS",
+	"shadowtls": "ShadowTLS", "snell": "Snell",
 }
 
 var comboTransportOrder = []string{
@@ -60,10 +63,11 @@ var comboTransportLabels = map[string]string{
 
 var comboSecurityLabels = map[string]string{
 	"none": "无", "tls": "TLS", "reality": "Reality",
+	"default": "默认", "unshaped": "无塑形", "unsafe-raw": "原始",
 }
 
 // comboTable 是全部合法组合。Security 一栏对 Shadowsocks 是加密方法，
-// 对 ShadowTLS 是版本号（v1/v2/v3）。
+// 对 ShadowTLS 是版本号（v1/v2/v3），对 Snell 是模式（default/unshaped/unsafe-raw）。
 var comboTable = []comboEntry{
 	// ---- VLESS ----
 	{Protocol: "vless", Transport: "tcp", Security: "none", Kind: "vless-tcp", Cert: "none"},
@@ -73,13 +77,16 @@ var comboTable = []comboEntry{
 	{Protocol: "vless", Transport: "ws", Security: "tls", Kind: "vless-ws", Cert: "domain"},
 	{Protocol: "vless", Transport: "http", Security: "none", Kind: "vless-http", Cert: "none"},
 	{Protocol: "vless", Transport: "http", Security: "tls", Kind: "vless-http-tls", Cert: "domain"},
+	{Protocol: "vless", Transport: "http", Security: "reality", Kind: "http-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
 	{Protocol: "vless", Transport: "grpc", Security: "none", Kind: "vless-grpc", Cert: "none"},
 	{Protocol: "vless", Transport: "grpc", Security: "tls", Kind: "vless-grpc-tls", Cert: "domain"},
+	{Protocol: "vless", Transport: "grpc", Security: "reality", Kind: "grpc-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
 	{Protocol: "vless", Transport: "quic", Security: "tls", Kind: "vless-quic-tls", Cert: "domain", Note: "QUIC 必须配 TLS"},
 	{Protocol: "vless", Transport: "httpupgrade", Security: "none", Kind: "vless-httpupgrade", Cert: "none"},
 	{Protocol: "vless", Transport: "httpupgrade", Security: "tls", Kind: "vless-httpupgrade-tls", Cert: "domain"},
 	{Protocol: "vless", Transport: "xhttp", Security: "none", Kind: "vless-xhttp", Cert: "none"},
 	{Protocol: "vless", Transport: "xhttp", Security: "tls", Kind: "vless-xhttp", Cert: "domain"},
+	{Protocol: "vless", Transport: "xhttp", Security: "reality", Kind: "xhttp-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
 	{Protocol: "vless", Transport: "xhttp-udp", Security: "tls", Kind: "xhttp-udp-tls", Cert: "domain", Note: "XHTTP over UDP（alpn h3），TCP/UDP 端口都放行"},
 	// ---- VMess ----
 	{Protocol: "vmess", Transport: "tcp", Security: "none", Kind: "vmess-tcp", Cert: "none"},
@@ -127,6 +134,12 @@ var comboTable = []comboEntry{
 	{Protocol: "shadowtls", Transport: "native", Security: "v1", Kind: "shadowtls", Cert: "none", NeedsHS: true},
 	{Protocol: "shadowtls", Transport: "native", Security: "v2", Kind: "shadowtls", Cert: "none", NeedsHS: true},
 	{Protocol: "shadowtls", Transport: "native", Security: "v3", Kind: "shadowtls", Cert: "none", NeedsHS: true},
+	// ---- Snell：只做 v6，Security 一栏是模式（default / unshaped / unsafe-raw）----
+	// v1–v4 入站核心不支持（unsupported version），v5 入站能跑但 sing-box 出站
+	// 与 Throne 都不支持 v5，建出来客户端连不上，所以都不做。
+	{Protocol: "snell", Transport: "native", Security: "default", Kind: "snell", Cert: "none"},
+	{Protocol: "snell", Transport: "native", Security: "unshaped", Kind: "snell", Cert: "none"},
+	{Protocol: "snell", Transport: "native", Security: "unsafe-raw", Kind: "snell", Cert: "none"},
 }
 
 // resolveCombo 把三项选择解析成入站类型；不合法直接报错。

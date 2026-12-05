@@ -93,6 +93,8 @@ main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
 #certrenew.modal{align-items:center;justify-content:center}
 #certrenew .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh;margin:auto;display:flex;flex-direction:column}
 #certrenew .sheet .body{overflow:auto}
+/* 确认弹窗：居中小对话框（v1.5.18，原生 confirm 在手机浅色模式下是白底，改用面板自己的深色弹窗） */
+#confirmbox .sheet{width:min(420px,calc(100vw - 48px));margin:auto}
 .sheet .head{display:flex;align-items:center;gap:10px;padding:10px 14px;
   border-bottom:1px solid var(--line);background:var(--panel);border-radius:6px 6px 0 0}
 .sheet .head h2{font-size:12px;margin:0;font-weight:600}

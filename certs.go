@@ -697,10 +697,11 @@ func deleteCert(domain string, deleteDNS bool) (string, error) {
 // certIssueSpec 是「申请证书」的表单。
 type certIssueSpec struct {
 	Zone     string `json:"zone"`     // Cloudflare 上的根域名
-	Mode     string `json:"mode"`     // root / sub / wildcard / origin_ca
+	Mode     string `json:"mode"`     // root / sub / wildcard / origin_ca / self / ip
 	Prefix   string `json:"prefix"`   // sub 模式的前缀
 	Wildcard bool   `json:"wildcard"` // Origin CA 也可以带通配
 	IP       string `json:"ip"`       // ip 模式：要签的 IP（留空用本机公网 IP）
+	Domain   string `json:"domain"`   // self 模式：自签证书的域名（或 IP）
 	cfOnce
 }
 
@@ -774,6 +775,9 @@ func runWithTimeout(env []string, timeout time.Duration, name string, args ...st
 func issueCert(spec certIssueSpec) (*certItem, string, error) {
 	if spec.Mode == "ip" {
 		return issueIPCert(spec)
+	}
+	if spec.Mode == "self" {
+		return issueSelfSignedCert(spec)
 	}
 	lp := panelPaths()
 	// 申请要用的凭证：withCFOnce 期间临时指定的（CredID 指定的命名凭证或
@@ -952,6 +956,52 @@ for svc in nginx sing-box; do
 done
 exit 0
 `
+
+// issueSelfSignedCert 给指定域名造一张 10 年自签证书，存进 /root/cert/<域名>/。
+// 只给 hysteria2 / TUIC / AnyTLS 用（链接走 insecure + 指纹校验），
+// 不用 Cloudflare 凭证、不写 DNS 记录、不经过 acme.sh。
+func issueSelfSignedCert(spec certIssueSpec) (*certItem, string, error) {
+	domain := strings.TrimSpace(spec.Domain)
+	if domain == "" {
+		domain = strings.TrimSpace(spec.Zone)
+	}
+	if strings.HasPrefix(domain, "*.") {
+		return nil, "", fmt.Errorf("自签证书不支持泛域名")
+	}
+	if ip := net.ParseIP(domain); ip == nil && !validDomain(domain) {
+		return nil, "", fmt.Errorf("域名格式无效：%s", domain)
+	}
+	lp := panelPaths()
+	saveDir := filepath.Join(lp.CertDirs[0], domain)
+	certFile := filepath.Join(saveDir, "fullchain.pem")
+	keyFile := filepath.Join(saveDir, "privkey.pem")
+	// 该域名已有 CA 证书时不许覆盖：自签证书会让原来走公开信任的入站全断。
+	if info := readCertInfo(certFile); info != nil && !info.selfSigned {
+		return nil, "", fmt.Errorf("%s 已有 CA 签发的证书，先删掉它再生成自签证书", domain)
+	}
+	if err := os.MkdirAll(saveDir, 0755); err != nil {
+		return nil, "", err
+	}
+	certPEM, keyPEM, err := generateSelfSignedForDomain(domain)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := writeFileAtomic(certFile, certPEM, 0644); err != nil {
+		return nil, "", err
+	}
+	if err := writeFileAtomic(keyFile, keyPEM, 0600); err != nil {
+		return nil, "", err
+	}
+	_ = os.Chmod(keyFile, 0600)
+	log := fmt.Sprintf("已生成自签证书：%s（10 年，有效期至 %s）\n只给 hysteria2 / TUIC / AnyTLS 用，入站「更换证书」里选它即可。",
+		domain, time.Now().AddDate(10, 0, 0).Format("2006-01-02"))
+	item := certByDomain(domain)
+	if item == nil {
+		item = &certItem{Domain: domain, Dir: saveDir,
+			CertPath: certFile, KeyPath: keyFile, HasKey: true}
+	}
+	return item, log, nil
+}
 
 func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 	lp := panelPaths()

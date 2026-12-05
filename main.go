@@ -79,7 +79,8 @@ func main() {
 	}
 
 	setPublicIPOverride(*publicIP)
-	go hostPublicIP() // 预热探测，别让首个请求阻塞
+	go hostPublicIP()       // 预热探测，别让首个请求阻塞
+	go refreshRemarkEmoji() // 链接备注的国旗按服务器国家码刷新（查不到保持 🌐）
 	if err := prepareHost(); err != nil {
 		log.Fatal(err)
 	}

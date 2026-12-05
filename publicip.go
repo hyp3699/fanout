@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
 	"os/exec"
 	"strings"
@@ -78,6 +79,78 @@ func probePublicIP() string {
 		}
 	}
 	return ""
+}
+
+// geoipSources 是查服务器国家码的接口（与脚本 generate_vars 的三源一致），
+// 返回的 JSON 里 country_code（api.ip.sb / ipapi.co）或 country（ipinfo.io）。
+var geoipSources = []string{
+	"https://api.ip.sb/geoip",
+	"https://ipapi.co/json/",
+	"https://ipinfo.io/json",
+}
+
+var (
+	geoipMu    sync.Mutex
+	geoipCache string
+	geoipAt    time.Time
+)
+
+const geoipTTL = 24 * time.Hour
+
+// probeCountryCodeFunc 查一次服务器国家码（单测可替换）；查不到返回 ""。
+var probeCountryCodeFunc = probeCountryCode
+
+// probeCountryCode 逐个问 geoip 接口，拿到第一个合法的两字母国家码就返回。
+func probeCountryCode() string {
+	for _, url := range geoipSources {
+		// 必须从母机探：落在隧道里会拿到那条出口的国家，分享链接的国旗就全错了
+		out, err := cmdOutput(exec.Command("curl", "-s", "--max-time", "5", url))
+		if err != nil {
+			continue
+		}
+		var g struct {
+			CountryCode string `json:"country_code"`
+			Country     string `json:"country"`
+		}
+		if err := json.Unmarshal(out, &g); err != nil {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(g.CountryCode))
+		if code == "" {
+			code = strings.ToUpper(strings.TrimSpace(g.Country))
+		}
+		if flagOf(code) != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+// hostCountryCode 返回母机所在的国家码（带 24 小时缓存）；查不到返回 ""。
+func hostCountryCode() string {
+	geoipMu.Lock()
+	if geoipCache != "" && time.Since(geoipAt) < geoipTTL {
+		code := geoipCache
+		geoipMu.Unlock()
+		return code
+	}
+	geoipMu.Unlock()
+	code := probeCountryCodeFunc()
+	geoipMu.Lock()
+	geoipCache = code
+	geoipAt = time.Now()
+	geoipMu.Unlock()
+	return code
+}
+
+// refreshRemarkEmoji 按服务器国家码刷新链接备注前的国旗：
+// 查到就换成该国国旗，查不到保持原来的 🌐。启动时后台跑一次，
+// 探测慢也不阻塞启动；国家码一天只查一次（hostCountryCode 的缓存）。
+// 已建入站的旧链接不动（备注还是 🌐），只影响之后新建的链接。
+func refreshRemarkEmoji() {
+	if flag := flagOf(hostCountryCode()); flag != "" {
+		nodeRemarkEmoji = flag
+	}
 }
 
 // localIPAddrs 是 net.InterfaceAddrs 的薄包装，单测可替换成假网卡数据。

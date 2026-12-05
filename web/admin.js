@@ -67,8 +67,22 @@ function measured(n){
 }
 function shortDate(s){ return (s || '').slice(0, 16).replace('T', ' '); }
 
+// 确认弹窗（v1.5.18）：原生 window.confirm 在手机浅色模式下是白底，
+// 改成面板自己的深色弹窗（复用 .modal/.sheet，与续期弹窗同款尺寸逻辑）。
+// 返回 Promise<boolean>，调用处必须 await；漏 await 会导致不经确认直接执行。
+// 没有弹窗 DOM 时（极少数情况下）回退原生 confirm。
+let cfResolve = null;
 function confirmBox(text){
-  return window.confirm(text);
+  const box = $('#confirmbox');
+  const txt = $('#cfText');
+  if(!box || !txt) return Promise.resolve(window.confirm(text));
+  txt.textContent = text;
+  openModal('confirmbox');
+  return new Promise(res => { cfResolve = res; });
+}
+function cfDone(val){
+  closeModal('confirmbox');
+  if(cfResolve){ const r = cfResolve; cfResolve = null; r(val); }
 }
 
 // ---- 标签页 ----
@@ -278,9 +292,9 @@ async function deleteNodeUI(file){
   const msg = '确定删除 ' + file + '？\n配置文件、链接、端口放行会一起清掉'
     + (n && n.quick ? '，临时隧道服务也会停掉' : '')
     + (hasCDN ? '。\n该入站有 CDN（' + n.cdn_domains.join('、') + '），确定后还会问要不要删 DNS。' : '。');
-  if(!confirmBox(msg)) return;
+  if(!(await confirmBox(msg))) return;
   let removeCDN = false;
-  if(hasCDN) removeCDN = confirmBox('同时删除 Cloudflare 上的回源规则和 DNS 记录？');
+  if(hasCDN) removeCDN = await confirmBox('同时删除 Cloudflare 上的回源规则和 DNS 记录？');
   const d = await postJSON('/api/nodes/delete', {file: file, remove_cdn: removeCDN});
   if(d.error) return toast(d.error, true);
   toast('已删除 ' + file);
@@ -445,14 +459,14 @@ function bindNodeSheet(n){
   };
 
   document.querySelectorAll('#nodebody [data-cred]').forEach(b => {
-    b.onclick = () => {
-      if(!confirmBox('把 ' + b.dataset.cred + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。')) return;
+    b.onclick = async () => {
+      if(!(await confirmBox('把 ' + b.dataset.cred + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。'))) return;
       run('/api/nodes/cred', {file: file, user: b.dataset.cred}, '已换新凭据');
     };
   });
   const all = document.querySelector('#nodebody [data-credall]');
-  if(all) all.onclick = () => {
-    if(!confirmBox('把这个入站所有用户的凭据都换一遍？')) return;
+  if(all) all.onclick = async () => {
+    if(!(await confirmBox('把这个入站所有用户的凭据都换一遍？'))) return;
     (n.users || []).reduce((p, u) => p.then(() =>
       postJSON('/api/nodes/cred', {file: file, user: u.name})), Promise.resolve())
       .then(() => { toast('凭据已全部换新'); openNodeSheet(file); loadNodes(true); });
@@ -473,13 +487,13 @@ function bindNodeSheet(n){
     if(!min || !max) return toast('起始和结束端口都要填', true);
     run('/api/nodes/hy2', {file, action: 'hop_on', min_port: min, max_port: max}, '端口跳跃已开启');
   };
-  if($('#nHopOff')) $('#nHopOff').onclick = () => {
-    if(!confirmBox('关闭端口跳跃？')) return;
+  if($('#nHopOff')) $('#nHopOff').onclick = async () => {
+    if(!(await confirmBox('关闭端口跳跃？'))) return;
     run('/api/nodes/hy2', {file, action: 'hop_off'}, '端口跳跃已关闭');
   };
   if($('#nObfsOn')) $('#nObfsOn').onclick = () => run('/api/nodes/hy2', {file, action: 'obfs_on'}, 'Gecko 混淆已开启');
-  if($('#nObfsOff')) $('#nObfsOff').onclick = () => {
-    if(!confirmBox('关闭 Gecko 混淆？')) return;
+  if($('#nObfsOff')) $('#nObfsOff').onclick = async () => {
+    if(!(await confirmBox('关闭 Gecko 混淆？'))) return;
     run('/api/nodes/hy2', {file, action: 'obfs_off'}, 'Gecko 混淆已关闭');
   };
   document.querySelectorAll('#nodebody [data-ulimit]').forEach(b => {
@@ -489,15 +503,15 @@ function bindNodeSheet(n){
   if($('#nTunOpen')) $('#nTunOpen').onclick = () => openTunBox(n);
   if($('#nCertChange')) $('#nCertChange').onclick = () => openNodeCertBox(file);
   if($('#nCertUnbind')) $('#nCertUnbind').onclick = async () => {
-    if(!confirmBox(nodeCertUnbindText(n))) return;
+    if(!(await confirmBox(nodeCertUnbindText(n)))) return;
     const d = await postJSON('/api/nodes/cert', {file, action: 'unbind'});
     if(d.error) return toast(d.error, true);
     toast('证书已解绑');
     openNodeSheet(file); loadNodes(true);
   };
-  if($('#nEncToggle')) $('#nEncToggle').onclick = () => {
+  if($('#nEncToggle')) $('#nEncToggle').onclick = async () => {
     if(n.enc_on){
-      if(!confirmBox('关闭 VLESS 加密？链接会换回 encryption=none，已经连上的客户端要重新导入。')) return;
+      if(!(await confirmBox('关闭 VLESS 加密？链接会换回 encryption=none，已经连上的客户端要重新导入。'))) return;
       run('/api/nodes/enc', {file, action: 'off'}, 'VLESS 加密已关闭');
     } else {
       run('/api/nodes/enc', {file, action: 'on'}, 'VLESS 加密已开启');
@@ -516,19 +530,19 @@ function bindNodeSheet(n){
     openNodeSheet(file); loadNodes(true);
   };
   if($('#nQuickStart')) $('#nQuickStart').onclick = () => quickCall('start', '临时隧道已启动');
-  if($('#nQuickStop')) $('#nQuickStop').onclick = () => {
-    if(!confirmBox('停止临时隧道？进程会退出，链接从订阅里拿掉，数据保留。')) return;
+  if($('#nQuickStop')) $('#nQuickStop').onclick = async () => {
+    if(!(await confirmBox('停止临时隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
     quickCall('stop', '临时隧道已停止');
   };
-  if($('#nQuickCreds')) $('#nQuickCreds').onclick = () => {
-    if(!confirmBox('重置 UUID 和 WS 路径？已经连上的客户端要重新导入。')) return;
+  if($('#nQuickCreds')) $('#nQuickCreds').onclick = async () => {
+    if(!(await confirmBox('重置 UUID 和 WS 路径？已经连上的客户端要重新导入。'))) return;
     quickCall('reset_creds', '凭据已重置');
   };
   document.querySelectorAll('#nodebody [data-qswitch]').forEach(b => {
-    b.onclick = () => {
+    b.onclick = async () => {
       const target = b.dataset.qswitch;
-      if(!confirmBox('把临时隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变。'
-        + '\n（CF 临时隧道只支持 WebSocket，XHTTP 会不通）')) return;
+      if(!(await confirmBox('把临时隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变。'
+        + '\n（CF 临时隧道只支持 WebSocket，XHTTP 会不通）'))) return;
       quickSwitch(target);
     };
   });
@@ -578,9 +592,9 @@ function openCDNBox(n){
 function bindCDNBox(n){
   const file = n.file;
   document.querySelectorAll('#cdnbody [data-delcdn]').forEach(b => {
-    b.onclick = () => {
+    b.onclick = async () => {
       const dom = b.dataset.delcdn;
-      if(!confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。')) return;
+      if(!(await confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。'))) return;
       nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cfOnceBody('nCDN')), 'CDN 已删除', file);
     };
   });
@@ -648,8 +662,11 @@ function nodeCertBoxHTML(opts){
     } else {
       inner = (t.certs || []).map(c => {
         const label = c.label || c.domain;
-        const checked = cur && ((t.type === 'self' && cur.kind === 'self')
-          || (t.type !== 'self' && cur.domain === c.domain));
+        // 自签组：共享证书那项的值是 "self"，当前域名是 "自签证书"；
+        // 指定域名的自签证书按域名对。其他组按域名对。
+        const checked = cur && (t.type === 'self'
+          ? (cur.kind === 'self' && (c.domain === 'self' ? cur.domain === '自签证书' : cur.domain === c.domain))
+          : (t.type !== 'self' && cur.domain === c.domain));
         return '<label class="chk" style="margin-bottom:8px"><input type="radio" name="ncCert" value="' + esc(c.domain) + '"' + (checked ? ' checked' : '') + '> ' + esc(label) + ' <span class="dim">剩 ' + c.days + ' 天</span></label>';
       }).join('');
     }
@@ -708,6 +725,7 @@ function comboFind(proto, transport, security){
 function comboSecurityTitle(proto){
   if(proto === 'shadowsocks') return '加密方法';
   if(proto === 'shadowtls') return '版本';
+  if(proto === 'snell') return '模式';
   return '安全';
 }
 function comboSecurityLabel(sec){
@@ -728,6 +746,7 @@ function openNodeCreate(){
   $('#ncHandshake').value = '';
   $('#ncPort').value = '';
   fillCertSelect('#ncDomain');
+  ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
   updateComboProto();
   openModal('nodecreate');
 }
@@ -754,25 +773,37 @@ function updateComboTransport(){
 }
 
 // 按当前组合显示/隐藏条件字段：Reality 伪装域名、证书域名、自签证书提示、握手域名。
+var ncCertKindShown = '';
 function updateComboFields(){
   const c = comboFind($('#ncProto').value, $('#ncTransport').value, $('#ncSecurity').value) || {};
   $('#ncSNIWrap').hidden = !c.needs_sni;
   $('#ncHSWrap').hidden = !c.needs_hs;
   $('#ncTLSWrap').hidden = !(c.cert === 'domain' || c.cert === 'self');
-  $('#ncDomainWrap').hidden = (c.cert !== 'domain');
-  $('#ncSelfCertNote').hidden = (c.cert !== 'self');
+  // v1.5.18：自签类入站（hy2/tuic/anytls）创建时也能选域名/IP 证书：
+  // 证书下拉第一项是自签证书（自动生成），后面是已有的域名/IP 证书。
+  // 证书种类变了才重建下拉，免得切传输时把用户刚选的证书重置掉。
+  const certKind = c.cert || 'none';
+  if(certKind !== ncCertKindShown){
+    ncCertKindShown = certKind;
+    fillCertSelect('#ncDomain', certKind === 'self');
+  }
+  $('#ncDomainWrap').hidden = !(certKind === 'domain' || certKind === 'self');
+  $('#ncDomainLabel').textContent = certKind === 'self' ? '证书' : '证书域名';
   const note = $('#ncComboNote');
   if(c.note){ note.hidden = false; note.textContent = c.note; }
   else { note.hidden = true; note.textContent = ''; }
 }
 
-function fillCertSelect(sel){
+function fillCertSelect(sel, includeSelf){
   const el = $(sel);
   if(!el) return;
   const list = nodesState.cert_domains || [];
-  el.innerHTML = list.length
+  let html = '';
+  if(includeSelf) html += '<option value="">自签证书（自动生成）</option>';
+  html += list.length
     ? list.map(d => '<option>' + esc(d) + '</option>').join('')
     : '<option value="">（还没有域名证书，先去「Nginx与证书」申请）</option>';
+  el.innerHTML = html;
 }
 
 async function openSubAdd(){
@@ -889,7 +920,7 @@ document.addEventListener('click', async e => {
     path: '重置 ' + name + ' 的订阅路径？旧订阅地址会失效。',
     delete: '删除用户 ' + name + '？'
   }[act];
-  if(!ask || !confirmBox(ask)) return;
+  if(!ask || !(await confirmBox(ask))) return;
   const all = document.querySelectorAll('#submgr [data-smact]');
   all.forEach(b => b.disabled = true);
   let d;
@@ -1091,7 +1122,7 @@ async function renameCred(id){
 async function deleteCred(id){
   const name = credDisplayName(id);
   const msg = '删除凭证「' + name + '」？\n用它作默认的域名将不再有默认凭证，续期时需要重新选择。';
-  if(!confirmBox(msg)) return;
+  if(!(await confirmBox(msg))) return;
   const d = await postJSON('/api/cf/creds', {action: 'delete', id});
   if(d.error) return toast(d.error, true);
   toast('已删除');
@@ -1160,7 +1191,7 @@ async function submitRenew(){
     if(!$('#rnAdd').hidden) return submitRenewAdd();
     return toast('先选一个凭证', true);
   }
-  if(!confirmBox('立即续期证书 ' + rnDomain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。')) return;
+  if(!(await confirmBox('立即续期证书 ' + rnDomain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。'))) return;
   btn.disabled = true; btn.textContent = '续期中…';
   const body = {domain: rnDomain};
   if(sel.value) body.cred_id = sel.value;
@@ -1211,7 +1242,7 @@ document.addEventListener('click', async e => {
   if(btn.dataset.gact === 'del'){
     const card = btn.closest('[data-site]');
     const name = card.dataset.site;
-    if(!confirmBox('删除 ' + name + '？文件会挪进回收目录，nginx -t 不过会自动还原。')) return;
+    if(!(await confirmBox('删除 ' + name + '？文件会挪进回收目录，nginx -t 不过会自动还原。'))) return;
     const d = await postJSON('/api/nginx/delete', {name, user_site: card.dataset.usersite === '1'});
     if(d.error) return toast(d.error, true);
     toast('已删除'); loadInfra();
@@ -1233,8 +1264,8 @@ document.addEventListener('click', async e => {
   if(btn.dataset.cact === 'del'){
     const card = btn.closest('[data-cert]');
     const domain = card.dataset.cert;
-    if(!confirmBox('删除证书 ' + domain + '？\n目录会挪进回收目录；被入站/站点用着的会拒绝删除。')) return;
-    const delDNS = confirmBox('同时删除 Cloudflare 上这个域名的 DNS 记录？');
+    if(!(await confirmBox('删除证书 ' + domain + '？\n目录会挪进回收目录；被入站/站点用着的会拒绝删除。'))) return;
+    const delDNS = await confirmBox('同时删除 Cloudflare 上这个域名的 DNS 记录？');
     const d = await postJSON('/api/certs/delete', {domain, delete_dns: delDNS});
     if(d.error) return toast(d.error, true);
     toast(d.note || '已删除'); loadInfra(); loadNodes(true);
@@ -1340,11 +1371,15 @@ function syncCertMode(){
   $('#ciGlobWrap').hidden = auth !== 'global';
   // 模式、Cloudflare 域名、前缀、泛域名都只对域名证书有意义：
   // 选 IP 证书时整个域名区隐藏，切回域名证书时再恢复显示。
-  $('#ciDomWrap').hidden = ip || !ready;
+  // 自签证书（self）不用凭证、不用 Cloudflare 域名，只填一个域名。
   const m = $('#ciMode').value;
+  const selfMode = m === 'self';
+  $('#ciCredWrap').hidden = ip || named || ready || selfMode;
+  $('#ciDomWrap').hidden = ip || !ready || selfMode;
   $('#ciPrefixWrap').hidden = ip || m !== 'sub';
   $('#ciWildWrap').hidden = ip || m !== 'origin_ca';
-  $('#ciGo').disabled = !(ip || ready);
+  $('#ciSelfWrap').hidden = !selfMode;
+  $('#ciGo').disabled = !(ip || ready || selfMode);
   // 选了命名凭证时用该凭证拉域名
   if(named && ciCredLoadedFor !== sel){
     ciCredLoadedFor = sel;
@@ -1411,6 +1446,7 @@ function openCertIssue(){
   $('#ciName').value = '';
   $('#ciPrefix').value = '';
   $('#ciWild').checked = false;
+  $('#ciSelfDomain').value = '';
   $('#ciLog').value = '';
   $('#ciLog').hidden = true;
   ciReset();
@@ -1423,13 +1459,22 @@ async function submitCertIssue(){
   const old = btn.textContent;
   btn.textContent = '申请中…（可能要 1-2 分钟）';
   const credSel = ciCredVal();
-  const d = await postJSON('/api/certs/issue', Object.assign({
-    zone: $('#ciZone').value,
-    mode: $('#ciAuth').value === 'ip' ? 'ip' : $('#ciMode').value,
-    prefix: $('#ciPrefix').value.trim(),
-    wildcard: $('#ciWild').checked,
-    ip: $('#ciIP').value
-  }, $('#ciAuth').value === 'ip' ? {} : (credSel !== '' && credSel !== '__once' ? {cred_id: credSel} : cfOnceBody('ci'))));
+  // 自签证书：只传 mode + domain，不用凭证、不用 Cloudflare 域名。
+  let reqBody;
+  if($('#ciMode').value === 'self' && $('#ciAuth').value !== 'ip'){
+    const domain = $('#ciSelfDomain').value.trim();
+    if(!domain){ btn.disabled = false; btn.textContent = old; return toast('先填域名', true); }
+    reqBody = {mode: 'self', domain};
+  } else {
+    reqBody = Object.assign({
+      zone: $('#ciZone').value,
+      mode: $('#ciAuth').value === 'ip' ? 'ip' : $('#ciMode').value,
+      prefix: $('#ciPrefix').value.trim(),
+      wildcard: $('#ciWild').checked,
+      ip: $('#ciIP').value
+    }, $('#ciAuth').value === 'ip' ? {} : (credSel !== '' && credSel !== '__once' ? {cred_id: credSel} : cfOnceBody('ci')));
+  }
+  const d = await postJSON('/api/certs/issue', reqBody);
   btn.disabled = false;
   btn.textContent = old;
   if(!d.error) clearCFOnce('ci');
@@ -1547,8 +1592,8 @@ document.addEventListener('click', async e => {
     $('#logcopy').onclick = () => copy($('#logtext').value);
     return openModal('logbox');
   }
-  if(act === 'stop' && !confirmBox('停止 ' + unit + '？所有节点会断开。')) return;
-  if(act === 'restart' && !confirmBox('重启 ' + unit + '？所有节点会断一下。')) return;
+  if(act === 'stop' && !(await confirmBox('停止 ' + unit + '？所有节点会断开。'))) return;
+  if(act === 'restart' && !(await confirmBox('重启 ' + unit + '？所有节点会断一下。'))) return;
   const d = await postJSON('/api/system/service', {unit, action: act});
   if(d.error) return toast(d.error, true);
   toast(unit + ' ' + act + ' 完成');
@@ -1664,7 +1709,7 @@ function openFwManage(port){
   fwBindIPModeForm('fwm');
   fwSetCDNWarn('fwm', cdn);
   const closeOne = async (proto) => {
-    if(!confirmBox('关闭端口 ' + port + ' 的 ' + proto.toUpperCase() + ' 放行？')) return;
+    if(!(await confirmBox('关闭端口 ' + port + ' 的 ' + proto.toUpperCase() + ' 放行？'))) return;
     const d = await postJSON('/api/firewall', {action: 'close', port, proto});
     if(d.error) return toast(d.error, true);
     toast('已关闭 ' + port + '/' + proto);
@@ -1752,6 +1797,12 @@ document.addEventListener('click', e => {
 // ================= 初始化 =================
 
 function initAdmin(){
+  // 确认弹窗的按钮：确定 / 取消；点遮罩也算取消（覆盖 app.js 里给全部
+  // .modal 设的通用“点遮罩关闭”，否则关了弹窗 Promise 永远不 resolve）。
+  const cfOk = $('#cfOk'), cfCancel = $('#cfCancel'), cfBox = $('#confirmbox');
+  if(cfOk) cfOk.onclick = () => cfDone(true);
+  if(cfCancel) cfCancel.onclick = () => cfDone(false);
+  if(cfBox) cfBox.onclick = e => { if(e.target === cfBox) cfDone(false); };
   // 顶部标签
   let saved = 'tunnels';
   try{ saved = localStorage.getItem('fanout-tab') || 'tunnels'; }catch(e){}
@@ -1761,7 +1812,7 @@ function initAdmin(){
 
   $('#nodeNew').onclick = openNodeCreate;
   $('#quickNew').onclick = async () => {
-    if(!confirmBox('新建一个 CF 临时隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。')) return;
+    if(!(await confirmBox('新建一个 CF 临时隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。'))) return;
     const btn = $('#quickNew');
     btn.disabled = true;
     const d = await postJSON('/api/nodes/create', {kind: 'cf-quick', quick: true});
@@ -1812,7 +1863,7 @@ function initAdmin(){
   $('#nssave').onclick = submitSite;
   $('#nsdel').onclick = async () => {
     const name = $('#nsname').value;
-    if(!confirmBox('删除 ' + name + '？')) return;
+    if(!(await confirmBox('删除 ' + name + '？'))) return;
     const d = await postJSON('/api/nginx/delete', {name, user_site: $('#nsuser').value === '1'});
     if(d.error) return toast(d.error, true);
     closeModal('ngxsite'); toast('已删除'); loadInfra();

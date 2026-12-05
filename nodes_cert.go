@@ -48,6 +48,12 @@ func nodeCertDomainKind(n *node) (domain, kind string) {
 		return "自签证书", "self"
 	}
 	if self, _, _, err := certInfo(n.CertPath); err == nil && self {
+		// 指定域名的自签证书：目录名就是域名（v1.5.18 申请证书里可生成），
+		// 界面上按域名区分；共享自签证书上面已经返回了。
+		if dir := filepath.Base(filepath.Dir(n.CertPath)); dir != "" && dir != "." &&
+			(net.ParseIP(dir) != nil || validDomain(strings.TrimPrefix(dir, "*."))) {
+			return dir, "self"
+		}
 		return "自签证书", "self"
 	}
 	dir := filepath.Base(filepath.Dir(n.CertPath))
@@ -132,7 +138,8 @@ func nodeCertOptions(file string) (map[string]any, error) {
 	if n.CertDomain != "" {
 		days := 0
 		if n.CertKind == "self" {
-			days, _ = certDaysLeft(panelPaths().SelfCert)
+			// 自签证书可能是共享的，也可能是指定域名的：按当前证书文件读天数。
+			days, _ = certDaysLeft(n.CertPath)
 		} else if c := certByDomain(n.CertDomain); c != nil {
 			days = c.Days
 		}
@@ -159,6 +166,13 @@ func nodeCertOptions(file string) (map[string]any, error) {
 	if selfAvailable {
 		days, notAfter := certDaysLeft(panelPaths().SelfCert)
 		selfCerts = append(selfCerts, nodeCertOptionItem{Domain: "self", Label: "自签证书", Days: days, NotAfter: notAfter})
+		// 指定域名的自签证书（v1.5.18 申请证书里可生成）：也列出来，按域名区分。
+		for _, c := range listCerts() {
+			if !c.SelfSign {
+				continue
+			}
+			selfCerts = append(selfCerts, nodeCertOptionItem{Domain: c.Domain, Label: c.Domain + "（自签）", Days: c.Days, NotAfter: c.NotAfter})
+		}
 	} else if eligible {
 		selfReason = "该入站的客户端会校验证书，自签证书无法通过验证（仅 hysteria2 / TUIC / AnyTLS 支持自签证书指纹校验）"
 	} else {
@@ -227,14 +241,20 @@ func setNodeCert(file, domain string) (*node, error) {
 		}
 		certPath, keyPath = c, k
 	} else {
-		if certByDomain(domain) == nil {
+		c := certByDomain(domain)
+		if c == nil {
 			return nil, fmt.Errorf("没有找到 %s 的证书", domain)
 		}
-		c, k := certPathsFor(domain)
-		if !pathExists(c) || !pathExists(k) {
-			return nil, fmt.Errorf("没有找到 %s 的证书文件（%s），请先在「证书」里申请", domain, c)
+		// 自签证书只在 hysteria2 / TUIC / AnyTLS 上能用：域名证书组里
+		// 不会列它，但直接调接口也要拦住，别让 VLESS/VMess 入站绑上。
+		if c.SelfSign && !nodeCertSelfAllowed(n) {
+			return nil, fmt.Errorf("该入站的客户端会校验证书，自签证书无法通过验证（仅 hysteria2 / TUIC / AnyTLS 支持自签证书指纹校验）")
 		}
-		certPath, keyPath, sni = c, k, domain
+		cp, kp := certPathsFor(domain)
+		if !pathExists(cp) || !pathExists(kp) {
+			return nil, fmt.Errorf("没有找到 %s 的证书文件（%s），请先在「证书」里申请", domain, cp)
+		}
+		certPath, keyPath, sni = cp, kp, domain
 	}
 	ib := firstInbound(doc)
 	if ib == nil {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -133,6 +135,32 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 	if ib == nil {
 		return "", fmt.Errorf("入站配置为空")
 	}
+	// Snell 入站没有 users 数组：轮换的是顶层共享 psk（base64 32 字节），
+	// 传进来的 value 不用（UUID 不是合法的 psk）。
+	if str(ib["type"]) == "snell" {
+		old := str(ib["psk"])
+		if old == "" {
+			return "", fmt.Errorf("Snell 入站没有 psk")
+		}
+		pskBytes := make([]byte, 32)
+		if _, err := rand.Read(pskBytes); err != nil {
+			return "", err
+		}
+		newVal := base64.StdEncoding.EncodeToString(pskBytes)
+		ib["psk"] = newVal
+		if err := saveNodeDoc(file, doc); err != nil {
+			return "", err
+		}
+		urlFile := nodeURLFile(n)
+		if blob, err := os.ReadFile(urlFile); err == nil {
+			body := rewriteCredInText(string(blob), old, newVal, map[string]any{})
+			_ = writeFileAtomic(urlFile, []byte(body), 0644)
+		}
+		_ = rebuildSubFile()
+		_ = refreshUserSubs()
+		_ = applySingboxReload()
+		return newVal, nil
+	}
 	users := inboundUserMaps(ib)
 	if len(users) == 0 {
 		return "", fmt.Errorf("这个入站还没有用户")
@@ -217,7 +245,7 @@ func rewriteCredInText(text, old, newVal string, user map[string]any) string {
 				strings.HasPrefix(line, "naive+quic://"+username+":"+old+"@")) {
 			line = strings.Replace(line, username+":"+old+"@", username+":"+newVal+"@", 1)
 		} else {
-			for _, scheme := range []string{"vless", "hysteria2", "anytls", "trojan", "socks", "hy2"} {
+			for _, scheme := range []string{"vless", "hysteria2", "anytls", "trojan", "socks", "hy2", "snell"} {
 				if strings.HasPrefix(line, scheme+"://"+old+"@") {
 					line = strings.Replace(line, scheme+"://"+old+"@", scheme+"://"+newVal+"@", 1)
 					break

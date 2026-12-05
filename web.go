@@ -45,6 +45,7 @@ const indexTemplate = `<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>fanout</title>
 <style>{{CSS}}</style>
 <style>{{CSS2}}</style>
@@ -489,8 +490,7 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
       <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">
-        <label class="field" id="ncDomainWrap"><span>证书域名</span><select id="ncDomain"></select></label>
-        <div class="hintline" id="ncSelfCertNote" hidden>证书：自签证书（自动生成）</div>
+        <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
       </div>
     </div>
     <div class="foot">
@@ -735,10 +735,15 @@ const indexTemplate = `<!DOCTYPE html>
             <option value="sub" selected>子域名前缀</option>
             <option value="wildcard">泛域名</option>
             <option value="origin_ca">Cloudflare Origin CA（15 年）</option>
+            <option value="self">自签证书（10 年）</option>
           </select></label>
         <label class="field"><span>Cloudflare 域名</span><select id="ciZone"></select></label>
         <label class="field" id="ciPrefixWrap"><span>前缀</span><input id="ciPrefix" type="text" placeholder="node"></label>
         <label class="chk" id="ciWildWrap" style="margin-bottom:12px"><input type="checkbox" id="ciWild"> 泛域名</label>
+      </div>
+      <div id="ciSelfWrap" hidden>
+        <label class="field"><span>域名</span><input id="ciSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="node.example.com"></label>
+        <div class="hintline">自签证书只给 hysteria2 / TUIC / AnyTLS 用（链接走 insecure + 指纹校验），VLESS / VMess 客户端不认；不用 Cloudflare 凭证。</div>
       </div>
       <textarea id="ciLog" class="code" spellcheck="false" hidden></textarea>
     </div>
@@ -859,6 +864,17 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body"><textarea id="logtext" class="code" spellcheck="false" readonly></textarea></div>
+  </div>
+</div>
+
+<div class="modal" id="confirmbox">
+  <div class="sheet">
+    <div class="body"><div id="cfText" style="white-space:pre-wrap"></div></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="cfCancel">取消</button>
+      <button class="primary" id="cfOk">确定</button>
+    </div>
   </div>
 </div>
 

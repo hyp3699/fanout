@@ -54,6 +54,8 @@ type node struct {
 	CertPath  string `json:"cert_path,omitempty"`
 	KeyPath   string `json:"key_path,omitempty"`
 	Method    string `json:"method,omitempty"`
+	Psk       string `json:"psk,omitempty"`        // Snell：顶层共享密钥（没有 users 数组）
+	SnellMode string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
 
 	// 证书绑定（节点入站管理“添加证书”用，见 nodes_cert.go）
 	CertDomain   string `json:"cert_domain"`   // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
@@ -91,7 +93,7 @@ var nodeKinds = []string{
 	"trojan-tcp", "trojan-tcp-tls", "trojan-reality", "trojan-ws",
 	"trojan-http", "trojan-http-tls", "trojan-grpc", "trojan-grpc-tls",
 	"trojan-quic-tls", "trojan-httpupgrade", "trojan-httpupgrade-tls", "trojan-xhttp",
-	"shadowsocks", "shadowtls",
+	"shadowsocks", "shadowtls", "snell",
 }
 
 // nodeKindInfo 描述一种入站：文件前缀、tag 前缀、协议、默认自签证书。
@@ -152,6 +154,8 @@ var nodeKindInfos = map[string]nodeKindInfo{
 	"trojan-xhttp":           {"trojan-xhttp", "trojan-xhttp", "trojan-xhttp-user", "trojan", "tcp", "optional"},
 	"shadowsocks":            {"shadowsocks", "shadowsocks", "shadowsocks-user", "shadowsocks", "tcp", "none"},
 	"shadowtls":              {"shadowtls", "shadowtls", "shadowtls-user", "shadowtls", "tcp", "none"},
+	// Snell 只做 v6：没有 users 数组，psk 是顶层共享密钥。
+	"snell": {"snell", "snell", "snell-user", "snell", "tcp", "none"},
 }
 
 // knownNodeFile 判断文件名是不是脚本会建的入站文件（config.json 等不算）。
@@ -259,6 +263,15 @@ func describeNode(file string, doc map[string]any) *node {
 			continue
 		}
 		n.Users = append(n.Users, nu)
+	}
+	// Snell 入站没有 users 数组：psk 是顶层共享密钥，界面上合成一个用户
+	// （名字按 UserBase+编号），换凭据 / 链接都走这个合成用户。
+	if n.Protocol == "snell" {
+		n.Psk = str(ib["psk"])
+		n.SnellMode = str(ib["mode"])
+		if n.Psk != "" {
+			n.Users = []nodeUser{{Name: fmt.Sprintf("%s%d", nodeKindInfos["snell"].UserBase, number), Password: n.Psk}}
+		}
 	}
 	if tr := obj(ib["transport"]); tr != nil {
 		n.Transport = str(tr["type"])
@@ -552,11 +565,20 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	useTLS := false
 	switch info.TLS {
 	case "self":
-		c, k, err := ensureSelfSignedCert()
-		if err != nil {
-			return nil, user, err
+		// v1.5.18：hy2/tuic/anytls 创建时也能选域名/IP 证书（不填就用共享自签证书）。
+		if strings.TrimSpace(spec.Domain) != "" {
+			c, k := certPathsFor(spec.Domain)
+			if !pathExists(c) || !pathExists(k) {
+				return nil, user, fmt.Errorf("没有找到 %s 的证书（%s），请先在「证书」里申请", spec.Domain, c)
+			}
+			certPath, keyPath, sni, useTLS = c, k, spec.Domain, true
+		} else {
+			c, k, err := ensureSelfSignedCert()
+			if err != nil {
+				return nil, user, err
+			}
+			certPath, keyPath, useTLS = c, k, true
 		}
-		certPath, keyPath, useTLS = c, k, true
 	case "domain":
 		if !validDomain(spec.Domain) {
 			return nil, user, fmt.Errorf("这类入站必须有域名证书，请先在「证书」里申请，或选择一个已有证书的域名")
@@ -632,18 +654,27 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		ib["ignore_client_bandwidth"] = false
 		ib["masquerade"] = "https://bing.com"
 		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
-		ib["tls"] = map[string]any{
+		tlsHy2 := map[string]any{
 			"enabled": true, "alpn": []any{"h3"},
 			"min_version": "1.3", "max_version": "1.3",
 			"certificate_path": certPath, "key_path": keyPath,
 		}
+		// 选了域名/IP 证书时写 server_name，链接里的 sni 才对得上（自签时不写，走 insecure+指纹分支）。
+		if sni != "" {
+			tlsHy2["server_name"] = sni
+		}
+		ib["tls"] = tlsHy2
 	case "tuic":
 		ib["users"] = []any{map[string]any{"name": user.Name, "uuid": uuid, "password": password}}
 		ib["congestion_control"] = "bbr"
-		ib["tls"] = map[string]any{
+		tlsTuic := map[string]any{
 			"enabled": true, "alpn": []any{"h3"},
 			"certificate_path": certPath, "key_path": keyPath,
 		}
+		if sni != "" {
+			tlsTuic["server_name"] = sni
+		}
+		ib["tls"] = tlsTuic
 	case "anytls":
 		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
 		ib["padding_scheme"] = []any{
@@ -651,7 +682,11 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			"2=400-500,c,500-1000,c,500-1000", "3=9-9,500-1000",
 			"4=500-1000", "5=500-1000",
 		}
-		ib["tls"] = map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
+		tlsAny := map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
+		if sni != "" {
+			tlsAny["server_name"] = sni
+		}
+		ib["tls"] = tlsAny
 	case "socks5":
 		su := randomAPIKey(15)
 		user = nodeUser{Name: userName, Username: su, Password: password}
@@ -758,6 +793,27 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		ib["password"] = password
 		ib["handshake"] = map[string]any{"server": hs, "server_port": 443}
 		ib["users"] = []any{map[string]any{"name": userName, "password": password}}
+	case "snell":
+		// Snell 只做 v6：v1–v4 入站核心报 unsupported version，
+		// v5 入站能跑但 sing-box 出站与 Throne 都不支持 v5。
+		// 入站没有 users 数组，psk 是顶层字段（带 users 数组初始化会报 bad user key）。
+		mode := strings.TrimSpace(spec.Security)
+		switch mode {
+		case "default", "unshaped", "unsafe-raw":
+		case "":
+			mode = "default"
+		default:
+			return nil, user, fmt.Errorf("不支持的 Snell 模式 %q", mode)
+		}
+		pskBytes := make([]byte, 32)
+		if _, err := rand.Read(pskBytes); err != nil {
+			return nil, user, err
+		}
+		psk := base64.StdEncoding.EncodeToString(pskBytes)
+		user = nodeUser{Name: userName, Password: psk}
+		ib["version"] = 6
+		ib["psk"] = psk
+		ib["mode"] = mode
 	case "vless-tcp", "vless-http", "vless-grpc", "vless-httpupgrade",
 		"vmess-tcp", "vmess-http", "vmess-grpc", "vmess-httpupgrade",
 		"trojan-tcp", "trojan-http", "trojan-grpc", "trojan-httpupgrade",
@@ -1040,6 +1096,12 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 			}
 		}
 	}
+	// 自签证书的链接 SNI：绑了指定域名的自签证书就用那个域名，
+	// 共享自签证书（没写 server_name）才回退到 www.bing.com。
+	selfSNI := n.SNI
+	if selfSNI == "" {
+		selfSNI = "www.bing.com"
+	}
 	remark := nodeLinkRemark(n)
 	eq := urlEscape(remark)
 
@@ -1090,7 +1152,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	case "hysteria2":
 		q := "alpn=h3"
 		if insecure {
-			q = "insecure=1&sni=www.bing.com&pinSHA256=" + fingerprint + "&alpn=h3"
+			q = "insecure=1&sni=" + selfSNI + "&pinSHA256=" + fingerprint + "&alpn=h3"
 		} else if n.SNI != "" {
 			q = "sni=" + n.SNI + "&alpn=h3"
 		}
@@ -1098,7 +1160,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	case "tuic":
 		q := "congestion_control=bbr&udp_relay_mode=native&alpn=h3"
 		if insecure {
-			q = "insecure=1&sni=www.bing.com&congestion_control=bbr&udp_relay_mode=native&alpn=h3"
+			q = "insecure=1&sni=" + selfSNI + "&congestion_control=bbr&udp_relay_mode=native&alpn=h3"
 		} else if n.SNI != "" {
 			q = "sni=" + n.SNI + "&congestion_control=bbr&udp_relay_mode=native&alpn=h3"
 		}
@@ -1106,7 +1168,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	case "anytls":
 		q := ""
 		if insecure {
-			q = "insecure=1&sni=www.bing.com&pinSHA256=" + fingerprint
+			q = "insecure=1&sni=" + selfSNI + "&pinSHA256=" + fingerprint
 		} else if n.SNI != "" {
 			q = "sni=" + n.SNI
 		}
@@ -1176,6 +1238,14 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		// 改端口、订阅取凭据才能直接解析。
 		ui := base64.RawURLEncoding.EncodeToString([]byte(n.Method + ":" + user.Password))
 		return []string{fmt.Sprintf("ss://%s@%s:%d#%s", ui, bracketIPv6(host), port, eq)}
+	case "snell":
+		// snell://<psk>@<host>:<port>?version=6&mode=<mode>#<remark>
+		// （Throne 只认 v4/v6，v6 链接同款格式；psk 是合成用户的 Password）。
+		mode := n.SnellMode
+		if mode == "" {
+			mode = "default"
+		}
+		return []string{fmt.Sprintf("snell://%s@%s:%d?version=6&mode=%s#%s", user.Password, bracketIPv6(host), port, mode, eq)}
 	case "shadowtls":
 		q := fmt.Sprintf("version=%d", shadowtlsVersionOf(n))
 		if n.Handshake != "" {
@@ -1392,6 +1462,8 @@ func nodeLinkRemark(n *node) string {
 		return emoji + "shadowsocks"
 	case "shadowtls":
 		return emoji + "shadowtls"
+	case "snell":
+		return emoji + "snell"
 	}
 	return emoji + n.Kind
 }
