@@ -159,8 +159,8 @@ func TestV1518SnellLinksAndRotate(t *testing.T) {
 	if len(links) != 1 {
 		t.Fatalf("Snell 应生成 1 条链接，实际 %v", links)
 	}
-	if !strings.HasPrefix(links[0], "snell://"+user.Password+"@203.0.113.9:21301?version=6&mode=unshaped#") {
-		t.Errorf("Snell 链接格式不对: %s", links[0])
+	if !strings.HasPrefix(links[0], "snell://"+snellLinkPSK(user.Password)+"@203.0.113.9:21301?version=6&mode=unshaped#") {
+		t.Errorf("Snell 链接格式不对（psk 应为 base64url）: %s", links[0])
 	}
 	if !strings.HasSuffix(links[0], "#"+urlEscape("🇯🇵snell")) {
 		t.Errorf("Snell 链接备注应带国旗 🇯🇵snell: %s", links[0])
@@ -183,8 +183,8 @@ func TestV1518SnellLinksAndRotate(t *testing.T) {
 		t.Errorf("轮换后的 psk 应为 base64 32 字节，实际 %q", newVal)
 	}
 	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "snell-1.txt"))
-	if !strings.Contains(string(linkBlob), "snell://"+newVal+"@") {
-		t.Errorf("链接文件里的 psk 没换成新的: %s", linkBlob)
+	if !strings.Contains(string(linkBlob), "snell://"+snellLinkPSK(newVal)+"@") {
+		t.Errorf("链接文件里的 psk 没换成新的（应为 base64url）: %s", linkBlob)
 	}
 
 	// Snell 加用户应直接拒绝

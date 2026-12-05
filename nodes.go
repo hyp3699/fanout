@@ -380,6 +380,24 @@ func fillNodeRuntime(nodes []*node) {
 				}
 			}
 		}
+		// Snell 链接的 psk 是标准 base64，含 +、/、= 会打断 URI 解析
+		// （Throne 导入失败：找不到 server_port 和 psk）：转成 base64url
+		// 形式，只在真改了的时候写回文件（一次修复，之后不再动）。
+		if n.Kind == "snell" && len(links) > 0 {
+			fixed := make([]string, len(links))
+			changed := false
+			for i, l := range links {
+				fixed[i] = fixSnellPSKInLink(l)
+				if fixed[i] != l {
+					changed = true
+				}
+			}
+			if changed {
+				_ = writeNodeLinks(n, fixed)
+				links = fixed
+				corrected = true
+			}
+		}
 		n.Links = links
 	}
 	// 有链接被纠正了路径，订阅文件也跟着重建一次。
@@ -1091,6 +1109,36 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 
 // ---- 生成链接 ----
 
+// snellLinkPSK 把入站顶层 psk（标准 base64）转成链接里用的 base64url 形式。
+// 标准 base64 的 +、/、= 在 URI userinfo 里会打断解析：Throne 把第一个 / 之前
+// 当成 host，既找不到 server_port 也找不到 psk，导入失败。
+// 解不出来（已是 base64url 或手改的陌生值）就原样返回，不破坏现有链接。
+func snellLinkPSK(psk string) string {
+	raw, err := base64.StdEncoding.DecodeString(psk)
+	if err != nil {
+		return psk
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// fixSnellPSKInLink 把一条 snell 链接 userinfo 里的 psk 转成 base64url；
+// 不是 snell 链接、或 psk 已经是 base64url、或解不出来，原样返回。
+func fixSnellPSKInLink(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "snell://") {
+		return line
+	}
+	rest := line[len("snell://"):]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return line
+	}
+	if fixed := snellLinkPSK(rest[:at]); fixed != rest[:at] {
+		return "snell://" + fixed + rest[at:]
+	}
+	return line
+}
+
 // buildNodeLinks 生成一个入站的分享链接（脚本的格式，含自签证书指纹）。
 // shadow 用于给用户生成链接时借用原链接的 Host/SNI（比如 CDN、隧道链接）。
 func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
@@ -1269,7 +1317,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		if mode == "" {
 			mode = "default"
 		}
-		return []string{fmt.Sprintf("snell://%s@%s:%d?version=6&mode=%s#%s", user.Password, bracketIPv6(host), port, mode, eq)}
+		return []string{fmt.Sprintf("snell://%s@%s:%d?version=6&mode=%s#%s", snellLinkPSK(user.Password), bracketIPv6(host), port, mode, eq)}
 	case "shadowtls":
 		q := fmt.Sprintf("version=%d", shadowtlsVersionOf(n))
 		if n.Handshake != "" {

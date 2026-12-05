@@ -244,8 +244,17 @@ func rewriteCredInText(text, old, newVal string, user map[string]any) string {
 				strings.HasPrefix(line, "naive+https://"+username+":"+old+"@") ||
 				strings.HasPrefix(line, "naive+quic://"+username+":"+old+"@")) {
 			line = strings.Replace(line, username+":"+old+"@", username+":"+newVal+"@", 1)
+		} else if strings.HasPrefix(line, "snell://") {
+			// Snell 链接里的 psk 是 base64url 形式，配置里是标准 base64：
+			// 老链接（标准 base64）和新链接（base64url）两种写法都要认，
+			// 替换后一律写 base64url。
+			if strings.HasPrefix(line, "snell://"+old+"@") {
+				line = strings.Replace(line, "snell://"+old+"@", "snell://"+snellLinkPSK(newVal)+"@", 1)
+			} else if strings.HasPrefix(line, "snell://"+snellLinkPSK(old)+"@") {
+				line = strings.Replace(line, "snell://"+snellLinkPSK(old)+"@", "snell://"+snellLinkPSK(newVal)+"@", 1)
+			}
 		} else {
-			for _, scheme := range []string{"vless", "hysteria2", "anytls", "trojan", "socks", "hy2", "snell"} {
+			for _, scheme := range []string{"vless", "hysteria2", "anytls", "trojan", "socks", "hy2"} {
 				if strings.HasPrefix(line, scheme+"://"+old+"@") {
 					line = strings.Replace(line, scheme+"://"+old+"@", scheme+"://"+newVal+"@", 1)
 					break
