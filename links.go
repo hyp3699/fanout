@@ -438,6 +438,9 @@ func refreshUserSubs() error {
 }
 
 // updateURLFilePort 改链接文件里的端口（脚本 update_url_file_port）。
+// 只改直连行：CDN / 隧道行的端口恒为 443（它们的 sni 是 CDN / 隧道域名，
+// 端口跟入站监听端口无关），一律原样保留；vmess 行也要先核对端口再改，
+// 跟非 vmess 行的 sl.Port == oldPort 守卫一致。
 func updateURLFilePort(path string, oldPort, newPort int) error {
 	if !pathExists(path) {
 		return nil
@@ -453,8 +456,18 @@ func updateURLFilePort(path string, oldPort, newPort int) error {
 		if line == "" {
 			continue
 		}
+		// CDN / 隧道行不要动（备注含 _cdn / Tunnel- / 临时隧道标记）。
+		if isPreservedLinkLine(line) {
+			lines = append(lines, line)
+			continue
+		}
 		if strings.HasPrefix(line, "vmess://") {
 			if vm, ok := decodeVmess(line); ok {
+				// 端口不是旧端口的行不动（比如之前残留的旧链接）。
+				if num(vm["port"]) != oldPort {
+					lines = append(lines, line)
+					continue
+				}
 				vm["port"] = np
 				frag := ""
 				if i := strings.Index(line, "#"); i >= 0 {

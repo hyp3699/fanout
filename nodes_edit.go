@@ -54,14 +54,12 @@ func deleteNode(file string, removeCDN bool) error {
 	if n.Port > 0 && n.Port != 443 {
 		purgePortRules(n.Port)
 	}
-	first := ""
-	if len(n.Users) > 0 {
-		first = n.Users[0].Name
-	}
-	if first != "" {
-		_ = resetV2RayUserStats(first)
-		_ = removeV2RayUser(first)
-		_ = deleteUserTrafficData(first)
+	// 入站里全部用户的流量/限速/v2ray 数据都要清，不只首用户
+	// （与脚本 delete_inbound 的 P1-10 做法一致）。
+	for _, u := range n.Users {
+		_ = resetV2RayUserStats(u.Name)
+		_ = removeV2RayUser(u.Name)
+		_ = deleteUserTrafficData(u.Name)
 	}
 	lp := panelPaths()
 	if err := os.Remove(filepath.Join(lp.ConfDir, file)); err != nil && !os.IsNotExist(err) {

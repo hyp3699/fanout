@@ -107,6 +107,73 @@ func TestUpdateURLFilePort(t *testing.T) {
 	}
 }
 
+func TestUpdateURLFilePortKeepsCDNAndTunnelRows(t *testing.T) {
+	lp, _ := setupPanel(t)
+	path := filepath.Join(lp.URLDir, "mix.txt")
+	vmess := func(port, ps string) string {
+		return "vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"add":"1.2.3.4","port":"`+port+`","id":"x","ps":"`+ps+`"}`))
+	}
+	body := "vless://u@1.2.3.4:23456?type=ws&path=/w#node\n" +
+		"vless://u@cdn.example.com:443?type=ws&path=/w#node_cdn\n" +
+		"vless://u@tun.example.com:443?type=ws&path=/w#node Tunnel-1\n" +
+		vmess("23456", "v") + "\n" +
+		vmess("443", "v_cdn") + "\n" +
+		vmess("443", "QuickTunnel-x") + "\n"
+	_ = os.WriteFile(path, []byte(body), 0644)
+	if err := updateURLFilePort(path, 23456, 24567); err != nil {
+		t.Fatal(err)
+	}
+	blob, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimRight(string(blob), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("行数不对: %s", blob)
+	}
+	// 直连行端口改了
+	if !strings.Contains(lines[0], ":24567?") {
+		t.Errorf("直连 vless 端口没改: %s", lines[0])
+	}
+	if vm, ok := decodeVmess(lines[3]); !ok || str(vm["port"]) != "24567" {
+		t.Errorf("直连 vmess 端口没改: %s", lines[3])
+	}
+	// CDN / 隧道行端口仍是 443
+	if !strings.Contains(lines[1], ":443?") {
+		t.Errorf("CDN vless 端口不该改: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], ":443?") {
+		t.Errorf("隧道 vless 端口不该改: %s", lines[2])
+	}
+	if vm, ok := decodeVmess(lines[4]); !ok || str(vm["port"]) != "443" {
+		t.Errorf("CDN vmess 端口不该改: %s", lines[4])
+	}
+	if vm, ok := decodeVmess(lines[5]); !ok || str(vm["port"]) != "443" {
+		t.Errorf("临时隧道 vmess 端口不该改: %s", lines[5])
+	}
+
+	// 入站本身就监听 443 时：直连行要改，CDN 行仍是 443。
+	body = "vless://u@1.2.3.4:443?type=ws&path=/w#node\n" +
+		"vless://u@cdn.example.com:443?type=ws&path=/w#node_cdn\n" +
+		vmess("443", "v") + "\n" +
+		vmess("443", "v_cdn") + "\n"
+	_ = os.WriteFile(path, []byte(body), 0644)
+	if err := updateURLFilePort(path, 443, 2053); err != nil {
+		t.Fatal(err)
+	}
+	blob, _ = os.ReadFile(path)
+	lines = strings.Split(strings.TrimRight(string(blob), "\n"), "\n")
+	if !strings.Contains(lines[0], ":2053?") {
+		t.Errorf("直连 vless 端口没改: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], ":443?") {
+		t.Errorf("CDN vless 端口不该改: %s", lines[1])
+	}
+	if vm, ok := decodeVmess(lines[2]); !ok || str(vm["port"]) != "2053" {
+		t.Errorf("直连 vmess 端口没改: %s", lines[2])
+	}
+	if vm, ok := decodeVmess(lines[3]); !ok || str(vm["port"]) != "443" {
+		t.Errorf("CDN vmess 端口不该改: %s", lines[3])
+	}
+}
+
 func TestRefreshUserSubsFollowsInboundChanges(t *testing.T) {
 	lp, _ := setupPanel(t)
 	// 入站链接换成了新端口和新 SNI

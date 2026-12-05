@@ -184,10 +184,13 @@ func TestAllowPortIPAddsRules(t *testing.T) {
 	if !fake.has("nft add rule inet filter script_input udp dport 8443 accept") {
 		t.Error("both 应该同时放行 UDP 8443")
 	}
-	// 持久化文件应该写出来
+	// 持久化文件应该写出来：只有 inet filter 表，不写 flush ruleset
 	blob, err := os.ReadFile(nftablesConfPath)
-	if err != nil || !strings.Contains(string(blob), "flush ruleset") {
+	if err != nil || !strings.Contains(string(blob), "table inet filter {") {
 		t.Errorf("nftables.conf 没写好: %v %q", err, blob)
+	}
+	if strings.Contains(string(blob), "flush ruleset") {
+		t.Errorf("nftables.conf 不该写 flush ruleset: %q", blob)
 	}
 }
 
@@ -426,5 +429,90 @@ func TestCloseSSHRejected(t *testing.T) {
 	}
 	if err := closePortProto(443, "both"); err != nil {
 		t.Errorf("关闭普通端口不该被 SSH 保护拦住，实际: %v", err)
+	}
+}
+
+// TestExtractFilterTableOnlyKeepsFilter：持久化只写 inet filter 表，
+// 不写 flush ruleset、不带 Docker / fail2ban 的表。
+func TestExtractFilterTableOnlyKeepsFilter(t *testing.T) {
+	ruleset := "table inet filter {\n" +
+		"\tset cf_ipv4 {\n" +
+		"\t\ttype ipv4_addr\n" +
+		"\t\tflags interval\n" +
+		"\t\telements = { 1.2.3.0/24, 5.6.7.8 }\n" +
+		"\t}\n" +
+		"\tchain input {\n" +
+		"\t\ttype filter hook input priority filter; policy accept;\n" +
+		"\t\tjump script_input\n" +
+		"\t}\n" +
+		"\tchain script_input {\n" +
+		"\t\ttcp dport 443 accept comment \"ScriptManaged\"\n" +
+		"\t}\n" +
+		"}\n" +
+		"table ip filter {\n" +
+		"\tchain DOCKER {\n" +
+		"\t}\n" +
+		"}\n" +
+		"table ip nat {\n" +
+		"\tchain DOCKER {\n" +
+		"\t}\n" +
+		"}\n" +
+		"table inet f2b-table {\n" +
+		"\tchain f2b {\n" +
+		"\t}\n" +
+		"}\n"
+	got := extractFilterTable(ruleset)
+	if strings.Contains(got, "flush ruleset") {
+		t.Errorf("不该写 flush ruleset: %s", got)
+	}
+	if strings.Contains(got, "table ip") || strings.Contains(got, "f2b-table") || strings.Contains(got, "DOCKER") {
+		t.Errorf("Docker / fail2ban 的表不该写进去: %s", got)
+	}
+	for _, want := range []string{"table inet filter {", "set cf_ipv4 {", "elements = { 1.2.3.0/24, 5.6.7.8 }",
+		"chain script_input {", `tcp dport 443 accept comment "ScriptManaged"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("filter 表内容缺 %q: %s", want, got)
+		}
+	}
+	if strings.Count(got, "{") != strings.Count(got, "}") {
+		t.Errorf("花括号不平衡: %s", got)
+	}
+	// filter 表在别的表前面时也能取到
+	got2 := extractFilterTable("table ip nat {\n}\n" + ruleset)
+	if got2 != got {
+		t.Errorf("filter 表在后面时取到的内容不对:\n%s\nvs\n%s", got2, got)
+	}
+	// 没有 filter 表时返回空
+	if got3 := extractFilterTable("table ip nat {\n}\n"); got3 != "" {
+		t.Errorf("没有 filter 表时应当返回空，实际 %q", got3)
+	}
+}
+
+// TestSaveNftRulesWritesOnlyFilterTable：saveNftRules 写出的文件只有
+// inet filter 表，没有 flush ruleset，Docker 的表不在里面。
+func TestSaveNftRulesWritesOnlyFilterTable(t *testing.T) {
+	_, fake := setupPanel(t)
+	old := nftablesConfPath
+	nftablesConfPath = filepath.Join(t.TempDir(), "nftables.conf")
+	t.Cleanup(func() { nftablesConfPath = old })
+	fake.out["nft list ruleset"] = "table ip filter {\n\tchain DOCKER {\n\t}\n}\n" +
+		"table inet filter {\n\tchain script_input {\n\t\ttcp dport 443 accept comment \"ScriptManaged\"\n\t}\n}\n" +
+		"table inet f2b-table {\n}\n"
+	if err := saveNftRules(); err != nil {
+		t.Fatalf("saveNftRules: %v", err)
+	}
+	blob, err := os.ReadFile(nftablesConfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(blob)
+	if strings.Contains(text, "flush ruleset") {
+		t.Errorf("不该写 flush ruleset: %s", text)
+	}
+	if strings.Contains(text, "table ip") || strings.Contains(text, "f2b-table") || strings.Contains(text, "DOCKER") {
+		t.Errorf("Docker / fail2ban 的表不该写进去: %s", text)
+	}
+	if !strings.Contains(text, "table inet filter {") || !strings.Contains(text, "tcp dport 443 accept") {
+		t.Errorf("filter 表内容不对: %s", text)
 	}
 }

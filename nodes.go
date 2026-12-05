@@ -397,24 +397,33 @@ func singboxCheck() error {
 	return nil
 }
 
-// applySingboxReload 让 sing-box 用上新配置：只加载，绝不重启正在跑的进程。
+// applySingboxReload 让 sing-box 用上新配置。
 // 服务模式走 reloadSingboxService（systemctl reload 不行就直接 SIGHUP，
-// 进程没在跑时才 start）。托管模式（没有服务）时提示重启 fanout。
+// 进程没在跑时才 start），绝不重启正在跑的进程。
+// 托管模式（没有服务）时用面板后端那个 runner 重拉一次：子进程归它管，
+// 另起一个 runner 不认识旧进程；入站还在就 restart，没入站了就停掉，
+// 口径与 Native.apply 的 needsRunning 一致。
 func applySingboxReload() error {
-	lp := panelPaths()
 	if initSys := detectService(singbox.Service); initSys != "" {
 		return reloadSingboxService(singbox.Service, initSys)
 	}
-	// fanout 自己托管 sing-box 进程时，入站变化要重启一次让它重新读目录
-	if lp.Bin != "" {
-		if p, err := os.FindProcess(0); err == nil {
-			_ = p
-		}
+	// 后端打不开时（比如单测里没配面板）退回旧行为：只打日志，不算失败。
+	// 生产环境 main 启动时已经打开过面板，这里基本走不到。
+	p, err := openPanel()
+	if err != nil {
+		log.Printf("本机没有 sing-box 服务；配置已写入并通过校验，重启 fanout 后生效（打不开面板后端：%v）", err)
+		return nil
 	}
-	// 没有服务时是 fanout 自己拉着 sing-box：配置已经写好并通过 check，
-	// 进程要等下次 fanout 重启才重新读目录，这里不算失败。
-	log.Printf("本机没有 sing-box 服务；配置已写入并通过校验，重启 fanout 后生效")
-	return nil
+	n, ok := p.(*Native)
+	if !ok {
+		log.Printf("本机没有 sing-box 服务；配置已写入并通过校验，重启 fanout 后生效（后端不是 Native）")
+		return nil
+	}
+	// 与 Native.apply 同一把锁：重载期间不许别的改动同时动 runner。
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.refreshAdopted()
+	return n.runner.reload(n.needsRunning())
 }
 
 // ---- 创建入站 ----

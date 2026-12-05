@@ -12,7 +12,8 @@ import (
 
 // nftables 操作。与 sing-box-08.sh 的 allow_port / close_port 完全同一套：
 // 放行规则写在 inet filter script_input 链，命令带 comment "ScriptManaged"，
-// 持久化用 nft list ruleset > /etc/nftables.conf。
+// 持久化只写 inet filter 表进 /etc/nftables.conf（不写全量 flush ruleset，
+// 免得加载时冲掉 Docker 等别的表）。
 
 // nftChain 取一条链的完整输出；链不存在时返回空串。
 func nftChain(chain string) string {
@@ -118,6 +119,14 @@ func purgePortRules(port int) {
 }
 
 // saveNftRules 把当前规则集写进 /etc/nftables.conf，重启后还在。
+//
+// 只写面板自己的 inet filter 表，不写全量 flush ruleset：
+// 开机时 nftables.service 加载这个文件，表不存在，add table 直接建出来；
+// 文件里要是还带着 flush ruleset，加载时会先清空全部表——快照里没有的
+// Docker 规则（快照时 Docker 没跑、或快照后新起的容器）就被冲掉了，
+// 容器断网直到 dockerd 重启重建。只写 filter 表，Docker 的 ip filter/nat
+// 表、fail2ban 的 f2b-table 等一概不受影响。面板自己只写文件不加载
+// （只做 nft -c 校验），加载是开机或手动 systemctl restart nftables 时的事。
 func saveNftRules() error {
 	if !haveCmd("nft") {
 		return fmt.Errorf("没有 nft 命令")
@@ -126,22 +135,7 @@ func saveNftRules() error {
 	if err != nil || strings.TrimSpace(out) == "" {
 		return fmt.Errorf("读取 nft 规则失败")
 	}
-	// 跳过 fail2ban 自己的表，跟脚本 save_nft_rules 一样
-	var kept []string
-	skip := false
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "table inet f2b-table") {
-			skip = true
-			continue
-		}
-		if strings.HasPrefix(line, "table ") {
-			skip = false
-		}
-		if !skip {
-			kept = append(kept, line)
-		}
-	}
-	body := "flush ruleset\n" + strings.Join(kept, "\n") + "\n"
+	body := extractFilterTable(out)
 	tmp := nftablesConfPath + ".tmp"
 	if err := writeFileAtomic(tmp, []byte(body), 0644); err != nil {
 		return err
@@ -157,6 +151,56 @@ func saveNftRules() error {
 	}
 	_ = os.Remove(tmp)
 	return writeFileAtomic(nftablesConfPath, blob, 0644)
+}
+
+// extractFilterTable 从 nft list ruleset 的输出里只取 inet filter 表那一段。
+// 别的表（Docker 的 ip filter/nat、fail2ban 的 f2b-table 等）一律不要。
+// 返回的文本可以直接给 nft -f 加载：表不存在时建表；表已存在时 add 会报错
+// 中止加载——宁可加载失败，也不要冲掉别的表。
+func extractFilterTable(ruleset string) string {
+	var kept []string
+	depth := 0
+	inFilter := false
+	for _, line := range strings.Split(ruleset, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inFilter {
+			if filterTableHeader.MatchString(trimmed) {
+				inFilter = true
+				depth = 1
+				kept = append(kept, line)
+			}
+			continue
+		}
+		kept = append(kept, line)
+		depth += countBraces(line)
+		if depth <= 0 {
+			break
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return strings.Join(kept, "\n") + "\n"
+}
+
+// filterTableHeader 匹配 nft list ruleset 里的 inet filter 表头。
+var filterTableHeader = regexp.MustCompile(`^table inet filter\s*\{$`)
+
+// countBraces 数一行里花括号的净增量，引号里的不算。
+func countBraces(line string) int {
+	n := 0
+	inQuote := false
+	for _, c := range line {
+		switch {
+		case c == '"':
+			inQuote = !inQuote
+		case c == '{' && !inQuote:
+			n++
+		case c == '}' && !inQuote:
+			n--
+		}
+	}
+	return n
 }
 
 // firewallPolicy 返回 input 链的默认策略（accept / drop）。

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,15 +82,50 @@ func TestReloadSingboxServiceOpenRCFallsBackToSIGHUP(t *testing.T) {
 	}
 }
 
-func TestApplySingboxReloadNoServiceDoesNotRestart(t *testing.T) {
-	// 本机没有 sing-box 服务时（单测环境就是这样），直接返回成功，不碰服务。
-	_, fake := setupPanel(t)
+func TestApplySingboxReloadManagedRestartsHosted(t *testing.T) {
+	// 托管模式（没有 sing-box 服务）下改配置必须真的重拉子进程：
+	// 以前这里只打日志返回 nil，建节点/改端口/开加密后进程还在跑旧配置，
+	// 要等 fanout 重启才生效。
+	lp, _ := setupPanel(t)
+	useFakeSingBox(t, lp.ConfDir)
+	configurePanel(lp.FanoutDir)
+	t.Cleanup(func() {
+		closePanel()
+		configurePanel("")
+	})
+	if _, err := openPanel(); err != nil {
+		t.Fatalf("openPanel: %v", err)
+	}
+	writeTestNode(t, lp, "vless-reality-1.json", vlessRealitySample)
 	if err := applySingboxReload(); err != nil {
 		t.Fatalf("applySingboxReload: %v", err)
 	}
-	for _, c := range fake.calls {
-		if strings.Contains(c, "restart") {
-			t.Fatalf("不该重启 sing-box，实际调用：%v", fake.calls)
-		}
+	if !singboxHostedByFanout() {
+		t.Fatal("托管模式下改配置后，fanout 托管的 sing-box 应当已启动")
 	}
+	pid1 := hostedSingboxPID(t)
+	if err := applySingboxReload(); err != nil {
+		t.Fatalf("第二次 applySingboxReload: %v", err)
+	}
+	pid2 := hostedSingboxPID(t)
+	if pid1 == pid2 {
+		t.Fatalf("第二次重载应当重启托管进程，pid 不该相同（都是 %d）", pid1)
+	}
+	if !singboxHostedByFanout() {
+		t.Fatal("重启后托管的 sing-box 应当还在跑")
+	}
+}
+
+// hostedSingboxPID 读 fanout 托管的 sing-box 子进程 pid。
+func hostedSingboxPID(t *testing.T) int {
+	t.Helper()
+	blob, err := os.ReadFile(filepath.Join(panelPaths().FanoutDir, "sing-box.pid"))
+	if err != nil {
+		t.Fatalf("读 sing-box.pid 失败: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(blob)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("sing-box.pid 内容不对: %q", string(blob))
+	}
+	return pid
 }

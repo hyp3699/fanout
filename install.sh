@@ -102,7 +102,10 @@ INITEOF
 
 svc_enable_start() {
   if [[ "$INIT_SYS" == systemd ]]; then
-    systemctl enable --now fanout
+    systemctl enable fanout
+    # 覆盖安装时旧进程还在跑：enable --now 对已运行服务是空操作，
+    # 必须 restart 才能让新二进制生效；新装时 restart 等于 start。
+    systemctl restart fanout
   else
     rc-update add fanout default >/dev/null 2>&1 || true
     rc-service fanout restart
@@ -119,6 +122,17 @@ svc_is_active() {
 
 svc_logs_hint() {
   [[ "$INIT_SYS" == systemd ]] && echo "journalctl -u fanout -n 30" || echo "cat /var/log/fanout.log"
+}
+
+# panel_domain 从面板反代配置里取域名（server_name 第一项）。
+# 没配反代、或 server_name 是 _（默认站）时返回空。
+panel_domain() {
+  local conf="${PANEL_NGINX_CONF:-/etc/nginx/conf.d/fanout-panel.conf}"
+  [[ -f "$conf" ]] || return 0
+  local d
+  d=$(sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^;[:space:]]*\).*/\1/p' "$conf" 2>/dev/null | head -1 || true)
+  [[ "$d" == "_" ]] && return 0
+  printf '%s' "$d"
 }
 
 echo "[1/6] 检查依赖"
@@ -347,14 +361,22 @@ for _ in $(seq 1 10); do
   sleep 1
 done
 
-IP=$(curl -s --max-time 8 http://api.ipify.org || echo "<本机IP>")
 BP=$(cat "${WORK_DIR}/basepath" 2>/dev/null || true)
 # 以配置里的实际端口为准报地址，别让提示和真实监听对不上
 ACTUAL_PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' \
   "${WORK_DIR}/settings.json" 2>/dev/null | head -1)
 [[ -n $ACTUAL_PORT ]] && WEB_PORT="$ACTUAL_PORT"
 echo
-echo "  管理界面  http://${IP}:${WEB_PORT}/${BP}/"
+# 面板只监听 127.0.0.1 且强制 HTTPS：不要印 http://公网IP:端口，
+# 那个地址打不开（本机 403，外网连不上）。正确入口是 nginx HTTPS 域名反代。
+PANEL_DOMAIN=$(panel_domain)
+if [[ -n "$PANEL_DOMAIN" ]]; then
+  echo "  管理界面  https://${PANEL_DOMAIN}/${BP}/"
+else
+  echo "  管理界面  https://你的域名/${BP}/（经 nginx 反代访问）"
+  echo "  （域名反代在 sing-box-08.sh 的「网页面板」里配；不要直接用 http://IP:端口 打开，面板强制 HTTPS，会被拒绝。）"
+fi
+echo "  本机命令行可用：curl -H 'X-Fanout-Local: 1' http://127.0.0.1:${WEB_PORT}/${BP}/"
 echo "  用户名    $(cat "${WORK_DIR}/username" 2>/dev/null || echo admin)"
 echo "  访问口令  $(cat "${WORK_DIR}/password" 2>/dev/null || echo "见 ${WORK_DIR}/password")"
 echo

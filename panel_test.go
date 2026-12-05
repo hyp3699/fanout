@@ -357,6 +357,36 @@ func TestDeleteNodeCleansUp(t *testing.T) {
 	}
 }
 
+func TestDeleteNodeCleansAllUsers(t *testing.T) {
+	lp, _ := setupPanel(t)
+	// 双用户入站：删节点时两个用户的限速/流量记录都要清，不只第一个。
+	writeTestNode(t, lp, "vless-ws-1.json", `{
+  "inbounds": [
+    {
+      "type": "vless", "tag": "vless-ws-1", "listen": "::", "listen_port": 23456,
+      "users": [
+        {"name": "alice", "uuid": "11111111-2222-3333-4444-555555555555"},
+        {"name": "bob", "uuid": "22222222-3333-4444-5555-666666666666"}
+      ]
+    }
+  ]
+}`)
+	for _, name := range []string{"alice", "bob"} {
+		_ = os.WriteFile(filepath.Join(lp.LimitsDir, name+".json"), []byte("{}"), 0644)
+	}
+	if err := deleteNode("vless-ws-1.json", false); err != nil {
+		t.Fatalf("删入站失败: %v", err)
+	}
+	for _, name := range []string{"alice", "bob"} {
+		if pathExists(filepath.Join(lp.LimitsDir, name+".json")) {
+			t.Errorf("%s 的限速文件没清掉", name)
+		}
+		if !pathExists(filepath.Join(lp.UserManagerDir, "traffic", "delete_requests", name)) {
+			t.Errorf("%s 的流量删除标记没写", name)
+		}
+	}
+}
+
 func TestSetNodePortUpdatesLinks(t *testing.T) {
 	lp, _ := setupPanel(t)
 	writeTestNode(t, lp, "vless-reality-1.json", vlessRealitySample)
