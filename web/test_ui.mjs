@@ -181,7 +181,9 @@ const certNode = {
 };
 ctx.nodesState.nodes.push(certNode);
 ctx.renderNodes();
-assert(el('#nodes').innerHTML.includes('证书：node.example.com（域名）'), '节点卡片显示当前证书');
+// v1.5.15：节点卡片不显示证书域名，证书只在点“管理”进去的入站面板里显示
+assert(!el('#nodes').innerHTML.includes('证书：node.example.com'), '节点卡片不显示证书域名');
+assert(!el('#nodes').innerHTML.includes('证书：'), '节点卡片不显示任何证书信息');
 ctx.nodeCertOpts = { current: { domain: 'node.example.com', kind: 'domain', days: 100 } };
 const certSheet = ctx.nodeSheetHTML(certNode, '{}');
 assert(certSheet.includes('更换证书'), '可绑证书的入站面板有证书区块与更换按钮');
@@ -283,6 +285,15 @@ assert(certHTML.includes('ye.example.com') && (certHTML.match(/disabled/g) || []
 assert(certHTML.includes('自动续期：已开启'), '证书卡片显示自动续期已开启');
 assert(certHTML.includes('自动续期：未开启'), '证书卡片显示自动续期未开启');
 assert(certHTML.includes('自动续期：不适用'), '证书卡片显示自动续期不适用');
+// v1.5.15：域名单独占一行，三标签在域名下一行、同一行容器里
+assert(certHTML.includes('<div class="top"><span class="name">node.example.com</span></div>'), '证书域名单独占一行');
+{
+  const ctStart = certHTML.indexOf('certtags');
+  assert(ctStart !== -1, '证书卡片有三标签行');
+  const ctRow = certHTML.slice(ctStart, certHTML.indexOf('</div>', ctStart));
+  assert(ctRow.includes('剩 400 天') && ctRow.includes('CA 签发') && ctRow.includes('自动续期：已开启'), '证书三标签在同一行里');
+  assert(certHTML.indexOf('certtags') < certHTML.indexOf('到期 2027-01-01'), '三标签行在域名下一行、到期时间之前');
+}
 assert(el('#cfbox').innerHTML.includes('Token abcd'), 'CF 凭证提示（脱敏）');
 
 // ---- 系统 ----
@@ -484,6 +495,13 @@ ctx.openCertIssue();
 assert(el('#ciIP').innerHTML.includes('2001:db8::1'), 'IP 证书下拉列出 IPv6 地址');
 assert(el('#ciIP').innerHTML.includes('2400:cb00::1'), 'IP 证书下拉列出多个 IPv6 地址');
 assert(el('#ciIP').innerHTML.includes('203.0.113.9'), 'IP 证书下拉列出 IPv4 地址');
+// v1.5.15：一个公网 IP 都没有时明确提示，而不是显示内网 IP 或空白
+ctx.nodesState.ips = [];
+ctx.nodesState.public_ip = '';
+ctx.openCertIssue();
+assert(el('#ciIP').innerHTML.includes('未检测到公网 IP'), '无公网 IP 时提示未检测到公网 IP');
+ctx.nodesState.ips = ['203.0.113.9', '2001:db8::1', '2400:cb00::1'];
+ctx.nodesState.public_ip = '203.0.113.9';
 // v1.5.14：没有全局凭证兜底——有命名凭证但没选时，申请按钮置灰、凭证表单可见，必须先选一条
 assert(el('#ciGo').disabled === true, '申请证书未选凭证时开始申请置灰');
 assert(el('#ciCredWrap').hidden === false, '申请证书未选凭证时凭证表单可见');

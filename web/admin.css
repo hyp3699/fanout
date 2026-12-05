@@ -17,6 +17,9 @@
   padding:11px 12px;margin-bottom:8px;min-width:0}
 .card.plain{background:transparent}
 .card .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+/* 证书卡片：三标签（剩 X 天 / CA 签发 / 自动续期）在域名下一行，同一行不换行 */
+.card .certtags{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin-top:6px;min-width:0}
+.card .certtags .badge{flex:none}
 .card .name{font-weight:600;font-size:13px;overflow-wrap:anywhere}
 .card .sub{color:var(--dim);font-size:11px;margin-top:5px;overflow-wrap:anywhere}
 .card .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}

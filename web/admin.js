@@ -205,10 +205,6 @@ function nodeLimitText(n){
 function certKindLabel(k){
   return k === 'self' ? '自签' : k === 'domain' ? '域名' : k === 'ip' ? 'IP' : '';
 }
-function nodeCertText(n){
-  if(!n.cert_eligible || !n.cert_domain) return '';
-  return ' · 证书：' + n.cert_domain + '（' + certKindLabel(n.cert_kind) + '）';
-}
 // 解绑按入站的 TLS 类型定（nodes.go nodeKindInfos 的 TLS 列）：
 // domain 类（vless-tcp-tls / xhttp-udp-tls / naiveproxy）TLS 是强制的、创建时就必须有域名证书，
 // 解绑会让入站没 TLS 可用，后端会拒绝，前端也不给解绑按钮。
@@ -236,7 +232,7 @@ function nodeCardHTML(n){
       + '<div class="top"><span class="name">' + esc(n.tag) + '</span>'
       + '<span class="badge">' + esc(n.protocol) + '</span>'
       + '<span class="badge acc">:' + n.port + '</span></div>'
-      + '<div class="sub">' + (n.remark ? esc(n.remark) + ' · ' : '') + users + ' 个用户' + esc(nodeLimitText(n)) + esc(quick) + esc(nodeCertText(n)) + '</div>'
+      + '<div class="sub">' + (n.remark ? esc(n.remark) + ' · ' : '') + users + ' 个用户' + esc(nodeLimitText(n)) + esc(quick) + '</div>'
       + '<div class="nrow"><div class="nbadges">' + nodeBadges(n) + '</div>'
       + '<div class="nacts">'
       + '<button data-nact="manage">管理</button>'
@@ -952,7 +948,8 @@ function renderCerts(){
     const days = c.days;
     const cls = days < 0 ? 'bad' : days < 14 ? 'warn' : 'ok';
     return '<div class="card" data-cert="' + esc(c.domain) + '">'
-      + '<div class="top"><span class="name">' + esc(c.domain) + '</span>'
+      + '<div class="top"><span class="name">' + esc(c.domain) + '</span></div>'
+      + '<div class="certtags">'
       + tag(cls, days < 0 ? '已过期' : '剩 ' + days + ' 天')
       + (c.self_signed ? tag('warn', '自签') : tag('ok', 'CA 签发'))
       + autoRenewTag(c) + '</div>'
@@ -1344,10 +1341,10 @@ async function ciVerify(){
   } finally { btn.disabled = false; btn.textContent = '验证'; }
 }
 function openCertIssue(){
-  // IP 证书下拉：本机全部网卡地址（IPv4 + 全局 IPv6，公网 IP 在最前）；
-  // 老版本接口没有 ips 时退回只显示公网 IP。
+  // IP 证书下拉：只列公网 IP（公网 IPv4 在最前，后面是本机网卡上的公网地址）；
+  // 一个都没有就提示未检测到公网 IP。老版本接口没有 ips 时退回只显示公网 IP。
   const ips = (nodesState.ips && nodesState.ips.length ? nodesState.ips : (nodesState.public_ip ? [nodesState.public_ip] : []));
-  $('#ciIP').innerHTML = ips.length ? ips.map(ip => '<option>' + esc(ip) + '</option>').join('') : '<option value="">（没读到公网 IP）</option>';
+  $('#ciIP').innerHTML = ips.length ? ips.map(ip => '<option>' + esc(ip) + '</option>').join('') : '<option value="">（未检测到公网 IP）</option>';
   $('#ciAuth').value = (infraState.cf && infraState.cf.configured && infraState.cf.kind) || 'token';
   $('#ciAuth').onchange = ciReset;
   $('#ciCred').onchange = () => { ciOK = false; clearCFOnce('ci'); syncCertMode(); };

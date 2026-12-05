@@ -122,20 +122,39 @@ func localIPs() []string {
 	return filterLocalIPs(addrs)
 }
 
-// certIPOptions 是申请 IP 证书下拉的候选：公网 IP 排最前，后面是本机全部
-// 网卡地址（去重）。以前只给公网 IPv4，现在 IPv6 也能选。
+// isPublicIP 判断一个地址是不是可公开路由的地址：私有（10/8、172.16/12、
+// 192.168/16、fc00::/7）、回环、链路本地、未指定、多播都不要。
+// 只给申请 IP 证书的列表用——内网 IP 拿不到公开可信的证书，列出来只会让人选错。
+func isPublicIP(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
+		ip.IsPrivate() {
+		return false
+	}
+	return true
+}
+
+// certIPOptions 是申请 IP 证书下拉的候选：只列公网 IP（公网 IPv4 在最前，
+// 后面是本机网卡上的公网 IPv4/IPv6，去重）。内网/私有地址（10/172.16/192.168、
+// fc00::/7 等）拿不到公开可信的证书，不列；一个都没有就返回空，由前端提示。
 func certIPOptions() []string {
 	out := []string{}
 	seen := map[string]bool{}
 	if pub := hostPublicIP(); pub != "" {
-		out = append(out, pub)
-		seen[pub] = true
+		if pip := net.ParseIP(pub); pip != nil && isPublicIP(pip) {
+			out = append(out, pub)
+			seen[pub] = true
+		}
 	}
 	for _, ip := range localIPs() {
-		if !seen[ip] {
-			seen[ip] = true
-			out = append(out, ip)
+		if seen[ip] {
+			continue
 		}
+		if pip := net.ParseIP(ip); pip == nil || !isPublicIP(pip) {
+			continue
+		}
+		seen[ip] = true
+		out = append(out, ip)
 	}
 	return out
 }
