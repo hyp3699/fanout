@@ -115,8 +115,8 @@ select.dsel-hidden{display:none}
 .dsel-btn .dsel-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .dsel-btn .dsel-arrow{color:var(--dim);flex:none}
 #dselMenu{position:fixed;z-index:90;background:#12151a;border:1px solid var(--line);
-  border-radius:4px;max-height:min(320px,50vh);overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.5)}
-.dsel-opt{padding:8px 10px;cursor:pointer;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  border-radius:4px;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.dsel-opt{padding:6px 10px;cursor:pointer;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsel-opt:hover{background:rgba(74,158,218,.15)}
 .dsel-opt.sel{color:var(--accent)}
 .dsel-opt.dis{opacity:.45;cursor:default}

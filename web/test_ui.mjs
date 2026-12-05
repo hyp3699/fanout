@@ -669,6 +669,47 @@ assert(css.includes('#logbox .sheet'), '链接弹窗有独立的尺寸样式');
   assert(logRule.slice(0, logRule.indexOf('}')).includes('max-height:72vh'), '链接弹窗高度受限、内容内部滚动');
 }
 assert(css.includes('#logbox textarea'), '链接弹窗里的文本框有独立样式');
+// ---- v1.5.20：确认框不再满屏高；链接/配置弹窗居中；下拉全部显示 ----
+// 根因在 web/admin.css：手机端媒体查询把所有 .sheet 强制 height:100dvh +
+// .sheet .body{flex:1}，确认框被拉成满屏高、logbox 被顶到左上；这里用 ID
+// 选择器把两个小对话框豁免出来（admin.css 在 app.css 之后加载，等权重也赢）
+const adminCss = fs.readFileSync('web/admin.css', 'utf8');
+assert(adminCss.includes('#confirmbox.modal'), '确认框在手机端恢复居中（modal 居中规则）');
+{
+  const m = adminCss.slice(adminCss.indexOf('#confirmbox.modal'));
+  assert(m.slice(0, m.indexOf('}')).includes('align-items:center'), '确认框 modal 水平+垂直居中');
+}
+assert(adminCss.includes('#confirmbox .sheet .body'), '确认框 body 不再拉伸');
+{
+  const b = adminCss.slice(adminCss.indexOf('#confirmbox .sheet .body'));
+  assert(b.slice(0, b.indexOf('}')).includes('flex:none'), '确认框 body 不 flex 拉伸，框高由内容决定（比原来矮约 75%）');
+}
+assert(adminCss.includes('#logbox.modal'), '链接/配置弹窗在手机端恢复居中（modal 居中规则）');
+{
+  const m = adminCss.slice(adminCss.indexOf('#logbox.modal'));
+  assert(m.slice(0, m.indexOf('}')).includes('justify-content:center'), '链接/配置弹窗 modal 水平+垂直居中');
+}
+// 下拉菜单不再限高 320px：11 个协议一次显示完，不用滑动
+{
+  const menuRule = css.slice(css.indexOf('#dselMenu'));
+  const menuBody = menuRule.slice(0, menuRule.indexOf('}'));
+  assert(!menuBody.includes('320px'), '下拉菜单不再限高 320px');
+  assert(menuBody.includes('100dvh') || menuBody.includes('100vh'), '下拉菜单上限改为视口高度，选项能放下就一次显示完');
+}
+{
+  const optRule = css.slice(css.indexOf('.dsel-opt{'));
+  assert(optRule.slice(0, optRule.indexOf('}')).includes('padding:6px 10px'), '下拉选项行高收紧，11 个协议一屏放得下');
+}
+// 行为级：11 个选项的下拉打开后全部列出
+const manySel = {tagName: 'SELECT', value: 'p0', disabled: false,
+  options: Array.from({length: 11}, (_, i) => ({value: 'p' + i, textContent: '协议' + i, selected: i === 0, disabled: false})),
+  parentNode: {insertBefore: function(){}},
+  classList: {add: function(){}},
+};
+ctx.dselEnhance(manySel);
+manySel._dselBtn.onclick();
+assert(ctx.dselMenu && ctx.dselMenu.children.length === 11, '11 个协议的下拉打开后全部列出');
+ctx.dselClose();
 // 不再直接调用原生 confirm：admin.js 只剩 confirmBox 里的回退分支，app.js 一处都没有
 assert((adminSrc.match(/confirm\(/g) || []).length === 1, 'admin.js 里原生 confirm 只剩 confirmBox 的回退分支');
 const appSrc = fs.readFileSync('web/app.js', 'utf8');
