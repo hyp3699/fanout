@@ -477,13 +477,13 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div class="sec" id="ncProtoSec"><h3>第一部分 · 协议</h3>
-      <label class="field"><span>协议</span><select id="ncProto"></select></label></div>
-      <div class="sec" id="ncTransportSec"><h3>第二部分 · 传输</h3>
+      <div class="sec" id="ncProtoSec"><h3>协议</h3>
+      <label class="field"><span>协议</span><select id="ncProto"></select></label>
+      <label class="chk" id="ncEncWrap" hidden><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
+      <div class="sec" id="ncTransportSec"><h3>传输</h3>
       <label class="field"><span>传输</span><select id="ncTransport"></select></label></div>
-      <div class="sec" id="ncSecuritySec"><h3>第三部分 · <span id="ncSecurityTitle">安全</span></h3>
-      <label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label>
-      <div class="hintline" id="ncComboNote" hidden></div></div>
+      <div class="sec" id="ncSecuritySec"><h3><span id="ncSecurityTitle">安全</span></h3>
+      <label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label></div>
       <label class="field" style="margin-top:12px"><span>端口（留空自动挑一个空闲端口）</span>
         <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
       <div id="ncSNIWrap"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
@@ -491,6 +491,7 @@ const indexTemplate = `<!DOCTYPE html>
       <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
+        <label class="field" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
       </div>
     </div>
     <div class="foot">

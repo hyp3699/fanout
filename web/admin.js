@@ -72,17 +72,167 @@ function shortDate(s){ return (s || '').slice(0, 16).replace('T', ' '); }
 // 返回 Promise<boolean>，调用处必须 await；漏 await 会导致不经确认直接执行。
 // 没有弹窗 DOM 时（极少数情况下）回退原生 confirm。
 let cfResolve = null;
-function confirmBox(text){
+function confirmBox(text, compact){
   const box = $('#confirmbox');
   const txt = $('#cfText');
   if(!box || !txt) return Promise.resolve(window.confirm(text));
   txt.textContent = text;
+  // v1.5.19：删除入站的确认框改小（compact 版），别占满手机屏幕。
+  if(box.classList) box.classList.toggle('compact', !!compact);
   openModal('confirmbox');
   return new Promise(res => { cfResolve = res; });
 }
 function cfDone(val){
   closeModal('confirmbox');
+  const box = $('#confirmbox');
+  if(box && box.classList) box.classList.remove('compact');
   if(cfResolve){ const r = cfResolve; cfResolve = null; r(val); }
+}
+
+// ---- 深色下拉（v1.5.19）：原生 <select> 的弹出列表在手机浏览器上是白底，
+// color-scheme: dark 在部分浏览器上不生效。改成面板自己的深色下拉：
+// 原生 select 藏起来（值与 change 事件逻辑全部保留），按钮 + 深色菜单取而代之。
+// 菜单打开时才按 select 当前的 options 现做，选项动态重建也不怕过期；
+// 选项重建（innerHTML）与弹窗打开时自动同步按钮文案。
+var dselMenu = null;   // 共享的菜单容器（挂在 body 上，免得被弹窗的 overflow 裁掉）
+var dselFor = null;    // 当前打开的菜单属于哪个 select
+
+function dselLabel(sel){
+  if(!sel || !sel.options) return '';
+  for(let i = 0; i < sel.options.length; i++){
+    if(sel.options[i].selected) return sel.options[i].textContent;
+  }
+  return sel.options.length ? sel.options[0].textContent : '';
+}
+function dselSync(sel){
+  if(!sel || !sel._dselBtn || !sel._dselTxt) return;
+  sel._dselTxt.textContent = dselLabel(sel);
+  sel._dselBtn.disabled = !!sel.disabled;
+}
+function dselSyncAll(root){
+  const scope = root || (typeof document !== 'undefined' ? document : null);
+  if(!scope || typeof scope.querySelectorAll !== 'function') return;
+  const list = scope.querySelectorAll('select');
+  for(let i = 0; i < list.length; i++){ dselEnhance(list[i]); dselSync(list[i]); }
+}
+function dselFireChange(sel){
+  if(typeof Event !== 'undefined' && typeof sel.dispatchEvent === 'function'){
+    sel.dispatchEvent(new Event('change', {bubbles: true}));
+  } else if(typeof sel.onchange === 'function'){
+    sel.onchange();
+  }
+}
+function dselClose(){
+  if(dselMenu && typeof dselMenu.remove === 'function') dselMenu.remove();
+  dselMenu = null; dselFor = null;
+}
+function dselOpen(sel){
+  dselClose();
+  if(!sel || sel.disabled || typeof document === 'undefined') return;
+  const menu = document.createElement('div');
+  menu.id = 'dselMenu';
+  menu.className = 'dsel-menu';
+  const opts = sel.options || [];
+  for(let i = 0; i < opts.length; i++){
+    (function(o){
+      const item = document.createElement('div');
+      item.className = 'dsel-opt' + (o.selected ? ' sel' : '') + (o.disabled ? ' dis' : '');
+      item.textContent = o.textContent;
+      item.onclick = function(ev){
+        if(o.disabled) return;
+        if(ev && ev.stopPropagation) ev.stopPropagation();
+        sel.value = o.value;
+        dselFireChange(sel);
+        dselSync(sel);
+        dselClose();
+      };
+      menu.appendChild(item);
+    })(opts[i]);
+  }
+  document.body.appendChild(menu);
+  // 定位到按钮下方；快到底部时往上翻。没有 getBoundingClientRect（测试桩）就贴着顶部放。
+  const btn = sel._dselBtn;
+  if(btn && btn.getBoundingClientRect && menu.getBoundingClientRect && menu.style){
+    const r = btn.getBoundingClientRect();
+    const mh = menu.getBoundingClientRect().height || 200;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+    let top = r.bottom + 2;
+    if(top + mh > vh - 8) top = Math.max(8, r.top - mh - 2);
+    menu.style.top = top + 'px';
+    menu.style.left = Math.max(8, r.left) + 'px';
+    menu.style.width = Math.max(r.width, 160) + 'px';
+  }
+  dselMenu = menu; dselFor = sel;
+}
+function dselEnhance(sel){
+  if(!sel || sel._dselBtn || sel.tagName !== 'SELECT') return;
+  if(typeof document === 'undefined' || !sel.parentNode) return;
+  // 把 select 自己的行内样式挪到外层容器上（比如 flex:1），免得布局变掉。
+  const wrap = document.createElement('span');
+  wrap.className = 'dsel';
+  if(sel.getAttribute && sel.getAttribute('style') && wrap.setAttribute){
+    wrap.setAttribute('style', sel.getAttribute('style'));
+  }
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(sel);
+  if(sel.classList) sel.classList.add('dsel-hidden');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'dsel-btn';
+  const txt = document.createElement('span');
+  txt.className = 'dsel-txt';
+  const arrow = document.createElement('span');
+  arrow.className = 'dsel-arrow';
+  arrow.textContent = '▾';
+  btn.appendChild(txt);
+  btn.appendChild(arrow);
+  btn.onclick = function(ev){
+    if(ev && ev.stopPropagation) ev.stopPropagation();
+    if(sel.disabled) return;
+    if(dselFor === sel){ dselClose(); return; }
+    dselSync(sel);
+    dselOpen(sel);
+  };
+  wrap.appendChild(btn);
+  sel._dselBtn = btn;
+  sel._dselTxt = txt;
+  dselSync(sel);
+  // 选项是 JS 动态重建的（innerHTML）：选项一变就同步按钮文案。
+  if(typeof MutationObserver !== 'undefined'){
+    const ob = new MutationObserver(function(){ dselSync(sel); });
+    ob.observe(sel, {childList: true, attributes: true, attributeFilter: ['disabled']});
+  }
+}
+// 面板里所有原生 select 都换成深色下拉（含之后动态加进来的：
+// 节点面板重建、隧道向导等都会往 DOM 里插 select）。
+function dselEnhanceAll(){
+  if(typeof document === 'undefined') return;
+  dselSyncAll(document);
+  if(typeof MutationObserver !== 'undefined' && document.body){
+    const ob = new MutationObserver(function(muts){
+      for(const m of muts){
+        for(const n of (m.addedNodes || [])){
+          if(!n) continue;
+          if(n.tagName === 'SELECT') dselEnhance(n);
+          else if(n.querySelectorAll) dselSyncAll(n);
+        }
+      }
+    });
+    ob.observe(document.body, {childList: true, subtree: true});
+  }
+}
+// 点菜单外面、滚屏、改尺寸都收起菜单（Esc 在 app.js 的 keydown 里处理）。
+if(typeof document !== 'undefined' && document.addEventListener){
+  document.addEventListener('click', function(e){
+    if(!dselMenu) return;
+    const t = e.target;
+    if(t && t.closest && (t.closest('#dselMenu') || t.closest('.dsel-btn'))) return;
+    dselClose();
+  });
+}
+if(typeof window !== 'undefined' && window.addEventListener){
+  window.addEventListener('scroll', function(){ dselClose(); }, true);
+  window.addEventListener('resize', function(){ dselClose(); });
 }
 
 // ---- 标签页 ----
@@ -292,9 +442,9 @@ async function deleteNodeUI(file){
   const msg = '确定删除 ' + file + '？\n配置文件、链接、端口放行会一起清掉'
     + (n && n.quick ? '，临时隧道服务也会停掉' : '')
     + (hasCDN ? '。\n该入站有 CDN（' + n.cdn_domains.join('、') + '），确定后还会问要不要删 DNS。' : '。');
-  if(!(await confirmBox(msg))) return;
+  if(!(await confirmBox(msg, true))) return;
   let removeCDN = false;
-  if(hasCDN) removeCDN = await confirmBox('同时删除 Cloudflare 上的回源规则和 DNS 记录？');
+  if(hasCDN) removeCDN = await confirmBox('同时删除 Cloudflare 上的回源规则和 DNS 记录？', true);
   const d = await postJSON('/api/nodes/delete', {file: file, remove_cdn: removeCDN});
   if(d.error) return toast(d.error, true);
   toast('已删除 ' + file);
@@ -756,10 +906,12 @@ function updateComboProto(){
   const proto = $('#ncProto').value;
   const transports = comboTransports(proto);
   $('#ncTransport').innerHTML = transports.map(t => '<option value="' + esc(t) + '">' + esc(comboTransportLabel(t)) + '</option>').join('');
-  // 原生传输的协议没有传输选择：整个第二部分隐藏。
+  // 原生传输的协议没有传输选择：整个传输部分隐藏。
   $('#ncTransportSec').hidden = transports.length === 1 && transports[0] === 'native';
   $('#ncSecurityTitle').textContent = comboSecurityTitle(proto);
   $('#ncSecurityLabel').textContent = comboSecurityTitle(proto);
+  // v1.5.19：只有 VLESS 协议下面才有“开启 VLESS 加密”复选框。
+  $('#ncEncWrap').hidden = proto !== 'vless';
   updateComboTransport();
 }
 
@@ -789,9 +941,22 @@ function updateComboFields(){
   }
   $('#ncDomainWrap').hidden = !(certKind === 'domain' || certKind === 'self');
   $('#ncDomainLabel').textContent = certKind === 'self' ? '证书' : '证书域名';
-  const note = $('#ncComboNote');
-  if(c.note){ note.hidden = false; note.textContent = c.note; }
-  else { note.hidden = true; note.textContent = ''; }
+  syncNcSelfDomain();
+}
+
+// v1.5.19：自签证书域名输入框——只在自签类入站（hy2/tuic/anytls）
+// 选了“自签证书（自动生成）”时出现，默认 www.bing.com，用户可以改成
+// 自己的域名；该域名已有自签证书就复用，没有就新生成一张。
+// 选了域名/IP 证书时不显示（走证书下拉）。
+function syncNcSelfDomain(){
+  const wrap = $('#ncSelfDomainWrap');
+  if(!wrap) return;
+  const self = ncCertKindShown === 'self' && $('#ncDomain') && $('#ncDomain').value === '';
+  wrap.hidden = !self;
+  if(self){
+    const inp = $('#ncSelfDomain');
+    if(inp && !inp.value.trim()) inp.value = 'www.bing.com';
+  }
 }
 
 function fillCertSelect(sel, includeSelf){
@@ -1797,6 +1962,8 @@ document.addEventListener('click', e => {
 // ================= 初始化 =================
 
 function initAdmin(){
+  // 深色下拉：面板里所有原生 select 都换掉（含之后动态加进来的）。
+  dselEnhanceAll();
   // 确认弹窗的按钮：确定 / 取消；点遮罩也算取消（覆盖 app.js 里给全部
   // .modal 设的通用“点遮罩关闭”，否则关了弹窗 Promise 永远不 resolve）。
   const cfOk = $('#cfOk'), cfCancel = $('#cfCancel'), cfBox = $('#confirmbox');
@@ -1826,12 +1993,17 @@ function initAdmin(){
   $('#ncProto').onchange = updateComboProto;
   $('#ncTransport').onchange = updateComboTransport;
   $('#ncSecurity').onchange = updateComboFields;
+  $('#ncDomain').onchange = syncNcSelfDomain;
   $('#ncCancel').onclick = () => closeModal('nodecreate');
   $('#ncGo').onclick = async () => {
     const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
       security: $('#ncSecurity').value, port: Number($('#ncPort').value) || 0,
       sni: $('#ncSNICustom').value.trim() || $('#ncSNI').value, domain: $('#ncDomain').value,
-      handshake: $('#ncHandshake').value.trim()};
+      handshake: $('#ncHandshake').value.trim(),
+      // v1.5.19：VLESS 加密复选框（只在 VLESS 协议下显示）；自签证书域名
+      // （只在选了自签证书时传，空着就用共享自签证书）。
+      enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
+      self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
     const btn = $('#ncGo');
     btn.disabled = true;
     const d = await postJSON('/api/nodes/create', body);

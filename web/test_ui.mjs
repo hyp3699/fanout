@@ -270,14 +270,14 @@ comboRow('vless', 'ws', 'none', 'vless-ws', 'none');
 comboRow('vless', 'ws', 'tls', 'vless-ws', 'domain');
 comboRow('vless', 'http', 'none', 'vless-http', 'none');
 comboRow('vless', 'http', 'tls', 'vless-http-tls', 'domain');
-comboRow('vless', 'http', 'reality', 'http-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
+comboRow('vless', 'http', 'reality', 'http-reality', 'none', { sni: true });
 comboRow('vless', 'grpc', 'none', 'vless-grpc', 'none');
 comboRow('vless', 'grpc', 'tls', 'vless-grpc-tls', 'domain');
-comboRow('vless', 'grpc', 'reality', 'grpc-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
+comboRow('vless', 'grpc', 'reality', 'grpc-reality', 'none', { sni: true });
 comboRow('vless', 'quic', 'tls', 'vless-quic-tls', 'domain');
 comboRow('vless', 'xhttp', 'none', 'vless-xhttp', 'none');
 comboRow('vless', 'xhttp', 'tls', 'vless-xhttp', 'domain');
-comboRow('vless', 'xhttp', 'reality', 'xhttp-reality', 'none', { sni: true, note: '仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输' });
+comboRow('vless', 'xhttp', 'reality', 'xhttp-reality', 'none', { sni: true });
 comboRow('vless', 'xhttp-udp', 'tls', 'xhttp-udp-tls', 'domain');
 comboRow('vmess', 'tcp', 'none', 'vmess-tcp', 'none');
 comboRow('vmess', 'tcp', 'tls', 'vmess-tcp-tls', 'domain');
@@ -387,10 +387,92 @@ assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + HTTP 有 Realit
 el('#ncSecurity').value = 'reality';
 ctx.updateComboFields();
 assert(!el('#ncSNIWrap').hidden && el('#ncTLSWrap').hidden, 'VLESS + HTTP + Reality 显示伪装域名、不显示证书');
-assert(!el('#ncComboNote').hidden && el('#ncComboNote').textContent.includes('仅 sing-box 客户端支持'), 'Reality + 非 TCP 传输注明仅 sing-box 客户端支持');
+// v1.5.19：组合提示已删掉，不再显示“仅 sing-box 客户端支持”那句
 el('#ncTransport').value = 'xhttp';
 ctx.updateComboTransport();
 assert(el('#ncSecurity').innerHTML.includes('Reality'), 'VLESS + XHTTP 有 Reality');
+
+// ---- v1.5.19：自签证书域名输入框 + VLESS 加密复选框进提交体 ----
+// TUIC 选自签证书时出现域名输入框，默认 www.bing.com，可以改
+el('#ncProto').value = 'tuic';
+ctx.updateComboProto();
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+el('#ncDomain').value = '';
+ctx.syncNcSelfDomain();
+assert(el('#ncSelfDomainWrap').hidden === false, 'TUIC 选自签证书时显示自签证书域名输入框');
+assert(el('#ncSelfDomain').value === 'www.bing.com', '自签证书域名默认 www.bing.com');
+el('#ncSelfDomain').value = 'my.example.com';
+// 选了域名证书就不显示自签域名输入框
+el('#ncDomain').value = 'node.example.com';
+ctx.syncNcSelfDomain();
+assert(el('#ncSelfDomainWrap').hidden === true, 'TUIC 选了域名证书时不显示自签域名输入框');
+el('#ncDomain').value = '';
+ctx.syncNcSelfDomain();
+// VLESS 加密复选框：只有 VLESS 协议下显示，勾选进提交体
+let lastCreateBody = null;
+const realFetch4 = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/nodes/create' && opts && opts.body) {
+    lastCreateBody = JSON.parse(opts.body);
+    return { ok: true, status: 200, json: async () => ({ node: { tag: 'vless-ws-1' } }) };
+  }
+  const r = await realFetch4(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+assert(el('#ncEncWrap').hidden === false, '选 VLESS 时显示开启 VLESS 加密复选框');
+el('#ncEnc').checked = true;
+el('#ncTransport').value = 'ws';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'none';
+ctx.updateComboFields();
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.enc === true, '勾选 VLESS 加密时提交体带 enc:true');
+el('#ncProto').value = 'vmess';
+ctx.updateComboProto();
+assert(el('#ncEncWrap').hidden === true, '选 VMess 时不显示 VLESS 加密复选框');
+// TUIC 自签域名进提交体
+el('#ncProto').value = 'tuic';
+ctx.updateComboProto();
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+el('#ncDomain').value = '';
+ctx.syncNcSelfDomain();
+assert(el('#ncSelfDomain').value === 'my.example.com', '改过的自签域名保留，不被默认覆盖');
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.self_domain === 'my.example.com', '自签域名进提交体');
+assert(lastCreateBody && lastCreateBody.domain === '', '选自签时证书域名为空');
+ctx.fetch = realFetch4;
+
+// ---- v1.5.19：深色下拉 ----
+// 按钮文案取当前选中项；点按钮打开深色菜单；点选项改值并收起菜单
+const fakeSel = {tagName: 'SELECT', value: 'b', disabled: false,
+  options: [
+    {value: 'a', textContent: '选项A', selected: false, disabled: false},
+    {value: 'b', textContent: '选项B', selected: true, disabled: false},
+  ],
+  parentNode: {insertBefore: function(){}},
+  classList: {add: function(){}},
+};
+ctx.dselEnhance(fakeSel);
+assert(fakeSel._dselBtn && fakeSel._dselTxt.textContent === '选项B', '深色下拉按钮显示当前选中项');
+fakeSel._dselBtn.onclick();
+assert(ctx.dselMenu && ctx.dselMenu.children.length === 2, '点下拉按钮打开深色菜单、列出全部选项');
+ctx.dselMenu.children[0].onclick();
+assert(fakeSel.value === 'a', '点菜单选项改 select 的值');
+assert(ctx.dselMenu === null, '选完收起菜单');
+// 删除入站的确认框用 compact 版
+const cfP = ctx.confirmBox('删？', true);
+assert(el('#confirmbox').classList.contains('compact'), '删除入站的确认框用 compact 小尺寸');
+ctx.cfDone(false);
+await cfP;
+assert(!el('#confirmbox').classList.contains('compact'), '确认完 compact 标记清除');
 
 // ---- 用户卡片 ----
 ctx.subsState = { subs: [{
@@ -560,6 +642,33 @@ assert(webGo.includes('id="cfText"') && webGo.includes('id="cfOk"') && webGo.inc
 assert(css.includes('#confirmbox .sheet'), '确认弹窗有独立的尺寸样式');
 const cfSheetRule = css.slice(css.indexOf('#confirmbox .sheet'));
 assert(cfSheetRule.slice(0, cfSheetRule.indexOf('}')).includes('420px'), '确认弹窗宽度不超过 420px');
+// v1.5.19：原生 select 下拉改成面板自己的深色下拉组件（color-scheme 在部分浏览器上不生效）
+assert(adminSrc.includes('dselEnhance') && adminSrc.includes('dselMenu'), '有深色下拉组件（增强 + 菜单）');
+assert(css.includes('select.dsel-hidden'), '原生 select 被藏起来');
+assert(css.includes('#dselMenu'), '深色下拉菜单有独立样式');
+{
+  const menuRule = css.slice(css.indexOf('#dselMenu'));
+  assert(menuRule.slice(0, menuRule.indexOf('}')).includes('background:#12151a'), '下拉菜单是深色背景');
+}
+assert(css.includes('.dsel-btn'), '下拉按钮有独立样式');
+{
+  const btnRule = css.slice(css.indexOf('.dsel-btn{'));
+  assert(btnRule.slice(0, btnRule.indexOf('}')).includes('background:#0e1116'), '下拉按钮黑底');
+}
+assert(fs.readFileSync('web/app.js', 'utf8').includes('syncDselAll'), '打开弹窗时同步下拉按钮文案');
+// v1.5.19：删除入站的确认框 compact 版更小；链接/详情弹窗（logbox）改小
+assert(css.includes('#confirmbox.compact .sheet'), '删除确认框有 compact 小尺寸样式');
+{
+  const compactRule = css.slice(css.indexOf('#confirmbox.compact .sheet'));
+  assert(compactRule.slice(0, compactRule.indexOf('}')).includes('340px'), '删除确认框 compact 版宽度不超过 340px');
+}
+assert(css.includes('#logbox .sheet'), '链接弹窗有独立的尺寸样式');
+{
+  const logRule = css.slice(css.indexOf('#logbox .sheet'));
+  assert(logRule.slice(0, logRule.indexOf('}')).includes('480px'), '链接弹窗宽度不超过 480px');
+  assert(logRule.slice(0, logRule.indexOf('}')).includes('max-height:72vh'), '链接弹窗高度受限、内容内部滚动');
+}
+assert(css.includes('#logbox textarea'), '链接弹窗里的文本框有独立样式');
 // 不再直接调用原生 confirm：admin.js 只剩 confirmBox 里的回退分支，app.js 一处都没有
 assert((adminSrc.match(/confirm\(/g) || []).length === 1, 'admin.js 里原生 confirm 只剩 confirmBox 的回退分支');
 const appSrc = fs.readFileSync('web/app.js', 'utf8');
@@ -573,6 +682,11 @@ const adminJs = fs.readFileSync('web/admin.js', 'utf8');
 assert(!adminJs.includes('每个凭证起个名字'), '凭证设置区已删掉“每个凭证起个名字”提示');
 assert(!adminJs.includes('还没有凭证'), '凭证设置区与续期弹窗不再显示“还没有凭证”');
 assert(!webGo.includes('还没有凭证'), '续期弹窗 HTML 里不再有“还没有凭证”');
+// v1.5.19：添加入站的“第一部分/第二部分/第三部分”小标题与 Reality 提示都删掉
+assert(!webGo.includes('第一部分') && !webGo.includes('第二部分') && !webGo.includes('第三部分'), '添加入站不再有第一/二/三部分小标题');
+assert(!webGo.includes('ncComboNote'), '添加入站 HTML 里不再有组合提示元素');
+assert(!adminJs.includes('ncComboNote'), '添加入站 JS 里不再写组合提示');
+assert(!adminJs.includes('仅 sing-box 客户端支持'), '添加入站不再显示“仅 sing-box 客户端支持”提示');
 
 // ---- 续期弹窗改小：居中小对话框，不占满手机屏幕 ----
 assert(css.includes('#certrenew .sheet'), '续期弹窗有独立的尺寸样式');

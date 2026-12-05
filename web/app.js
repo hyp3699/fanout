@@ -347,7 +347,7 @@ async function poll(){
 let regions = [], region = '', regionsLoaded = false;
 
 // 打开时挪到 body 最后：后开的弹窗永远叠在前一个上面（比如节点面板里点限速/流量）
-function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.add('open'); }
+function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.add('open'); if(typeof syncDselAll === 'function') syncDselAll(m); }
 function closeModal(id){ $('#' + id).classList.remove('open'); }
 
 document.addEventListener('click', e => {
@@ -356,6 +356,8 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if(e.key !== 'Escape') return;
+  // 深色下拉菜单开着时 Esc 只收起菜单，不动底下的弹窗。
+  if(typeof dselMenu !== 'undefined' && dselMenu && typeof dselClose === 'function'){ dselClose(); return; }
   // 确认弹窗开着时 Esc = 取消确认，不动底下的弹窗（cfDone 在 admin.js 里）。
   const cb = document.getElementById('confirmbox');
   if(cb && cb.classList.contains('open') && typeof cfDone === 'function'){ cfDone(false); return; }

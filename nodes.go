@@ -494,17 +494,19 @@ func applySingboxReload() error {
 // v1.5.17 起用三项组合：Protocol / Transport / Security；Kind 为空时按组合解析。
 // Security 一栏对 Shadowsocks 是加密方法，对 ShadowTLS 是版本号（v1/v2/v3）。
 type nodeCreateSpec struct {
-	Kind      string `json:"kind"`
-	Protocol  string `json:"protocol"`
-	Transport string `json:"transport"`
-	Security  string `json:"security"`
-	Handshake string `json:"handshake"` // ShadowTLS 握手域名
-	Port      int    `json:"port"`      // 0 = 自动挑一个空闲端口
-	CertMode  string `json:"cert_mode"` // self / domain（TLS 类入站）
-	Domain    string `json:"domain"`    // CertMode=domain 时用它的证书
-	AddTLS    bool   `json:"add_tls"`   // ws / xhttp 类可选加证书
-	SNI       string `json:"sni"`       // Reality 伪装域名
-	Quick     bool   `json:"quick"`     // 建完立刻开临时隧道（脚本「添加临时隧道」那一项）
+	Kind       string `json:"kind"`
+	Protocol   string `json:"protocol"`
+	Transport  string `json:"transport"`
+	Security   string `json:"security"`
+	Handshake  string `json:"handshake"`   // ShadowTLS 握手域名
+	Port       int    `json:"port"`        // 0 = 自动挑一个空闲端口
+	CertMode   string `json:"cert_mode"`   // self / domain（TLS 类入站）
+	Domain     string `json:"domain"`      // CertMode=domain 时用它的证书
+	SelfDomain string `json:"self_domain"` // 自签证书域名（自签且未选域名证书时；默认 www.bing.com）
+	Enc        bool   `json:"enc"`         // 新建 VLESS 入站时开启 VLESS 加密
+	AddTLS     bool   `json:"add_tls"`     // ws / xhttp 类可选加证书
+	SNI        string `json:"sni"`         // Reality 伪装域名
+	Quick      bool   `json:"quick"`       // 建完立刻开临时隧道（脚本「添加临时隧道」那一项）
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -566,12 +568,22 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	switch info.TLS {
 	case "self":
 		// v1.5.18：hy2/tuic/anytls 创建时也能选域名/IP 证书（不填就用共享自签证书）。
+		// v1.5.19：自签证书可以填域名（默认 www.bing.com）：该域名已有自签证书就复用，
+		// 没有就新生成一张；链接里的 sni 就是这个域名（走 insecure + 指纹分支，
+		// 与「更换证书」里绑指定域名自签同款）。
 		if strings.TrimSpace(spec.Domain) != "" {
 			c, k := certPathsFor(spec.Domain)
 			if !pathExists(c) || !pathExists(k) {
 				return nil, user, fmt.Errorf("没有找到 %s 的证书（%s），请先在「证书」里申请", spec.Domain, c)
 			}
 			certPath, keyPath, sni, useTLS = c, k, spec.Domain, true
+		} else if strings.TrimSpace(spec.SelfDomain) != "" {
+			selfDomain := strings.TrimSpace(spec.SelfDomain)
+			c, k, err := ensureSelfSignedCertForDomain(selfDomain)
+			if err != nil {
+				return nil, user, err
+			}
+			certPath, keyPath, sni, useTLS = c, k, selfDomain, true
 		} else {
 			c, k, err := ensureSelfSignedCert()
 			if err != nil {
@@ -831,6 +843,18 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		return nil, user, fmt.Errorf("这个入站类型网页暂不支持：%s", spec.Kind)
 	}
 	addPlaceholderUser(ib)
+	// v1.5.19：新建 VLESS 入站时勾选“开启 VLESS 加密”，直接写 decryption；
+	// 链接里的 encryption 由 describeNode 从它推导（与节点管理里的 enc 开关同款机制）。
+	if spec.Enc {
+		if info.Proto != "vless" {
+			return nil, user, fmt.Errorf("只有 VLESS 入站能开加密")
+		}
+		dec, _, err := generateVLESSEncKeys()
+		if err != nil {
+			return nil, user, err
+		}
+		ib["decryption"] = dec
+	}
 	return map[string]any{"inbounds": []any{ib}}, user, nil
 }
 

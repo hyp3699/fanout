@@ -48,6 +48,26 @@ type certItem struct {
 // ensureSelfSignedCert 保证 /etc/sing-box/cert.pem 与 private.key 在。
 // 脚本安装时已经生成过；没有就现造一张（10 年自签，SAN 带公网 IP），
 // 免得网页建的 Hysteria2 / TUIC 因为没有证书直接失败。
+// ensureSelfSignedCertForDomain 给指定域名拿一张自签证书：该域名已有
+// 自签证书就直接复用，没有就新生成一张（10 年，CN/SAN 就是该域名，
+// 与「申请证书」里自签模式同款校验：泛域名与已有 CA 证书的域名都会报错）。
+// domain 为空时回退到共享自签证书。
+func ensureSelfSignedCertForDomain(domain string) (string, string, error) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return ensureSelfSignedCert()
+	}
+	c, k := certPathsFor(domain)
+	if info := readCertInfo(c); info != nil && info.selfSigned && pathExists(k) {
+		return c, k, nil
+	}
+	item, _, err := issueSelfSignedCert(certIssueSpec{Domain: domain})
+	if err != nil {
+		return "", "", err
+	}
+	return item.CertPath, item.KeyPath, nil
+}
+
 func ensureSelfSignedCert() (string, string, error) {
 	lp := panelPaths()
 	if pathExists(lp.SelfCert) && pathExists(lp.SelfKey) {

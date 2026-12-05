@@ -36,7 +36,6 @@ type comboEntry struct {
 	Cert      string `json:"cert"`      // none / self / domain：建入站时证书怎么来
 	NeedsSNI  bool   `json:"needs_sni"` // Reality 伪装域名
 	NeedsHS   bool   `json:"needs_hs"`  // ShadowTLS 握手域名
-	Note      string `json:"note,omitempty"`
 }
 
 var comboProtocolOrder = []string{
@@ -77,17 +76,17 @@ var comboTable = []comboEntry{
 	{Protocol: "vless", Transport: "ws", Security: "tls", Kind: "vless-ws", Cert: "domain"},
 	{Protocol: "vless", Transport: "http", Security: "none", Kind: "vless-http", Cert: "none"},
 	{Protocol: "vless", Transport: "http", Security: "tls", Kind: "vless-http-tls", Cert: "domain"},
-	{Protocol: "vless", Transport: "http", Security: "reality", Kind: "http-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
+	{Protocol: "vless", Transport: "http", Security: "reality", Kind: "http-reality", Cert: "none", NeedsSNI: true},
 	{Protocol: "vless", Transport: "grpc", Security: "none", Kind: "vless-grpc", Cert: "none"},
 	{Protocol: "vless", Transport: "grpc", Security: "tls", Kind: "vless-grpc-tls", Cert: "domain"},
-	{Protocol: "vless", Transport: "grpc", Security: "reality", Kind: "grpc-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
-	{Protocol: "vless", Transport: "quic", Security: "tls", Kind: "vless-quic-tls", Cert: "domain", Note: "QUIC 必须配 TLS"},
+	{Protocol: "vless", Transport: "grpc", Security: "reality", Kind: "grpc-reality", Cert: "none", NeedsSNI: true},
+	{Protocol: "vless", Transport: "quic", Security: "tls", Kind: "vless-quic-tls", Cert: "domain"},
 	{Protocol: "vless", Transport: "httpupgrade", Security: "none", Kind: "vless-httpupgrade", Cert: "none"},
 	{Protocol: "vless", Transport: "httpupgrade", Security: "tls", Kind: "vless-httpupgrade-tls", Cert: "domain"},
 	{Protocol: "vless", Transport: "xhttp", Security: "none", Kind: "vless-xhttp", Cert: "none"},
 	{Protocol: "vless", Transport: "xhttp", Security: "tls", Kind: "vless-xhttp", Cert: "domain"},
-	{Protocol: "vless", Transport: "xhttp", Security: "reality", Kind: "xhttp-reality", Cert: "none", NeedsSNI: true, Note: "仅 sing-box 客户端支持，Xray 客户端不认 Reality+非 TCP 传输"},
-	{Protocol: "vless", Transport: "xhttp-udp", Security: "tls", Kind: "xhttp-udp-tls", Cert: "domain", Note: "XHTTP over UDP（alpn h3），TCP/UDP 端口都放行"},
+	{Protocol: "vless", Transport: "xhttp", Security: "reality", Kind: "xhttp-reality", Cert: "none", NeedsSNI: true},
+	{Protocol: "vless", Transport: "xhttp-udp", Security: "tls", Kind: "xhttp-udp-tls", Cert: "domain"},
 	// ---- VMess ----
 	{Protocol: "vmess", Transport: "tcp", Security: "none", Kind: "vmess-tcp", Cert: "none"},
 	{Protocol: "vmess", Transport: "tcp", Security: "tls", Kind: "vmess-tcp-tls", Cert: "domain"},
@@ -97,7 +96,7 @@ var comboTable = []comboEntry{
 	{Protocol: "vmess", Transport: "http", Security: "tls", Kind: "vmess-http-tls", Cert: "domain"},
 	{Protocol: "vmess", Transport: "grpc", Security: "none", Kind: "vmess-grpc", Cert: "none"},
 	{Protocol: "vmess", Transport: "grpc", Security: "tls", Kind: "vmess-grpc-tls", Cert: "domain"},
-	{Protocol: "vmess", Transport: "quic", Security: "tls", Kind: "vmess-quic-tls", Cert: "domain", Note: "QUIC 必须配 TLS"},
+	{Protocol: "vmess", Transport: "quic", Security: "tls", Kind: "vmess-quic-tls", Cert: "domain"},
 	{Protocol: "vmess", Transport: "httpupgrade", Security: "none", Kind: "vmess-httpupgrade", Cert: "none"},
 	{Protocol: "vmess", Transport: "httpupgrade", Security: "tls", Kind: "vmess-httpupgrade-tls", Cert: "domain"},
 	{Protocol: "vmess", Transport: "xhttp", Security: "none", Kind: "vmess-xhttp", Cert: "none"},
@@ -112,7 +111,7 @@ var comboTable = []comboEntry{
 	{Protocol: "trojan", Transport: "http", Security: "tls", Kind: "trojan-http-tls", Cert: "domain"},
 	{Protocol: "trojan", Transport: "grpc", Security: "none", Kind: "trojan-grpc", Cert: "none"},
 	{Protocol: "trojan", Transport: "grpc", Security: "tls", Kind: "trojan-grpc-tls", Cert: "domain"},
-	{Protocol: "trojan", Transport: "quic", Security: "tls", Kind: "trojan-quic-tls", Cert: "domain", Note: "QUIC 必须配 TLS"},
+	{Protocol: "trojan", Transport: "quic", Security: "tls", Kind: "trojan-quic-tls", Cert: "domain"},
 	{Protocol: "trojan", Transport: "httpupgrade", Security: "none", Kind: "trojan-httpupgrade", Cert: "none"},
 	{Protocol: "trojan", Transport: "httpupgrade", Security: "tls", Kind: "trojan-httpupgrade-tls", Cert: "domain"},
 	{Protocol: "trojan", Transport: "xhttp", Security: "none", Kind: "trojan-xhttp", Cert: "none"},

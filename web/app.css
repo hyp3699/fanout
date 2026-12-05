@@ -95,6 +95,31 @@ main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
 #certrenew .sheet .body{overflow:auto}
 /* 确认弹窗：居中小对话框（v1.5.18，原生 confirm 在手机浅色模式下是白底，改用面板自己的深色弹窗） */
 #confirmbox .sheet{width:min(420px,calc(100vw - 48px));margin:auto}
+/* v1.5.19：删除入站的确认框再小一号 */
+#confirmbox.compact .sheet{width:min(340px,calc(100vw - 64px))}
+#confirmbox.compact .sheet .body{padding:10px 12px}
+/* v1.5.19：链接/详情弹窗（logbox）改小：同续期弹窗的尺寸，四周留边、内容内部滚动 */
+#logbox .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh}
+#logbox .sheet .body{overflow:auto}
+#logbox textarea{min-height:180px}
+/* 深色下拉（v1.5.19）：替代原生 select，弹出列表深色，不再出白底。
+   原生 select 藏起来（.dsel-hidden），按钮 + 菜单取而代之；菜单挂在 body 上
+   （position:fixed），免得被弹窗的 overflow 裁掉。 */
+select.dsel-hidden{display:none}
+.dsel{display:block;width:100%}
+.dsel-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  width:100%;background:#0e1116;border:1px solid var(--line);color:var(--text);
+  border-radius:4px;padding:5px 8px;font:inherit;cursor:pointer;text-align:left}
+.dsel-btn:hover:not(:disabled){border-color:var(--accent)}
+.dsel-btn:disabled{opacity:.55;cursor:default}
+.dsel-btn .dsel-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.dsel-btn .dsel-arrow{color:var(--dim);flex:none}
+#dselMenu{position:fixed;z-index:90;background:#12151a;border:1px solid var(--line);
+  border-radius:4px;max-height:min(320px,50vh);overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.dsel-opt{padding:8px 10px;cursor:pointer;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsel-opt:hover{background:rgba(74,158,218,.15)}
+.dsel-opt.sel{color:var(--accent)}
+.dsel-opt.dis{opacity:.45;cursor:default}
 .sheet .head{display:flex;align-items:center;gap:10px;padding:10px 14px;
   border-bottom:1px solid var(--line);background:var(--panel);border-radius:6px 6px 0 0}
 .sheet .head h2{font-size:12px;margin:0;font-weight:600}
