@@ -24,14 +24,18 @@ import (
 // cdnPreferredHost 是脚本里出口用的 Cloudflare 优选域名（CFIP）。
 var cdnPreferredHost = "cf.877774.xyz"
 
-// quickKinds 是临时隧道支持的全部协议（v1.5.26：从 4 种补到 7 种）。
-// 本地直连实测 7 种全通（含 3 种 VLESS 加密），见
-// ~/workspace/fanout-qt-test-1206/REPORT.md；但真实 trycloudflare 隧道
-// 在本机建不出（出口 IP 被 Cloudflare 封 403），XHTTP 类过真实隧道是否通
-// 还没验证——发布说明里不要写“过隧道能通”，等用户在服务器上实测。
-var quickKinds = []string{"vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls"}
+// quickKinds 是临时隧道新建与切换目标支持的协议（v1.5.26：从 4 种补到 7 种；
+// v1.5.32：XHTTP 4 种下线，只剩 3 种 WS——免费 cf 隧道边缘不支持 XHTTP
+// 流式响应，XHTTP 走真实 trycloudflare 隧道带不动实际流量，见
+// web/admin.js 里 quickKinds 上面的注释；新建与切换都选不到 XHTTP）。
+var quickKinds = []string{"vless-ws", "vmess-ws", "trojan-ws"}
 
-// isQuickKind 判断一种入站能不能挂临时隧道。
+// quickKindsLegacy 是已经建好的 XHTTP 隧道入站的 4 个种类：不再新建、
+// 不再切过去，但已有的照常管理——启动/停止/重载/诊断/切回 WS 都要走通，
+// 不能因为下线就把现成隧道弄坏（v1.5.32）。
+var quickKindsLegacy = []string{"vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls"}
+
+// isQuickKind 判断一种入站能不能新建临时隧道、能不能作为切换目标。
 func isQuickKind(kind string) bool {
 	for _, k := range quickKinds {
 		if k == kind {
@@ -39,6 +43,27 @@ func isQuickKind(kind string) bool {
 		}
 	}
 	return false
+}
+
+// isLegacyQuickKind 判断一种入站是不是已有的 XHTTP 隧道入站的种类。
+func isLegacyQuickKind(kind string) bool {
+	for _, k := range quickKindsLegacy {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// isQuickTunnelKind 判断一条已建好的入站能不能走 cf隧道的操作（启动/停止/
+// 切换出去）：3 种 WS 一律可以；4 种 XHTTP 只有已有的才可以——以 dedicated
+// 标记为准（isQuickDedicated），手写一个没有标记的 xhttp 入站文件不在此列。
+// 新建与切换目标不走这里，走 isQuickKind。
+func isQuickTunnelKind(n *node) bool {
+	if isQuickKind(n.Kind) {
+		return true
+	}
+	return isLegacyQuickKind(n.Kind) && isQuickDedicated(n)
 }
 
 // quickUnitName 与脚本 qt_name 一致。
@@ -500,9 +525,9 @@ func quickStart(file string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch n.Kind {
-	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls":
-	default:
+	// v1.5.32：XHTTP 不再新建，但已有的 XHTTP 隧道（有 dedicated 标记）
+	// 启动还要走通；手写没有标记的 xhttp 入站不在此列。
+	if !isQuickTunnelKind(n) {
 		return nil, fmt.Errorf("%s 类型的入站不支持 cf隧道（只支持 WS / XHTTP 类）", n.Kind)
 	}
 	if !systemdAvailable() {
@@ -544,9 +569,8 @@ func quickStartForce(file string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch n.Kind {
-	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls":
-	default:
+	// v1.5.32：与 quickStart 同理，已有的 XHTTP 隧道强制重启也要走通。
+	if !isQuickTunnelKind(n) {
 		return nil, fmt.Errorf("%s 类型的入站不支持 cf隧道（只支持 WS / XHTTP 类）", n.Kind)
 	}
 	if !systemdAvailable() {
@@ -1005,11 +1029,12 @@ func quickTargetShape(target string) (proto, transport string) {
 	return proto, transport
 }
 
-// quickSwitchProtocol 在 7 种临时隧道协议之间切换（脚本 qt_switch_protocol）。
+// quickSwitchProtocol 在临时隧道协议之间切换（脚本 qt_switch_protocol）。
 //
-// v1.5.26 从“只切 WS”扩到 7 种互切：XHTTP 类过真实 trycloudflare 隧道是否通
-// 还没在服务器上验证过（本机出口 IP 被 Cloudflare 封了 403，本地直连 7 种
-// 全通），切过去后请在服务器上实测；发布说明里不要写“过隧道能通”。
+// v1.5.26 从“只切 WS”扩到 7 种互切；v1.5.32 缩回 3 种 WS 互切：
+// XHTTP 4 种不再是切换目标（免费 cf 隧道边缘不支持 XHTTP 流式响应，
+// 走真实 trycloudflare 隧道带不动实际流量）；但已有的 XHTTP 隧道入站
+// 还是切换的源——切回 WS 要走通，源检查走 isQuickTunnelKind。
 // 端口、路径、用户保持不变；VLESS 之间切换时 decryption 原样保留（加密跟着走），
 // 切出 VLESS 时删掉 decryption（vmess/trojan 入站没有这个字段，留着会被
 // sing-box check 以 unknown field 拒掉）。
@@ -1028,7 +1053,7 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !isQuickKind(n.Kind) {
+	if !isQuickTunnelKind(n) {
 		return nil, fmt.Errorf("只有 WS / XHTTP 类 cf隧道能切换协议")
 	}
 	if !isQuickDedicated(n) {

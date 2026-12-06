@@ -229,13 +229,17 @@ func TestQuickResetCreds(t *testing.T) {
 // TestQuickSwitchProtocolSevenKinds v1.5.26：7 种临时隧道协议互切。
 // 切到 trojan 时用户字段必须是 password（写 uuid 会被 sing-box check 以
 // unknown field 拒掉）；VLESS 之间切 decryption 跟着走，切出 VLESS 时删掉。
-func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
+// TestQuickSwitchProtocolWsKinds v1.5.32：临时隧道只剩 3 种 WS 互切。
+// 源是已有的 vless-xhttp 隧道（遗留入站）：切回 WS 要走通；
+// 切到 XHTTP 目标要拒绝。凭据字段映射、decryption 处理、WS early-data
+// 仍保留覆盖（原七种互切测试的 WS 部分）。
+func TestQuickSwitchProtocolWsKinds(t *testing.T) {
 	lp, _ := setupPanel(t)
 	dec, _, err := generateVLESSEncKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 带加密的 VLESS XHTTP 专用入站
+	// 带加密的 VLESS XHTTP 专用入站（遗留）
 	body := `{"inbounds":[{"type":"vless","tag":"vless-xhttp-1","listen":"127.0.0.1","listen_port":8101,
       "users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],
       "decryption": "` + dec + `",
@@ -245,12 +249,12 @@ func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
 	_ = writeFileAtomic(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated"), nil, 0644)
 	_ = os.WriteFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"), []byte(""), 0644)
 
-	// 1) vless-xhttp（带加密）→ trojan-xhttp：协议与传输都变，用户变 password，decryption 删掉
-	n, err := quickSwitchProtocol("vless-xhttp-1.json", "trojan-xhttp")
+	// 1) vless-xhttp（带加密）→ trojan-ws：协议与传输都变，用户变 password，decryption 删掉
+	n, err := quickSwitchProtocol("vless-xhttp-1.json", "trojan-ws")
 	if err != nil {
-		t.Fatalf("切到 trojan-xhttp 失败: %v", err)
+		t.Fatalf("切到 trojan-ws 失败: %v", err)
 	}
-	if n.Kind != "trojan-xhttp" || n.Protocol != "trojan" || n.Transport != "xhttp" {
+	if n.Kind != "trojan-ws" || n.Protocol != "trojan" || n.Transport != "ws" {
 		t.Fatalf("切换结果不对: %+v", n)
 	}
 	if n.Path != "/abc-xhttp" {
@@ -275,12 +279,12 @@ func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
 		t.Error("旧配置文件没删掉")
 	}
 
-	// 2) trojan-xhttp → vmess-xhttp：密码变回 uuid
-	n, err = quickSwitchProtocol(n.File, "vmess-xhttp")
+	// 2) trojan-ws → vmess-ws：密码变回 uuid
+	n, err = quickSwitchProtocol(n.File, "vmess-ws")
 	if err != nil {
-		t.Fatalf("切到 vmess-xhttp 失败: %v", err)
+		t.Fatalf("切到 vmess-ws 失败: %v", err)
 	}
-	if n.Protocol != "vmess" || n.Transport != "xhttp" {
+	if n.Protocol != "vmess" || n.Transport != "ws" {
 		t.Fatalf("切换结果不对: %+v", n)
 	}
 	doc, _ = readNodeDoc(n.File)
@@ -289,23 +293,10 @@ func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
 		t.Errorf("vmess uuid 应该沿用原密码值: %+v", users[0])
 	}
 
-	// 3) vmess-xhttp → xhttp-udp-tls：本质是 VLESS + xhttp，不配 TLS
-	n, err = quickSwitchProtocol(n.File, "xhttp-udp-tls")
-	if err != nil {
-		t.Fatalf("切到 xhttp-udp-tls 失败: %v", err)
-	}
-	if n.Protocol != "vless" || n.Transport != "xhttp" {
-		t.Fatalf("切换结果不对: %+v", n)
-	}
-	doc, _ = readNodeDoc(n.File)
-	if _, hasTLS := firstInbound(doc)["tls"]; hasTLS {
-		t.Error("隧道形态的 xhttp-udp-tls 不该配 TLS（TLS 由 trycloudflare 边缘终结）")
-	}
-
-	// 4) xhttp-udp-tls → vless-ws：回到 WS，带 early-data
+	// 3) vmess-ws → vless-ws：回到 VLESS WS，带 early-data
 	n, err = quickSwitchProtocol(n.File, "vless-ws")
 	if err != nil {
-		t.Fatalf("切回 vless-ws 失败: %v", err)
+		t.Fatalf("切到 vless-ws 失败: %v", err)
 	}
 	doc, _ = readNodeDoc(n.File)
 	tr := obj(firstInbound(doc)["transport"])
@@ -313,31 +304,21 @@ func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
 		t.Errorf("WS 传输应该带 early-data: %+v", tr)
 	}
 
-	// 5) vless-ws（带加密）→ vless-xhttp：decryption 跟着走
-	dec2, _, err := generateVLESSEncKeys()
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, _ = readNodeDoc(n.File)
-	firstInbound(doc)["decryption"] = dec2
-	if err := saveNodeDoc(n.File, doc); err != nil {
-		t.Fatal(err)
-	}
-	n, err = quickSwitchProtocol(n.File, "vless-xhttp")
-	if err != nil {
-		t.Fatalf("VLESS 之间切换失败: %v", err)
-	}
-	doc, _ = readNodeDoc(n.File)
-	if str(firstInbound(doc)["decryption"]) != dec2 {
-		t.Error("VLESS 之间切换，decryption 应该原样保留")
-	}
-	if !n.EncOn {
-		t.Error("切换后的节点应该识别为已开 enc")
-	}
-
-	// 6) 同种拒绝、非法目标拒绝
-	if _, err := quickSwitchProtocol(n.File, "vless-xhttp"); err == nil {
+	// 4) 同种拒绝、XHTTP 目标拒绝、非法目标拒绝
+	if _, err := quickSwitchProtocol(n.File, "vless-ws"); err == nil {
 		t.Error("切到同一种应该拒绝")
+	}
+	if _, err := quickSwitchProtocol(n.File, "vless-xhttp"); err == nil {
+		t.Error("切到 vless-xhttp 应该拒绝（XHTTP 类已下线）")
+	}
+	if _, err := quickSwitchProtocol(n.File, "vmess-xhttp"); err == nil {
+		t.Error("切到 vmess-xhttp 应该拒绝（XHTTP 类已下线）")
+	}
+	if _, err := quickSwitchProtocol(n.File, "trojan-xhttp"); err == nil {
+		t.Error("切到 trojan-xhttp 应该拒绝（XHTTP 类已下线）")
+	}
+	if _, err := quickSwitchProtocol(n.File, "xhttp-udp-tls"); err == nil {
+		t.Error("切到 xhttp-udp-tls 应该拒绝（XHTTP 类已下线）")
 	}
 	if _, err := quickSwitchProtocol(n.File, "trojan-tcp"); err == nil {
 		t.Error("切到临时隧道不支持的协议应该拒绝")
@@ -400,25 +381,54 @@ func TestQuickRefreshLinkNewXhttpKinds(t *testing.T) {
 	}
 }
 
-// TestQuickStartAcceptsSevenKinds quickStart 白名单扩到 7 种：
-// 7 种都通过类型检查（走到 systemd 检查才失败，本机没有 systemd）；
-// 非 WS/XHTTP 类在类型检查就被拒。
-func TestQuickStartAcceptsSevenKinds(t *testing.T) {
+// TestQuickStartAcceptsWsKinds v1.5.32：quickStart 只接受 3 种 WS 新隧道；
+// 已有的 XHTTP 隧道（有 dedicated 标记）启动还要走通；
+// 没有标记的 xhttp 入站与非 WS/XHTTP 类在类型检查就被拒。
+func TestQuickStartAcceptsWsKinds(t *testing.T) {
 	lp, _ := setupPanel(t)
 	if systemdAvailable() {
 		t.Skip("本机有 systemd，跳过（会真去启动隧道）")
 	}
 	for _, kind := range quickKinds {
 		file := kind + "-1.json"
-		writeTestNode(t, lp, file, `{"inbounds":[{"type":"vless","tag":"`+kind+`-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
+		writeTestNode(t, lp, file, `{"inbounds":[{"type":"vless","tag":"`+kind+`-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"ws","path":"/abc-ws"}}]}`)
 		_, err := quickStart(file)
 		if err == nil || strings.Contains(err.Error(), "不支持 cf隧道") {
 			t.Errorf("%s 应该通过类型检查: %v", kind, err)
 		}
 	}
+	// 没有 dedicated 标记的 xhttp 入站：不是已有的隧道，启动要拒绝。
+	for _, kind := range quickKindsLegacy {
+		file := kind + "-1.json"
+		writeTestNode(t, lp, file, `{"inbounds":[{"type":"vless","tag":"`+kind+`-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
+		if _, err := quickStart(file); err == nil || !strings.Contains(err.Error(), "不支持 cf隧道") {
+			t.Errorf("没有标记的 %s 应该在类型检查被拒: %v", kind, err)
+		}
+	}
+	// 有 dedicated 标记的 xhttp 入站：是已有的隧道，启动要通过类型检查。
+	for _, kind := range quickKindsLegacy {
+		file := kind + "-1.json"
+		_ = os.MkdirAll(lp.QuickDir, 0755)
+		_ = writeFileAtomic(filepath.Join(lp.QuickDir, kind+"-1.dedicated"), nil, 0644)
+		if _, err := quickStart(file); err == nil || strings.Contains(err.Error(), "不支持 cf隧道") {
+			t.Errorf("有标记的 %s 应该通过类型检查: %v", kind, err)
+		}
+	}
 	writeTestNode(t, lp, "trojan-tcp-1.json", `{"inbounds":[{"type":"trojan","tag":"trojan-tcp-1","listen":"::","listen_port":8101,"users":[{"name":"u1","password":"x"}]}]}`)
 	if _, err := quickStart("trojan-tcp-1.json"); err == nil || !strings.Contains(err.Error(), "不支持 cf隧道") {
 		t.Errorf("trojan-tcp 应该在类型检查被拒: %v", err)
+	}
+}
+
+// TestCreateQuickTunnelRejectsXhttpKinds v1.5.32：新建临时隧道时 XHTTP 类
+// 种类直接拒绝（只剩 3 种 WS）。cf-quick 别名（默认 VMess WS）不受影响，
+// 见 setupQuickVmessWS（各切换测试都在用）。
+func TestCreateQuickTunnelRejectsXhttpKinds(t *testing.T) {
+	_, _ = setupPanel(t)
+	for _, kind := range quickKindsLegacy {
+		if _, err := createNode(nodeCreateSpec{Kind: kind, Quick: true, Port: 8101}); err == nil || !strings.Contains(err.Error(), "XHTTP 类已下线") {
+			t.Errorf("新建 %s 隧道应该拒绝: %v", kind, err)
+		}
 	}
 }
 
@@ -534,13 +544,13 @@ func TestCreateQuickTunnelInbound(t *testing.T) {
 	}
 }
 
-// TestQuickSwitchVmessWsToVlessXhttpRealCreated v1.5.30：切换协议不重启隧道——
+// TestQuickSwitchVmessWsToTrojanWsRealCreated v1.5.30：切换协议不重启隧道——
 // 旧单元进程不动、域名保持原来那个，链接按新协议格式重写（域名还是旧的）。
-// 源是面板真实创建的专用 VMess WS 入站（不是手写最小配置），切到 vless-xhttp。
+// 源是面板真实创建的专用 VMess WS 入站（不是手写最小配置），切到 trojan-ws。
 // 全流程走真实代码，只 stub systemd/cloudflared/域名。
 // 真实 trycloudflare 隧道本机建不出（出口 IP 被封 403）；联通实测见
-// TestQuickSwitchVlessXhttpLiveConnect。
-func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
+// TestQuickSwitchTrojanWsLiveConnect。
+func TestQuickSwitchVmessWsToTrojanWsRealCreated(t *testing.T) {
 	lp, fake := setupPanel(t)
 	_ = os.WriteFile(lp.QuickBin, []byte("#!/bin/sh\n"), 0755)
 	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
@@ -570,11 +580,11 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	}
 	mark := fake.snapshot()
 
-	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err != nil {
-		t.Fatalf("vmess-ws → vless-xhttp 切换失败: %v", err)
+		t.Fatalf("vmess-ws → trojan-ws 切换失败: %v", err)
 	}
-	if n1.Kind != "vless-xhttp" || n1.File != "vless-xhttp-1.json" {
+	if n1.Kind != "trojan-ws" || n1.File != "trojan-ws-1.json" {
 		t.Fatalf("切换结果不对: %+v", n1)
 	}
 	if n1.Port != 8101 {
@@ -583,8 +593,8 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if n1.Path != n0.Path {
 		t.Errorf("路径应该保持不变: %q → %q", n0.Path, n1.Path)
 	}
-	if len(n1.Users) == 0 || n1.Users[0].UUID != uuid0 {
-		t.Errorf("用户 UUID 应该沿用原值: %+v", n1.Users)
+	if len(n1.Users) == 0 || n1.Users[0].Password != uuid0 {
+		t.Errorf("用户密码应该沿用原 UUID: %+v", n1.Users)
 	}
 	if pathExists(filepath.Join(lp.ConfDir, "vmess-ws-1.json")) {
 		t.Error("旧入站文件应该删掉")
@@ -594,7 +604,7 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")); string(got) != string(oldUnitBlob) {
 		t.Error("旧单元文件应该原样不动（切换不重启隧道）")
 	}
-	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")) {
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-trojan-ws-1.service")) {
 		t.Error("不该新建单元文件（切换不重启隧道）")
 	}
 	if fake.hasSince(mark, "systemctl disable --now cf-quick-vmess-ws-1") {
@@ -603,19 +613,19 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-ws-1") {
 		t.Error("切换时不该重启旧单元")
 	}
-	if fake.hasSince(mark, "systemctl restart cf-quick-vless-xhttp-1") {
+	if fake.hasSince(mark, "systemctl restart cf-quick-trojan-ws-1") {
 		t.Error("切换时不该拉新隧道")
 	}
 	// 绑定关系存在新标记的内容里：新入站绑的还是旧单元。
-	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); string(got) != "cf-quick-vmess-ws-1" {
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "trojan-ws-1.dedicated")); string(got) != "cf-quick-vmess-ws-1" {
 		t.Errorf("新标记应该绑定旧单元名，实际 %q", string(got))
 	}
 	if pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
 		t.Error("旧标记应该删掉（绑定已移到新入站）")
 	}
 	// 域名保持原来那个：链接按新协议格式重写，sni 还是旧域名。
-	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
-	if !strings.Contains(string(linkBlob), "type=xhttp") || !strings.Contains(string(linkBlob), "sni=qt-test.trycloudflare.com") {
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "trojan-ws-1.txt"))
+	if !strings.Contains(string(linkBlob), "type=ws") || !strings.Contains(string(linkBlob), "sni=qt-test.trycloudflare.com") {
 		t.Errorf("隧道链接应该按新协议重写、域名保持旧的:\n%s", linkBlob)
 	}
 	if n1.QuickDomain != "qt-test.trycloudflare.com" {
@@ -630,13 +640,13 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("切换后卡片应该只有一行，实际 %d 行: %+v", len(rows), rows)
 	}
-	if rows[0].File != "vless-xhttp-1.json" || rows[0].Unit != "cf-quick-vmess-ws-1" ||
+	if rows[0].File != "trojan-ws-1.json" || rows[0].Unit != "cf-quick-vmess-ws-1" ||
 		rows[0].Domain != "qt-test.trycloudflare.com" || !rows[0].Active || rows[0].Orphan {
 		t.Errorf("卡片行不对: %+v", rows[0])
 	}
 	doc, _ := readNodeDoc(n1.File)
 	ib := firstInbound(doc)
-	if str(ib["type"]) != "vless" || str(obj(ib["transport"])["type"]) != "xhttp" {
+	if str(ib["type"]) != "trojan" || str(obj(ib["transport"])["type"]) != "ws" {
 		t.Errorf("新入站类型/传输不对: %+v", ib)
 	}
 	// 切换产物过真实 sing-box check（FANOUT_SINGBOX_BIN 指向带补丁的构建）。
@@ -644,11 +654,13 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	checkInboundWithRealBin(t, ib)
 }
 
-// TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain v1.5.31：复现用户现场——
+// TestQuickSwitchVlessXhttpToVmessWsKeepsDomain v1.5.31：复现用户现场——
 // vless-xhttp-2（v1.5.29 时代建的，dedicated 标记是空的，单元就是默认名
 // cf-quick-vless-xhttp-2），隧道在跑、域名是 crm-congress-…；切到
-// vmess-xhttp 后域名必须还是原来那个，不能换成新的。
-func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
+// vmess-ws 后域名必须还是原来那个，不能换成新的。
+// v1.5.32：XHTTP 不再是切换目标，改切到 vmess-ws；源入站手写文件
+// （createNode 现在拒绝新建 XHTTP 隧道）。
+func TestQuickSwitchVlessXhttpToVmessWsKeepsDomain(t *testing.T) {
 	lp, fake := setupPanel(t)
 	_ = os.WriteFile(lp.QuickBin, []byte("#!/bin/sh\n"), 0755)
 	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
@@ -658,35 +670,25 @@ func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
 	t.Cleanup(func() { systemdAvailable = oldSystemd })
 	fake.out["systemctl is-active"] = "active"
 
-	n0, err := createNode(nodeCreateSpec{Kind: "vless-xhttp", Quick: true, Port: 8101})
-	if err != nil {
-		t.Fatalf("建 vless-xhttp 隧道入站失败: %v", err)
-	}
-	if n0.File != "vless-xhttp-1.json" || n0.Kind != "vless-xhttp" || n0.Port != 8101 {
-		t.Fatalf("源入站不对: %+v", n0)
-	}
-	if n0.QuickDomain != "crm-congress-somewhat-henderson.trycloudflare.com" {
-		t.Fatalf("建站时域名应该已拿到，实际 %+v", n0)
-	}
-	uuid0 := ""
-	if len(n0.Users) > 0 {
-		uuid0 = n0.Users[0].UUID
-	}
-	oldUnitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service"))
-	if len(oldUnitBlob) == 0 {
-		t.Fatal("建站时应该写出旧单元文件")
-	}
+	// 源是已有的 vless-xhttp 隧道（遗留入站）：手写节点文件 + 空标记 + 单元文件。
+	uuid0 := "11111111-2222-3333-4444-555555555555"
+	writeTestNode(t, lp, "vless-xhttp-1.json", `{"inbounds":[{"type":"vless","tag":"vless-xhttp-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"`+uuid0+`"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
+	_ = os.MkdirAll(lp.QuickDir, 0755)
+	_ = writeFileAtomic(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated"), nil, 0644)
+	_ = os.WriteFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"), []byte(""), 0644)
+	oldUnitBlob := []byte("[Unit]\nDescription=cf-quick-vless-xhttp-1\n")
+	_ = writeFileAtomic(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service"), oldUnitBlob, 0644)
 	// 用户现场的标记是空的（v1.5.29 时代写的），不是绑定内容。
 	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); len(got) != 0 {
 		t.Fatalf("源标记应该是空的，实际 %q", string(got))
 	}
 	mark := fake.snapshot()
 
-	n1, err := quickSwitchProtocol("vless-xhttp-1.json", "vmess-xhttp")
+	n1, err := quickSwitchProtocol("vless-xhttp-1.json", "vmess-ws")
 	if err != nil {
-		t.Fatalf("vless-xhttp → vmess-xhttp 切换失败: %v", err)
+		t.Fatalf("vless-xhttp → vmess-ws 切换失败: %v", err)
 	}
-	if n1.Kind != "vmess-xhttp" || n1.File != "vmess-xhttp-1.json" {
+	if n1.Kind != "vmess-ws" || n1.File != "vmess-ws-1.json" {
 		t.Fatalf("切换结果不对: %+v", n1)
 	}
 	if n1.Port != 8101 {
@@ -699,7 +701,7 @@ func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")); string(got) != string(oldUnitBlob) {
 		t.Error("旧单元文件应该原样不动（切换不重启隧道）")
 	}
-	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-xhttp-1.service")) {
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")) {
 		t.Error("不该新建单元文件（切换不重启隧道）")
 	}
 	if fake.hasSince(mark, "systemctl disable --now cf-quick-vless-xhttp-1") {
@@ -708,15 +710,15 @@ func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
 	if fake.hasSince(mark, "systemctl restart cf-quick-vless-xhttp-1") {
 		t.Error("切换时不该重启旧单元")
 	}
-	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-xhttp-1") {
+	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-ws-1") {
 		t.Error("切换时不该拉新隧道")
 	}
 	// 绑定关系存在新标记的内容里。
-	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vmess-xhttp-1.dedicated")); string(got) != "cf-quick-vless-xhttp-1" {
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")); string(got) != "cf-quick-vless-xhttp-1" {
 		t.Errorf("新标记应该绑定旧单元名，实际 %q", string(got))
 	}
-	// 域名保持原来那个：vmess 链接按新协议重写，net 是 xhttp，sni 还是旧域名。
-	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-xhttp-1.txt"))
+	// 域名保持原来那个：vmess 链接按新协议重写，net 是 ws，sni 还是旧域名。
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-ws-1.txt"))
 	lines := strings.Split(strings.TrimSpace(string(linkBlob)), "\n")
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "vmess://") {
 		t.Fatalf("隧道链接应该只有一条 vmess 链接:\n%s", linkBlob)
@@ -725,8 +727,8 @@ func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
 	if !ok {
 		t.Fatalf("vmess 链接解不出来:\n%s", linkBlob)
 	}
-	if vm["net"] != "xhttp" || vm["type"] != "auto" {
-		t.Errorf("vmess 链接应该是 net=xhttp、type=auto: %v", vm)
+	if vm["net"] != "ws" || vm["type"] != "auto" {
+		t.Errorf("vmess 链接应该是 net=ws、type=auto: %v", vm)
 	}
 	if vm["sni"] != "crm-congress-somewhat-henderson.trycloudflare.com" || vm["host"] != "crm-congress-somewhat-henderson.trycloudflare.com" {
 		t.Errorf("链接里的域名应该保持原来那个: %v", vm)
@@ -745,13 +747,13 @@ func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("切换后卡片应该只有一行，实际 %d 行: %+v", len(rows), rows)
 	}
-	if rows[0].File != "vmess-xhttp-1.json" || rows[0].Unit != "cf-quick-vless-xhttp-1" ||
+	if rows[0].File != "vmess-ws-1.json" || rows[0].Unit != "cf-quick-vless-xhttp-1" ||
 		rows[0].Domain != "crm-congress-somewhat-henderson.trycloudflare.com" || !rows[0].Active || rows[0].Orphan {
 		t.Errorf("卡片行不对: %+v", rows[0])
 	}
 	doc, _ := readNodeDoc(n1.File)
 	ib := firstInbound(doc)
-	if str(ib["type"]) != "vmess" || str(obj(ib["transport"])["type"]) != "xhttp" {
+	if str(ib["type"]) != "vmess" || str(obj(ib["transport"])["type"]) != "ws" {
 		t.Errorf("新入站类型/传输不对: %+v", ib)
 	}
 	checkInboundWithRealBin(t, ib)
@@ -833,7 +835,7 @@ func TestQuickSwitchCheckFailKeepsOldTunnel(t *testing.T) {
 	oldURL, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-ws-1.txt"))
 	// 只让新入站的 check 失败：建站时的 check 已经过了，之后才加 fail。
 	fake.fail = []string{lp.Bin + " check"}
-	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err == nil {
+	if _, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws"); err == nil {
 		t.Fatal("check 不过时切换应该报错")
 	}
 	if got, _ := os.ReadFile(filepath.Join(lp.ConfDir, "vmess-ws-1.json")); string(got) != string(oldConf) {
@@ -848,7 +850,7 @@ func TestQuickSwitchCheckFailKeepsOldTunnel(t *testing.T) {
 	if !pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
 		t.Error("旧 dedicated 标记应该还在")
 	}
-	if pathExists(filepath.Join(lp.ConfDir, "vless-xhttp-1.json")) {
+	if pathExists(filepath.Join(lp.ConfDir, "trojan-ws-1.json")) {
 		t.Error("新入站文件不该留下来")
 	}
 	if fake.has("systemctl disable --now cf-quick-vmess-ws-1") {
@@ -875,7 +877,7 @@ func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 	// 旧单元日志里没有域名：切换时保不住原域名，等 1 秒就回滚。
 	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
 		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
-	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err == nil {
 		t.Fatal("新隧道起不来时切换应该报错")
 	}
@@ -897,10 +899,10 @@ func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 	if !pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
 		t.Error("旧 dedicated 标记应该恢复")
 	}
-	if pathExists(filepath.Join(lp.ConfDir, "vless-xhttp-1.json")) {
+	if pathExists(filepath.Join(lp.ConfDir, "trojan-ws-1.json")) {
 		t.Error("新入站文件不该留下来")
 	}
-	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")) {
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-trojan-ws-1.service")) {
 		t.Error("新单元文件不该留下来")
 	}
 	if !pathExists(quickWantFile("cf-quick-vmess-ws-1")) {
@@ -936,7 +938,7 @@ func TestQuickSwitchRollbackRelaunchesOldTunnel(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
 			[]byte("INF |  https://qt-back.trycloudflare.com  |\n"), 0644)
 	}()
-	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err == nil {
 		t.Fatal("新隧道起不来时切换应该报错")
 	}
@@ -949,7 +951,7 @@ func TestQuickSwitchRollbackRelaunchesOldTunnel(t *testing.T) {
 	if _, _, err := loadNode("vmess-ws-1.json"); err != nil {
 		t.Fatalf("旧入站应该还在: %v", err)
 	}
-	if pathExists(filepath.Join(lp.ConfDir, "vless-xhttp-1.json")) {
+	if pathExists(filepath.Join(lp.ConfDir, "trojan-ws-1.json")) {
 		t.Error("新入站文件不该留下来")
 	}
 	dom, _, _ := quickTunnelState("cf-quick-vmess-ws-1")
@@ -1125,12 +1127,14 @@ func TestQuickTunnelPortNotAllowed(t *testing.T) {
 // vmess-ws 入站 → vless-xhttp）用真实 sing-box 本地直连能通。
 // 真实 trycloudflare 隧道本机建不出（出口 IP 被封 403），这里只验
 // 本地直连的协议栈——TLS 由 trycloudflare 边缘终结，本地是明文。
-func TestQuickSwitchVlessXhttpLiveConnect(t *testing.T) {
+// TestQuickSwitchTrojanWsLiveConnect v1.5.32：切换到 trojan-ws 后的入站
+// 本地直连能通（原 vless-xhttp 联通测试改目标；XHTTP 类已下线）。
+func TestQuickSwitchTrojanWsLiveConnect(t *testing.T) {
 	bin := v1523LiveBin(t)
 	_, _, n0 := setupQuickVmessWS(t)
 	// v1.5.30：切换不重启隧道，旧单元日志里的域名就是切换后的域名，
 	// 不再需要给新单元日志预置域名。
-	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err != nil {
 		t.Fatalf("切换失败: %v", err)
 	}
@@ -1142,7 +1146,7 @@ func TestQuickSwitchVlessXhttpLiveConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	ib := firstInbound(doc)
-	// 本地直连：端口改到空闲端口（其他原样，路径与 UUID 都是切换产物）。
+	// 本地直连：端口改到空闲端口（其他原样，路径与凭据都是切换产物）。
 	srvPort := v1523FreePort(t)
 	ib["listen_port"] = srvPort
 	v1523StartRun(t, bin, v1523RunConfig(ib), srvPort)
@@ -1155,21 +1159,22 @@ func TestQuickSwitchVlessXhttpLiveConnect(t *testing.T) {
 	targetPort := 0
 	_, _ = fmt.Sscanf(tu.Port(), "%d", &targetPort)
 
-	uuid := ""
+	password := ""
 	if len(n1.Users) > 0 {
-		uuid = n1.Users[0].UUID
+		password = n1.Users[0].Password
 	}
-	if uuid == "" {
-		t.Fatal("切换后的入站应该有用户 UUID")
+	if password == "" {
+		t.Fatal("切换后的入站应该有用户密码")
 	}
 	mixedPort := v1523FreePort(t)
 	cli := v1523ClientConfig(mixedPort, targetPort, map[string]any{
-		"type": "vless", "tag": "proxy", "server": "127.0.0.1", "server_port": srvPort,
-		"uuid": uuid, "transport": map[string]any{"type": "xhttp", "path": n1.Path},
+		"type": "trojan", "tag": "proxy", "server": "127.0.0.1", "server_port": srvPort,
+		"password": password, "transport": map[string]any{"type": "ws", "path": n1.Path,
+			"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol"},
 	})
 	v1523StartRun(t, bin, cli, mixedPort)
 	if body, err := v1523HTTPViaMixed(mixedPort, target.URL); err != nil || body != "QT-OK" {
-		t.Fatalf("切换后的 vless-xhttp 本地直连不通：body=%q err=%v", body, err)
+		t.Fatalf("切换后的 trojan-ws 本地直连不通：body=%q err=%v", body, err)
 	}
 }
 
@@ -1187,7 +1192,7 @@ func TestQuickSwitchRollbackLiveConnect(t *testing.T) {
 	// v1.5.30：旧单元日志里没有域名，切换保不住原域名、失败回滚。
 	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
 		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
-	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err == nil {
+	if _, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws"); err == nil {
 		t.Fatal("旧隧道日志里没域名时切换应该报错")
 	}
 	doc, err := readNodeDoc("vmess-ws-1.json")
@@ -1367,10 +1372,10 @@ func TestQuickSwitchSecondSwitchOnDeletedFile(t *testing.T) {
 	_, _, _ = setupQuickVmessWS(t)
 	// v1.5.30：第一次切换不重启隧道，旧单元日志里的域名就是切换后的域名，
 	// 不再需要给新单元日志预置域名。
-	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err != nil {
+	if _, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws"); err != nil {
 		t.Fatalf("第一次切换失败: %v", err)
 	}
-	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err == nil {
 		t.Fatal("旧文件已被删，第二次切换应该报错")
 	}
@@ -1391,7 +1396,7 @@ func TestQuickSwitchConcurrentSecondGetsBusy(t *testing.T) {
 	_, _, _ = setupQuickVmessWS(t)
 	quickSwitchMu.Lock()
 	defer quickSwitchMu.Unlock()
-	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err == nil || !strings.Contains(err.Error(), "正在切换") {
 		t.Fatalf("并发切换应该直接报正在切换: %v", err)
 	}
@@ -1426,15 +1431,15 @@ func TestQuickSwitchKeepsUnitThenOpsWork(t *testing.T) {
 	oldWait := quickStartWait
 	quickStartWait = 2 * time.Second
 	t.Cleanup(func() { quickStartWait = oldWait })
-	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err != nil {
 		t.Fatalf("切换失败: %v", err)
 	}
-	if n1.File != "vless-xhttp-1.json" {
+	if n1.File != "trojan-ws-1.json" {
 		t.Fatalf("切换结果不对: %+v", n1)
 	}
 	// 诊断：单元回源端口一致（读的是绑定的旧单元文件）+ 域名还是旧的。
-	steps, err := quickDiag("vless-xhttp-1.json")
+	steps, err := quickDiag("trojan-ws-1.json")
 	if err != nil {
 		t.Fatalf("诊断失败: %v", err)
 	}
@@ -1452,7 +1457,7 @@ func TestQuickSwitchKeepsUnitThenOpsWork(t *testing.T) {
 		t.Errorf("诊断应该确认链接与入站一致: %+v", steps)
 	}
 	// 重载：在跑的旧单元日志里有域名，应该直接刷新链接、返回旧域名。
-	dom, err := quickReload("vless-xhttp-1.json")
+	dom, err := quickReload("trojan-ws-1.json")
 	if err != nil {
 		t.Fatalf("重载失败: %v", err)
 	}
@@ -1461,13 +1466,13 @@ func TestQuickSwitchKeepsUnitThenOpsWork(t *testing.T) {
 	}
 	// 停止：停的是旧单元（disable --now + 删 .want），新入站的链接被清掉。
 	mark := fake.snapshot()
-	if err := quickStop("vless-xhttp-1.json"); err != nil {
+	if err := quickStop("trojan-ws-1.json"); err != nil {
 		t.Fatalf("停止失败: %v", err)
 	}
 	if !fake.hasSince(mark, "systemctl disable --now cf-quick-vmess-ws-1") {
 		t.Error("停止应该停掉旧单元")
 	}
-	if fake.hasSince(mark, "systemctl disable --now cf-quick-vless-xhttp-1") {
+	if fake.hasSince(mark, "systemctl disable --now cf-quick-trojan-ws-1") {
 		t.Error("停止不该去碰不存在的新单元")
 	}
 	if pathExists(quickWantFile("cf-quick-vmess-ws-1")) {
@@ -1480,7 +1485,7 @@ func TestQuickSwitchKeepsUnitThenOpsWork(t *testing.T) {
 	// 再启动：旧单元已停（is-active 桩改成 inactive），应该强制重启旧单元，
 	// 域名从旧日志里重新拿到（还是旧的）。
 	fake.out["systemctl is-active"] = "inactive"
-	n2, err := quickStart("vless-xhttp-1.json")
+	n2, err := quickStart("trojan-ws-1.json")
 	if err != nil {
 		t.Fatalf("重新启动失败: %v", err)
 	}
@@ -1552,31 +1557,31 @@ func TestQuickSwitchStoppedUsesLegacyPath(t *testing.T) {
 	// 模拟隧道已停：is-enabled / is-active 都是否定答案。
 	fake.out["systemctl is-enabled"] = "disabled"
 	fake.out["systemctl is-active"] = "inactive"
-	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "trojan-ws")
 	if err != nil {
 		t.Fatalf("切换失败: %v", err)
 	}
-	if n1.File != "vless-xhttp-1.json" || n1.Kind != "vless-xhttp" {
+	if n1.File != "trojan-ws-1.json" || n1.Kind != "trojan-ws" {
 		t.Fatalf("切换结果不对: %+v", n1)
 	}
 	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")) {
 		t.Error("旧隧道没在跑时切换应该拆掉旧单元")
 	}
-	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")) {
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-trojan-ws-1.service")) {
 		t.Error("wasActive 为假时切换不该拉新隧道")
 	}
 	if pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
 		t.Error("旧标记应该删掉")
 	}
-	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); len(got) != 0 {
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "trojan-ws-1.dedicated")); len(got) != 0 {
 		t.Errorf("没在跑时新标记应该是空的（默认绑定），实际 %q", string(got))
 	}
-	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "trojan-ws-1.txt"))
 	if strings.TrimSpace(string(linkBlob)) != "" {
 		t.Errorf("没拉隧道时新链接文件应该是空的:\n%s", linkBlob)
 	}
 	rows := listQuickTunnels()
-	if len(rows) != 1 || rows[0].File != "vless-xhttp-1.json" {
+	if len(rows) != 1 || rows[0].File != "trojan-ws-1.json" {
 		t.Fatalf("卡片应该只有新入站一行: %+v", rows)
 	}
 	if rows[0].Active || rows[0].Domain != "" {

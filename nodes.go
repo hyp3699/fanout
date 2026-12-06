@@ -1176,6 +1176,12 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 			spec.AddTLS = true
 		}
 	}
+	// v1.5.32：临时隧道只剩 3 种 WS——新建 XHTTP 类隧道已下线
+	// （免费 cf 隧道边缘不支持 XHTTP 流式响应）；已有的 XHTTP 隧道入站
+	// 不受影响，照常管理、切回 WS。
+	if spec.Quick && !isQuickKind(spec.Kind) {
+		return nil, fmt.Errorf("cf隧道只支持 vless-ws、vmess-ws、trojan-ws（XHTTP 类已下线）")
+	}
 	info, ok := nodeKindInfos[spec.Kind]
 	if !ok {
 		return nil, fmt.Errorf("不支持的入站类型 %q", spec.Kind)

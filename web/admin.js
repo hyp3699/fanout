@@ -563,8 +563,11 @@ async function openNodeSheet(file){
   bindNodeSheet(nodeCur);
 }
 
-// v1.5.26：cf隧道协议切换改成弹窗选 7 种协议（之前是按当前协议给一两个
+// v1.5.26：cf隧道协议切换改成弹窗选协议（之前是按当前协议给一两个
 // “切到 …”按钮，只允许 WS 互切）。
+// v1.5.32：临时隧道只剩 3 种 WS（vless-ws / vmess-ws / trojan-ws）；
+// 4 种 XHTTP 下线，不再新建、不再切过去。已有的 XHTTP 隧道入站不删，
+// 照常管理、切回 WS。
 // v1.5.31：XHTTP 走免费 cf 隧道带不动实际流量，已在服务器上验证过——
 // WS 能通（同一条隧道、同一个域名），XHTTP 本地直连通，
 // 但走真实 trycloudflare 边缘时两个客户端都通不了实际流量
@@ -578,15 +581,14 @@ async function openNodeSheet(file){
 // 另：VMess XHTTP 在原来那个客户端上导不进是客户端解析问题
 // （Throne 的 VMess 走 sing-box 核心，上游 sing-box 没有 XHTTP 传输），
 // 与连不通是两回事，不要混在一起。
-var quickKinds = ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'vmess-xhttp', 'trojan-xhttp', 'xhttp-udp-tls'];
+var quickKinds = ['vless-ws', 'vmess-ws', 'trojan-ws'];
 function quickSwitchBoxHTML(n){
   return quickKinds.map(k => {
     const cur = k === n.kind;
     return '<button data-qsw="' + k + '"' + (cur ? ' disabled' : '')
       + ' style="width:100%;justify-content:flex-start;margin-bottom:6px">'
       + esc(k) + (cur ? '（当前）' : '') + '</button>';
-  }).join('')
-    + '<div class="hintline">XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），WS 才能正常用；想用 XHTTP 请走 CDN/自有域名，或切回 WS。另：VMess XHTTP 在 Throne 上导不进。</div>';
+  }).join('');
 }
 function openQuickSwitchBox(n){
   const file = n.file;
@@ -596,7 +598,6 @@ function openQuickSwitchBox(n){
     b.onclick = async () => {
       const target = b.dataset.qsw;
       let tip = '把 cf 隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道不重启，域名不变，链接按新协议重写，客户端重新导入新链接就能连上。';
-      if(target.indexOf('xhttp') >= 0) tip += '\n注意：XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），切过去可能连不上；WS 才能正常用。';
       if(!(await confirmBox(tip))) return;
       closeModal('qswbox');
       quickSwitchNode(file, target);
@@ -714,18 +715,16 @@ function nodeSheetHTML(n, config){
 
     + (canQuick ? ('<div class="sec"><h3>cf隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
-      // v1.5.31：XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），
-      // 已有 xhttp 隧道的管理页里也要写清楚，别让用户对着一条正确的链接反复试。
-      + ((n.kind || '').indexOf('xhttp') >= 0 ? '<div class="hintline">XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），WS 才能正常用；想用 XHTTP 请走 CDN/自有域名，或切回 WS。</div>' : '')
       // v1.5.27：最后一次启动失败的原因（比如 45 秒没拿到域名、Cloudflare 403），
       // 不要只显示“未运行”，否则不知道是配置问题还是 Cloudflare 不给开通。
       + (n.quick_last_fail ? '<div class="errline" id="nQuickFail" style="white-space:pre-wrap">' + esc(n.quick_last_fail) + '</div>' : '')
+      // v1.5.32：该区只剩 3 个按钮一行——启动/重启（换域名）、切换协议、
+      // 开启 VLESS 加密（只在 VLESS 隧道上显示）。停止、重置 UUID/路径、
+      // 诊断三个按钮去掉（系统页卡片上的停止/诊断还在，后端接口也不动；
+      // 停隧道走卡片上的停止按钮）。
       + '<div class="rowbtn" style="margin-top:9px">'
       + '<button class="primary" id="nQuickStart">' + (n.quick_on ? '重启（换域名）' : '启动') + '</button>'
-      + (n.quick_on ? '<button class="danger" id="nQuickStop">停止</button>' : '')
-      + '<button id="nQuickCreds">重置 UUID/路径</button>'
       + '<button id="nQuickSwitch">切换协议</button>'
-      + '<button id="nQuickDiag">诊断</button>'
       // v1.5.26：VLESS cf隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
       // 复用 #nEncToggle 的处理（/api/nodes/enc）：开关只 reload，隧道链接跟着换 encryption。
       + (n.protocol === 'vless' ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
@@ -823,7 +822,6 @@ function bindNodeSheet(n){
     }
   };
   if($('#nQuickSwitch')) $('#nQuickSwitch').onclick = () => openQuickSwitchBox(n);
-  if($('#nQuickDiag')) $('#nQuickDiag').onclick = () => quickDiag(file);
   const quickCall = async (action, okText) => {
     const d = await postJSON('/api/quick/action', {file, action});
     // 失败也要重开弹窗：失败原因（.lastfail）写在节点数据里，重开才能看到，
@@ -838,6 +836,8 @@ function bindNodeSheet(n){
   // 强制重启换域名（action "restart"）；quickStart 现在是幂等的，在跑时
   // 点 "start" 不会重启、不换域名，和按钮文案对不上，所以在跑时改调 restart。
   // 没在跑时文案是“启动”，调幂等的 "start"。
+  // v1.5.32：节点弹窗 cf隧道区里停止、重置 UUID/路径、诊断三个按钮已去掉，
+  // 这里只剩启动/重启（换域名）走 quickCall；停隧道走系统页卡片上的停止按钮。
   if($('#nQuickStart')) $('#nQuickStart').onclick = async () => {
     if(n.quick_on){
       if(!(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;
@@ -845,14 +845,6 @@ function bindNodeSheet(n){
     } else {
       quickCall('start', 'cf隧道已启动');
     }
-  };
-  if($('#nQuickStop')) $('#nQuickStop').onclick = async () => {
-    if(!(await confirmBox('停止 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
-    quickCall('stop', 'cf隧道已停止');
-  };
-  if($('#nQuickCreds')) $('#nQuickCreds').onclick = async () => {
-    if(!(await confirmBox('重置 UUID 和 WS 路径？已经连上的客户端要重新导入。'))) return;
-    quickCall('reset_creds', '凭据已重置');
   };
   $('#nCopyLinks').onclick = () => copy($('#nLinks').textContent);
   $('#nShowConfig').onclick = () => {
@@ -1892,7 +1884,6 @@ async function loadSystem(quiet){
 function renderSystem(){
   if(!sysState) return;
   const o = sysState.overview || {};
-  $('#sysver').textContent = 'fanout ' + (o.version || '');
   $('#sysinfo').innerHTML = '<div class="kvgrid">'
     + kv('版本', o.version || '—') + kv('sing-box', o.singbox_version || '—')
     + kv('入站', o.node_count || 0) + kv('用户', o.user_count || 0)
@@ -1910,7 +1901,11 @@ function renderSystem(){
       + '<div class="sub">' + esc((s.uptime ? '运行 ' + s.uptime : '') + init + en + (s.pid ? ' · PID ' + s.pid : '')) + '</div>'
       + '<div class="acts">'
       + '<button data-svc="start">启动</button><button data-svc="stop">停止</button>'
-      + '<button data-svc="restart">重启</button><button data-svc="reload">重载</button>'
+      // v1.5.32：fanout 卡片不出“重载”按钮——fanout 的 systemd 单元里没有
+      // ExecReload，点重载会先失败、然后 controlService 静默改成重启面板，
+      // toast 还写“reload 完成”，是个假按钮；sing-box 与 nginx 照常出
+      // （nginx 是 systemctl reload 不掉线重读配置）。
+      + '<button data-svc="restart">重启</button>' + (s.name === 'fanout' ? '' : '<button data-svc="reload">重载</button>')
       + '<button data-svc="logs">日志</button><button data-svc="update">更新</button></div></div>';
   });
   const sbIdx = (sysState.services || []).findIndex(s => s.name === 'sing-box');
@@ -2544,7 +2539,6 @@ function initAdmin(){
   // 节点证书选择弹窗：确认绑定
   $('#ncGoBind').onclick = submitNodeCertBind;
 
-  $('#sysRefresh').onclick = () => loadSystem();
   $('#fwSync').onclick = openFwAllow;
   $('#opRefresh').onclick = loadOplog;
   $('#logclose').onclick = () => closeModal('logbox');

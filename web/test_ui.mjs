@@ -176,19 +176,29 @@ assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
 wsNode.enc_on = true;
 assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
 
-// ---- v1.5.26：cf隧道 7 种协议 + 切换协议弹窗 + 加密按钮 + 更新弹窗改小 ----
-// 切换协议弹窗列 7 种，当前协议标出、不可点
-const qswHtml = ctx.quickSwitchBoxHTML({ kind: 'vless-xhttp', tag: 'vless-xhttp-1' });
+// ---- v1.5.26：cf隧道 3 种协议 + 切换协议弹窗 + 加密按钮 + 更新弹窗改小 ----
+// v1.5.32：临时隧道只剩 3 种 WS，切换协议弹窗只列 3 种，没有 xhttp 选项；
+// v1.5.31 加的 XHTTP 提示已删掉。
+// 切换协议弹窗列 3 种，当前协议标出、不可点
+const qswHtml = ctx.quickSwitchBoxHTML({ kind: 'vmess-ws', tag: 'vmess-ws-1' });
+assert(ctx.quickKinds.length === 3, '临时隧道只剩 3 种协议');
 for (const k of ctx.quickKinds) assert(qswHtml.includes(k), '切换协议弹窗列出 ' + k);
-assert(qswHtml.includes('data-qsw="vless-xhttp" disabled'), '切换协议弹窗里当前协议不可点');
+assert(!qswHtml.includes('xhttp'), '切换协议弹窗里没有 xhttp 选项');
+assert(qswHtml.includes('data-qsw="vmess-ws" disabled'), '切换协议弹窗里当前协议不可点');
 assert(!qswHtml.includes('data-qsw="vless-ws" disabled'), '切换协议弹窗里非当前协议可点');
-// v1.5.31：切换弹窗提示 XHTTP 走免费隧道带不动实际流量（边缘不支持流式响应），建议切回 WS
-assert(qswHtml.includes('XHTTP') && qswHtml.includes('带不动实际流量') && qswHtml.includes('切回 WS'), '切换协议弹窗提示 XHTTP 走免费隧道带不动实际流量');
+assert(!qswHtml.includes('带不动实际流量') && !qswHtml.includes('XHTTP'), '切换协议弹窗里 XHTTP 提示已删掉');
 // cf隧道面板：切换协议按钮 + VLESS 才有加密按钮
 const qVless = Object.assign({}, wsNode, { file: 'vless-xhttp-1.json', kind: 'vless-xhttp', tag: 'vless-xhttp-1', protocol: 'vless', quick: true, quick_on: true, quick_domain: 'a.trycloudflare.com', enc_on: false });
 const qVlessSheet = ctx.nodeSheetHTML(qVless, '{}');
 assert(qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('切换协议'), 'cf隧道面板有切换协议按钮');
-assert(qVlessSheet.includes('带不动实际流量'), 'XHTTP 隧道的管理页里也提示走免费隧道带不动实际流量');
+assert(!qVlessSheet.includes('带不动实际流量'), 'XHTTP 隧道的管理页里 XHTTP 提示已删掉');
+// v1.5.32：节点弹窗 cf隧道区只剩 3 个按钮一行——启动/重启（换域名）、
+// 切换协议、开启 VLESS 加密；停止、重置 UUID/路径、诊断三个按钮去掉
+// （系统页卡片上的停止/诊断还在）。
+assert(!qVlessSheet.includes('nQuickStop'), '节点弹窗 cf隧道区里停止按钮已去掉');
+assert(!qVlessSheet.includes('nQuickCreds'), '节点弹窗 cf隧道区里重置 UUID/路径按钮已去掉');
+assert(!qVlessSheet.includes('nQuickDiag'), '节点弹窗 cf隧道区里诊断按钮已去掉');
+assert(qVlessSheet.includes('nQuickStart') && qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('nEncToggle'), '节点弹窗 cf隧道区只剩启动/切换协议/加密三个按钮');
 assert(qVlessSheet.includes('nEncToggle') && qVlessSheet.includes('开启 VLESS 加密'), 'VLESS cf隧道入站的切换协议按钮右边有开启加密按钮');
 assert(!qVlessSheet.includes('切到 VMess WS') && !qVlessSheet.includes('data-qswitch'), '旧的切协议按钮已删掉');
 qVless.enc_on = true;
@@ -712,13 +722,13 @@ assert(el('#services').innerHTML.includes('<button data-qupdate="1">更新</butt
 // v1.5.29：切换成功但返回里没有新节点时，不再重新打开已被删掉的旧文件，
 // 而是刷新列表、按 target + 最新编号打开新文件。
 responses['api/quick/action'] = { ok: true };
-const newQuickNode = { file: 'vless-xhttp-3.json', kind: 'vless-xhttp', number: 3, tag: 'vless-xhttp-3',
-  protocol: 'vless', port: 8101, listen: '127.0.0.1', users: [{ name: 'u1', uuid: 'y' }], port_ok: { tcp: true, udp: false },
+const newQuickNode = { file: 'trojan-ws-3.json', kind: 'trojan-ws', number: 3, tag: 'trojan-ws-3',
+  protocol: 'trojan', port: 8101, listen: '127.0.0.1', users: [{ name: 'u1', uuid: 'y' }], port_ok: { tcp: true, udp: false },
   cdn_domains: [], quick: true, quick_on: true, quick_domain: 'b.trycloudflare.com', links: [] };
 responses['api/nodes'] = { nodes: [newQuickNode], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: '' };
-responses['api/nodes/detail?file=vless-xhttp-3.json'] = { node: newQuickNode, config: '{}' };
-await ctx.quickSwitchNode('vmess-ws-1.json', 'vless-xhttp');
-assert(el('#nodetitle').textContent === 'vless-xhttp-3', '切换回落：没带新节点时按 target+最新编号打开新文件，不打开已删的旧文件');
+responses['api/nodes/detail?file=trojan-ws-3.json'] = { node: newQuickNode, config: '{}' };
+await ctx.quickSwitchNode('vmess-ws-1.json', 'trojan-ws');
+assert(el('#nodetitle').textContent === 'trojan-ws-3', '切换回落：没带新节点时按 target+最新编号打开新文件，不打开已删的旧文件');
 // v1.5.29：文件不存在（gone）时打开弹窗会关掉旧弹窗、刷新列表，只报一次人话错误。
 el('#nodesheet').classList.add('open');
 ctx.nodeCur = { file: 'vmess-ws-1.json', quick: true };
@@ -727,8 +737,10 @@ await ctx.openNodeSheet('vmess-ws-1.json');
 assert(!el('#nodesheet').classList.contains('open'), '文件不存在时旧弹窗已关掉');
 assert(el('#toast').textContent.includes('不存在，可能已被删除或切换过'), '文件不存在时报人话错误');
 assert(!el('#toast').textContent.includes('no such file'), '人话错误里没有裸系统路径');
-// v1.5.29：隧道自查渲染——逐项通过/失败写进日志框；cf隧道面板里有诊断按钮。
-assert(ctx.nodeSheetHTML(newQuickNode, '{}').includes('nQuickDiag'), 'cf隧道面板里有诊断按钮');
+// v1.5.29：隧道自查渲染——逐项通过/失败写进日志框；节点弹窗 cf隧道区里
+// 的诊断按钮已在 v1.5.32 去掉（诊断入口只剩系统页卡片行上的按钮），
+// quickDiag 函数本身还在，卡片上的诊断走它。
+assert(!ctx.nodeSheetHTML(newQuickNode, '{}').includes('nQuickDiag'), '节点弹窗 cf隧道区里诊断按钮已去掉');
 ctx.nodeCur = { tag: 'vless-xhttp-2' };
 responses['api/quick/diag?file=vless-xhttp-2.json'] = { ok: false, steps: [
   { name: '入站文件存在', ok: true, detail: '配置文件 vless-xhttp-2.json 正常' },
@@ -744,6 +756,11 @@ assert(el('#logtext').value.includes('✗ 链接与入站一致') && el('#logtex
 // 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。
 const svcHTML = el('#services').innerHTML;
 assert((svcHTML.match(/data-svc="update"/g) || []).length === 3, '三张服务卡（sing-box / nginx / fanout）各有一个更新按钮');
+// v1.5.32：fanout 卡片不出“重载”按钮（单元里没有 ExecReload，点它是假按钮，
+// 会静默变成重启）；sing-box 与 nginx 卡片上仍有重载。
+const reloadIdxs = [...svcHTML.matchAll(/data-svc="reload"/g)].map(m => m.index);
+const fanoutIdx = svcHTML.indexOf('data-unit="fanout"');
+assert(reloadIdxs.length === 2 && reloadIdxs.every(i => i < fanoutIdx), '重载按钮只在 sing-box 与 nginx 卡上，fanout 卡上没有');
 assert(svcHTML.includes('data-svc="start"') && svcHTML.includes('data-svc="logs"'), '服务卡片仍有启动与日志按钮');
 assert(typeof ctx.renderUpdateStatus === 'undefined' && typeof ctx.loadUpdateStatus === 'undefined', '单独更新栏已删除（无 renderUpdateStatus / loadUpdateStatus）');
 // nginx 有新版：弹窗显示当前版与最新版，更新按钮亮起
@@ -887,6 +904,10 @@ assert(webGo.includes('id="ncDomainLabel"'), '添加入站证书下拉有标题 
 assert(!webGo.includes('ncSelfCertNote'), '添加入站不再有单独的自签提示（改成证书下拉里的选项）');
 assert(webGo.includes('id="ciName"'), '申请证书保存凭证时有名字输入');
 const adminSrc = fs.readFileSync('web/admin.js', 'utf8');
+// v1.5.32：系统页顶栏（系统 / fanout 版本 / 刷新）整个去掉——版本号在统计卡
+// 里已有，页面 15 秒轮询自动刷新，手动刷新按钮多余。
+assert(!webGo.includes('id="sysver"') && !webGo.includes('id="sysRefresh"'), '系统页顶栏已去掉（无 sysver / sysRefresh）');
+assert(!adminSrc.includes("$('#sysver')") && !adminSrc.includes("$('#sysRefresh')"), 'admin.js 里 sysver / sysRefresh 的引用已删干净');
 assert(!adminSrc.includes("'/api/cf/cred'"), '申请证书保存凭证不再调已废弃的全局凭证接口');
 assert(adminSrc.includes("postJSON('/api/cf/creds', save)"), '申请证书保存凭证走命名凭证接口');
 

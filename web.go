@@ -170,12 +170,6 @@ const indexTemplate = `<!DOCTYPE html>
   </section>
 
   <section class="pane" id="pane-system">
-    <div class="bar">
-      <h2>系统</h2>
-      <span class="count" id="sysver"></span>
-      <span class="spacer"></span>
-      <button id="sysRefresh">刷新</button>
-    </div>
     <div id="sysinfo"></div>
     <div id="services"></div>
 
