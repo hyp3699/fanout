@@ -644,6 +644,162 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	checkInboundWithRealBin(t, ib)
 }
 
+// TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain v1.5.31：复现用户现场——
+// vless-xhttp-2（v1.5.29 时代建的，dedicated 标记是空的，单元就是默认名
+// cf-quick-vless-xhttp-2），隧道在跑、域名是 crm-congress-…；切到
+// vmess-xhttp 后域名必须还是原来那个，不能换成新的。
+func TestQuickSwitchVlessXhttpToVmessXhttpKeepsDomain(t *testing.T) {
+	lp, fake := setupPanel(t)
+	_ = os.WriteFile(lp.QuickBin, []byte("#!/bin/sh\n"), 0755)
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
+		[]byte("INF |  https://crm-congress-somewhat-henderson.trycloudflare.com  |\n"), 0644)
+	oldSystemd := systemdAvailable
+	systemdAvailable = func() bool { return true }
+	t.Cleanup(func() { systemdAvailable = oldSystemd })
+	fake.out["systemctl is-active"] = "active"
+
+	n0, err := createNode(nodeCreateSpec{Kind: "vless-xhttp", Quick: true, Port: 8101})
+	if err != nil {
+		t.Fatalf("建 vless-xhttp 隧道入站失败: %v", err)
+	}
+	if n0.File != "vless-xhttp-1.json" || n0.Kind != "vless-xhttp" || n0.Port != 8101 {
+		t.Fatalf("源入站不对: %+v", n0)
+	}
+	if n0.QuickDomain != "crm-congress-somewhat-henderson.trycloudflare.com" {
+		t.Fatalf("建站时域名应该已拿到，实际 %+v", n0)
+	}
+	uuid0 := ""
+	if len(n0.Users) > 0 {
+		uuid0 = n0.Users[0].UUID
+	}
+	oldUnitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service"))
+	if len(oldUnitBlob) == 0 {
+		t.Fatal("建站时应该写出旧单元文件")
+	}
+	// 用户现场的标记是空的（v1.5.29 时代写的），不是绑定内容。
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); len(got) != 0 {
+		t.Fatalf("源标记应该是空的，实际 %q", string(got))
+	}
+	mark := fake.snapshot()
+
+	n1, err := quickSwitchProtocol("vless-xhttp-1.json", "vmess-xhttp")
+	if err != nil {
+		t.Fatalf("vless-xhttp → vmess-xhttp 切换失败: %v", err)
+	}
+	if n1.Kind != "vmess-xhttp" || n1.File != "vmess-xhttp-1.json" {
+		t.Fatalf("切换结果不对: %+v", n1)
+	}
+	if n1.Port != 8101 {
+		t.Errorf("端口应该保持 8101: %d", n1.Port)
+	}
+	if len(n1.Users) == 0 || n1.Users[0].UUID != uuid0 {
+		t.Errorf("用户 UUID 应该沿用原值: %+v", n1.Users)
+	}
+	// 隧道进程不动：旧单元文件原样，不建新单元，切换路径上没有 disable / restart。
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")); string(got) != string(oldUnitBlob) {
+		t.Error("旧单元文件应该原样不动（切换不重启隧道）")
+	}
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-xhttp-1.service")) {
+		t.Error("不该新建单元文件（切换不重启隧道）")
+	}
+	if fake.hasSince(mark, "systemctl disable --now cf-quick-vless-xhttp-1") {
+		t.Error("切换时不该停掉旧单元")
+	}
+	if fake.hasSince(mark, "systemctl restart cf-quick-vless-xhttp-1") {
+		t.Error("切换时不该重启旧单元")
+	}
+	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-xhttp-1") {
+		t.Error("切换时不该拉新隧道")
+	}
+	// 绑定关系存在新标记的内容里。
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vmess-xhttp-1.dedicated")); string(got) != "cf-quick-vless-xhttp-1" {
+		t.Errorf("新标记应该绑定旧单元名，实际 %q", string(got))
+	}
+	// 域名保持原来那个：vmess 链接按新协议重写，net 是 xhttp，sni 还是旧域名。
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-xhttp-1.txt"))
+	lines := strings.Split(strings.TrimSpace(string(linkBlob)), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "vmess://") {
+		t.Fatalf("隧道链接应该只有一条 vmess 链接:\n%s", linkBlob)
+	}
+	vm, ok := decodeVmess(lines[0])
+	if !ok {
+		t.Fatalf("vmess 链接解不出来:\n%s", linkBlob)
+	}
+	if vm["net"] != "xhttp" || vm["type"] != "auto" {
+		t.Errorf("vmess 链接应该是 net=xhttp、type=auto: %v", vm)
+	}
+	if vm["sni"] != "crm-congress-somewhat-henderson.trycloudflare.com" || vm["host"] != "crm-congress-somewhat-henderson.trycloudflare.com" {
+		t.Errorf("链接里的域名应该保持原来那个: %v", vm)
+	}
+	if vm["id"] != uuid0 {
+		t.Errorf("链接里的 uuid 应该沿用原值: %v", vm)
+	}
+	if n1.QuickDomain != "crm-congress-somewhat-henderson.trycloudflare.com" {
+		t.Errorf("域名应该保持原来那个，实际 %+v", n1)
+	}
+	if !n1.QuickOn {
+		t.Errorf("切换后隧道应该显示运行中: %+v", n1)
+	}
+	// 卡片上新入站一行：新 kind-number + 旧单元 + 旧域名 + 运行中。
+	rows := listQuickTunnels()
+	if len(rows) != 1 {
+		t.Fatalf("切换后卡片应该只有一行，实际 %d 行: %+v", len(rows), rows)
+	}
+	if rows[0].File != "vmess-xhttp-1.json" || rows[0].Unit != "cf-quick-vless-xhttp-1" ||
+		rows[0].Domain != "crm-congress-somewhat-henderson.trycloudflare.com" || !rows[0].Active || rows[0].Orphan {
+		t.Errorf("卡片行不对: %+v", rows[0])
+	}
+	doc, _ := readNodeDoc(n1.File)
+	ib := firstInbound(doc)
+	if str(ib["type"]) != "vmess" || str(obj(ib["transport"])["type"]) != "xhttp" {
+		t.Errorf("新入站类型/传输不对: %+v", ib)
+	}
+	checkInboundWithRealBin(t, ib)
+}
+
+// TestListQuickTunnelsRuntime v1.5.31：cf隧道卡片第二行是运行时间，
+// 与 sing-box / nginx / fanout 三张服务卡同一格式。
+func TestListQuickTunnelsRuntime(t *testing.T) {
+	_, fake, _ := setupQuickVmessWS(t)
+	start := time.Now().Add(-5 * time.Minute).Format("Mon 2006-01-02 15:04:05 MST")
+	fake.out["systemctl show -p ExecMainStartTimestamp --value cf-quick-vmess-ws-1"] = start
+	fake.out["systemctl show -p MainPID --value cf-quick-vmess-ws-1"] = "12345"
+	fake.out["systemctl is-enabled"] = "enabled"
+	rows := listQuickTunnels()
+	if len(rows) != 1 {
+		t.Fatalf("应该只有一行，实际 %d 行: %+v", len(rows), rows)
+	}
+	r := rows[0]
+	if r.Uptime == "" || !strings.Contains(r.Uptime, "分") {
+		t.Errorf("运行时间应该有值，实际 %q", r.Uptime)
+	}
+	if r.Init != "systemd" {
+		t.Errorf("init 应该是 systemd，实际 %q", r.Init)
+	}
+	if !r.Enabled {
+		t.Error("开机自启应该是 true")
+	}
+	if r.PID != "12345" {
+		t.Errorf("PID 应该是 12345，实际 %q", r.PID)
+	}
+	// 隧道停了：运行时间与 PID 为空，但 init / 开机自启还在。
+	fake.out["systemctl is-active"] = "inactive"
+	rows = listQuickTunnels()
+	if len(rows) != 1 {
+		t.Fatalf("停了也应该只有一行，实际 %d 行: %+v", len(rows), rows)
+	}
+	r = rows[0]
+	if r.Active {
+		t.Error("停了应该显示不活跃")
+	}
+	if r.Uptime != "" || r.PID != "" {
+		t.Errorf("停了运行时间与 PID 应该为空，实际 uptime=%q pid=%q", r.Uptime, r.PID)
+	}
+	if r.Init != "systemd" || !r.Enabled {
+		t.Errorf("停了 init / 开机自启应该还在，实际 %+v", r)
+	}
+}
+
 // ---- v1.5.27：切换回滚 / 自动恢复 / 隧道端口 ----
 
 // setupQuickVmessWS 用面板真实路径建一条专用的 VMess WS 隧道入站

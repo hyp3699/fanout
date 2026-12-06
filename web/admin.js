@@ -564,8 +564,20 @@ async function openNodeSheet(file){
 }
 
 // v1.5.26：cf隧道协议切换改成弹窗选 7 种协议（之前是按当前协议给一两个
-// “切到 …”按钮，只允许 WS 互切）。XHTTP 类过真实 trycloudflare 隧道还没
-// 在服务器上验证过（本机出口 IP 被封 403，本地直连 7 种全通），切过去后请实测。
+// “切到 …”按钮，只允许 WS 互切）。
+// v1.5.31：XHTTP 走免费 cf 隧道带不动实际流量，已在服务器上验证过——
+// WS 能通（同一条隧道、同一个域名），XHTTP 本地直连通，
+// 但走真实 trycloudflare 边缘时两个客户端都通不了实际流量
+// （新客户端只显示延迟，是测速探针到边缘的假阳性，不是真的能代理）。
+// 根因在边缘不在客户端：XHTTP 的下载是一条长连接流式响应
+// （Content-Type: text/event-stream），而 Cloudflare 免费隧道
+// 不支持 SSE/流式响应；WS 走 101 升级成原始管道，边缘原样放过。
+// 面板侧改不了：入站 {"type":"xhttp","path":...} 与链接格式
+// 与标准配置一致，mode 默认 auto（非 Reality 时客户端用 packet-up），
+// packet-up 只解决上传，下载仍是流式响应，边缘照样不放行。
+// 另：VMess XHTTP 在原来那个客户端上导不进是客户端解析问题
+// （Throne 的 VMess 走 sing-box 核心，上游 sing-box 没有 XHTTP 传输），
+// 与连不通是两回事，不要混在一起。
 var quickKinds = ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'vmess-xhttp', 'trojan-xhttp', 'xhttp-udp-tls'];
 function quickSwitchBoxHTML(n){
   return quickKinds.map(k => {
@@ -574,7 +586,7 @@ function quickSwitchBoxHTML(n){
       + ' style="width:100%;justify-content:flex-start;margin-bottom:6px">'
       + esc(k) + (cur ? '（当前）' : '') + '</button>';
   }).join('')
-    + '<div class="hintline">切到 XHTTP 类协议后请在服务器上实测连通性（真实隧道尚未验证）。</div>';
+    + '<div class="hintline">XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），WS 才能正常用；想用 XHTTP 请走 CDN/自有域名，或切回 WS。另：VMess XHTTP 在 Throne 上导不进。</div>';
 }
 function openQuickSwitchBox(n){
   const file = n.file;
@@ -584,7 +596,7 @@ function openQuickSwitchBox(n){
     b.onclick = async () => {
       const target = b.dataset.qsw;
       let tip = '把 cf 隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道不重启，域名不变，链接按新协议重写，客户端重新导入新链接就能连上。';
-      if(target.indexOf('xhttp') >= 0) tip += '\nXHTTP 类过真实隧道尚未验证，切后请实测。';
+      if(target.indexOf('xhttp') >= 0) tip += '\n注意：XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），切过去可能连不上；WS 才能正常用。';
       if(!(await confirmBox(tip))) return;
       closeModal('qswbox');
       quickSwitchNode(file, target);
@@ -702,6 +714,9 @@ function nodeSheetHTML(n, config){
 
     + (canQuick ? ('<div class="sec"><h3>cf隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
+      // v1.5.31：XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），
+      // 已有 xhttp 隧道的管理页里也要写清楚，别让用户对着一条正确的链接反复试。
+      + ((n.kind || '').indexOf('xhttp') >= 0 ? '<div class="hintline">XHTTP 走免费 cf 隧道带不动实际流量（边缘不支持流式响应），WS 才能正常用；想用 XHTTP 请走 CDN/自有域名，或切回 WS。</div>' : '')
       // v1.5.27：最后一次启动失败的原因（比如 45 秒没拿到域名、Cloudflare 403），
       // 不要只显示“未运行”，否则不知道是配置问题还是 Cloudflare 不给开通。
       + (n.quick_last_fail ? '<div class="errline" id="nQuickFail" style="white-space:pre-wrap">' + esc(n.quick_last_fail) + '</div>' : '')
@@ -1936,25 +1951,33 @@ function renderSystem(){
 // v1.5.30：隧道行上不再放“运行中/已停止”标签（运行状态由按钮与标题行总状态
 // 标签体现），名字与域名合并到同一行灰色小字里；底部“更新 cloudflared”改名
 // “更新”，“查看守护日志”按钮删掉（后端 /api/quick/watchdog-log 接口留着）。
+// v1.5.31：灰色小字那行改成和服务卡一样的运行时间（名字与域名不再显示在
+// 卡片上，点行进管理弹窗看；停了显示“已停止”）；全部按钮放一行——
+// 启动/停止 + 重启 + 重载 + 日志 + 诊断 + 更新（6 个，与服务卡一样），
+// 下面不再单独留一行；只有孤儿行或没有隧道时，底部才留一个“更新”按钮。
 function quickCardHTML(q){
   const list = q || [];
   const anyOn = list.some(t => t.active);
   const rows = list.map(t => {
     const orphan = !!t.orphan;
+    let sub = t.active ? ('运行 ' + (t.uptime || '')).trim() : '已停止';
+    if(t.init) sub += ' · ' + t.init;
+    if(t.enabled) sub += ' · 开机自启';
+    if(t.pid) sub += ' · PID ' + t.pid;
     const btns = orphan
       ? '<button data-quick="stop">停止</button><button data-quick="log">日志</button>'
       : (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
-        + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button><button data-quick="diag">诊断</button>';
+        + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button><button data-quick="diag">诊断</button><button data-qupdate="1">更新</button>';
     return '<div class="qitem" data-quick-file="' + esc(t.file) + '" data-quick-unit="' + esc(t.unit) + '"' + (orphan ? ' data-quick-orphan="1"' : '') + '>'
-      + '<div class="sub">' + esc(t.kind + '-' + t.number) + ' · ' + esc(t.domain || '还没有分配域名')
-      + (orphan ? ' ' + tag('bad', '入站已删除') : '') + '</div>'
+      + '<div class="sub">' + esc(sub) + (orphan ? ' ' + tag('bad', '入站已删除') : '') + '</div>'
       + (t.last_fail ? '<div class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</div>' : '')
       + '<div class="acts">' + btns + '</div></div>';
   }).join('');
+  const hasNormal = list.some(t => !t.orphan);
   return '<div class="card"><div class="top"><span class="name">cf隧道</span>'
     + (list.length ? (anyOn ? tag('ok', '运行中') : tag('', '已停止')) : tag('', '还没有 cf 隧道')) + '</div>'
     + (list.length ? rows : '<div class="hintline">还没有 cf 隧道</div>')
-    + '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新</button></div></div>';
+    + (hasNormal ? '' : '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新</button></div>') + '</div>';
 }
 
 // ---- 系统页更新：fanout / sing-box / nginx ----

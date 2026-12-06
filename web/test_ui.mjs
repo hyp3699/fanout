@@ -182,10 +182,13 @@ const qswHtml = ctx.quickSwitchBoxHTML({ kind: 'vless-xhttp', tag: 'vless-xhttp-
 for (const k of ctx.quickKinds) assert(qswHtml.includes(k), '切换协议弹窗列出 ' + k);
 assert(qswHtml.includes('data-qsw="vless-xhttp" disabled'), '切换协议弹窗里当前协议不可点');
 assert(!qswHtml.includes('data-qsw="vless-ws" disabled'), '切换协议弹窗里非当前协议可点');
+// v1.5.31：切换弹窗提示 XHTTP 走免费隧道带不动实际流量（边缘不支持流式响应），建议切回 WS
+assert(qswHtml.includes('XHTTP') && qswHtml.includes('带不动实际流量') && qswHtml.includes('切回 WS'), '切换协议弹窗提示 XHTTP 走免费隧道带不动实际流量');
 // cf隧道面板：切换协议按钮 + VLESS 才有加密按钮
 const qVless = Object.assign({}, wsNode, { file: 'vless-xhttp-1.json', kind: 'vless-xhttp', tag: 'vless-xhttp-1', protocol: 'vless', quick: true, quick_on: true, quick_domain: 'a.trycloudflare.com', enc_on: false });
 const qVlessSheet = ctx.nodeSheetHTML(qVless, '{}');
 assert(qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('切换协议'), 'cf隧道面板有切换协议按钮');
+assert(qVlessSheet.includes('带不动实际流量'), 'XHTTP 隧道的管理页里也提示走免费隧道带不动实际流量');
 assert(qVlessSheet.includes('nEncToggle') && qVlessSheet.includes('开启 VLESS 加密'), 'VLESS cf隧道入站的切换协议按钮右边有开启加密按钮');
 assert(!qVlessSheet.includes('切到 VMess WS') && !qVlessSheet.includes('data-qswitch'), '旧的切协议按钮已删掉');
 qVless.enc_on = true;
@@ -655,25 +658,33 @@ assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行
 // v1.5.30：隧道行上不再有“运行中/已停止”标签（状态由按钮与标题行总状态标签
 // 体现），名字与域名合并到同一行灰色小字里；底部按钮就叫“更新”，没有
 // “查看守护日志”按钮。
+// v1.5.31：灰色小字那行改成和服务卡一样的运行时间（名字与域名不再显示在
+// 卡片上）；全部按钮放一行（启动/停止 + 重启 + 重载 + 日志 + 诊断 + 更新），
+// 下面不再单独留一行；只有孤儿行或没有隧道时，底部才留一个“更新”按钮。
 ctx.sysState.quick = [
-  { unit: 'cf-quick-vmess-ws-1', kind: 'vmess-ws', number: 1, file: 'vmess-ws-1.json', exists: true, active: true, domain: 'a.trycloudflare.com', port: 8101, watchdog: true, last_fail: '' },
-  { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: false, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到 cf隧道域名' },
-  { unit: 'cf-quick-trojan-ws-3', kind: 'trojan-ws', number: 3, file: 'trojan-ws-3.json', exists: true, active: false, domain: '', port: 8102, watchdog: true, last_fail: '', orphan: true },
+  { unit: 'cf-quick-vmess-ws-1', kind: 'vmess-ws', number: 1, file: 'vmess-ws-1.json', exists: true, active: true, domain: 'a.trycloudflare.com', port: 8101, watchdog: true, last_fail: '', uptime: '00小时 05分', init: 'systemd', enabled: true, pid: '1135651' },
+  { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: false, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到 cf隧道域名', uptime: '', init: '', enabled: false, pid: '' },
+  { unit: 'cf-quick-trojan-ws-3', kind: 'trojan-ws', number: 3, file: 'trojan-ws-3.json', exists: true, active: false, domain: '', port: 8102, watchdog: true, last_fail: '', orphan: true, uptime: '', init: 'systemd', enabled: true, pid: '' },
 ];
 ctx.renderSystem();
 const qcHTML = el('#services').innerHTML;
 assert(qcHTML.includes('cf隧道'), '系统页有 cf隧道卡片');
 // 卡片在 sing-box 卡片正下方、nginx 卡片上面
 assert(qcHTML.indexOf('cf隧道') > qcHTML.indexOf('sing-box') && qcHTML.indexOf('cf隧道') < qcHTML.indexOf('nginx'), 'cf隧道卡片紧挨在 sing-box 卡片下面');
-assert(qcHTML.includes('vmess-ws-1') && qcHTML.includes('vless-xhttp-2') && qcHTML.includes('trojan-ws-3'), '隧道卡片列出种类-编号');
-assert(!qcHTML.includes('>已停止<'), '隧道行上不再有运行/停止标签（状态由按钮与标题行总状态标签体现）');
-assert(qcHTML.includes('a.trycloudflare.com') && qcHTML.includes('还没有分配域名'), '隧道卡片显示域名或未分配');
+assert(!qcHTML.includes('vmess-ws-1 ·') && !qcHTML.includes('a.trycloudflare.com'), '隧道卡片上不再显示名字与域名（第二行是运行时间）');
+// 隧道行上不再有运行/停止标签：整张 cf隧道卡片里只有一个 badge（标题行的总状态标签）
+const qCardStart = qcHTML.indexOf('<span class="name">cf隧道</span>');
+const qCardEnd = qcHTML.indexOf('<div class="card"', qCardStart + 1);
+const qCard = qcHTML.slice(qCardStart, qCardEnd < 0 ? undefined : qCardEnd);
+assert((qCard.match(/<span class="badge[^>]*>(运行中|已停止)<\/span>/g) || []).length === 1, '隧道行上不再有运行/停止标签，只有标题行一个总状态标签');
 assert(qcHTML.includes('45 秒内没拿到 cf隧道域名'), '隧道卡片显示最后失败原因');
 assert(qcHTML.includes('入站已删除'), '孤儿单元标入站已删除');
-// 六个按钮都在：行尾 启动/停止/重启/重载/日志 + 底部 更新
+// 六个按钮都在同一行：行尾 启动/停止/重启/重载/日志/诊断/更新，
+// 下面不再单独留一行（有正常隧道时没有 rowbtn 底栏）
 assert(qcHTML.includes('data-quick="start"') && qcHTML.includes('data-quick="stop"'), '隧道卡片有启动/停止按钮');
 assert(qcHTML.includes('data-quick="restart"') && qcHTML.includes('data-quick="reload"') && qcHTML.includes('data-quick="log"'), '隧道卡片有重启/重载/日志按钮');
-assert(qcHTML.includes('<button data-qupdate="1">更新</button>'), '隧道卡片底部按钮就叫“更新”');
+assert((qcHTML.match(/data-qupdate="1"/g) || []).length === 2, '更新按钮在每条正常隧道行里（两条正常隧道行各一个），下面不再单独留一行');
+assert(!qcHTML.includes('rowbtn'), '有正常隧道时卡片底部不再单独留一行放更新按钮');
 assert(!qcHTML.includes('更新 cloudflared'), '底部按钮不再叫“更新 cloudflared”');
 assert(!qcHTML.includes('查看守护日志'), '卡片上不再有查看守护日志按钮');
 assert(qcHTML.includes('data-quick-file="vmess-ws-1.json"'), '隧道行带文件，点行能进管理弹窗');
@@ -683,11 +694,12 @@ assert(!qcHTML.includes('临时隧道'), '改名后系统页无“临时隧道�
 // v1.5.29：卡片改成和三张服务卡一样的扁平结构——每条隧道不再套 drow 小框，
 // 而是灰色小字（种类-编号 · 域名）+ 按钮行；多条之间用细分隔线隔开；
 // 卡片标题行带总状态标签；每行多个诊断按钮。
-// v1.5.30：名字与域名在同一行灰色小字里（种类-编号 · 域名），没域名时写
-// “还没有分配域名”；隧道行上没有运行/停止标签。
+// v1.5.31：灰色小字那行是运行时间，与服务卡第二行同一格式
+// （运行 00小时 05分 · systemd · 开机自启 · PID …）；停了显示“已停止”。
 assert(!qcHTML.includes('drow'), 'cf隧道卡片不再用带边框的 drow 小框');
-assert(qcHTML.includes('<div class="sub">vmess-ws-1 · a.trycloudflare.com</div>'), '名字与域名在同一行灰色小字里');
-assert(qcHTML.includes('<div class="sub">vless-xhttp-2 · 还没有分配域名</div>'), '没域名时小字写“还没有分配域名”');
+assert(qcHTML.includes('<div class="sub">运行 00小时 05分 · systemd · 开机自启 · PID 1135651</div>'), '隧道卡片第二行是运行时间，与服务卡同一格式');
+assert(qcHTML.includes('<div class="sub">已停止</div>'), '没有单元文件的隧道停了时第二行显示“已停止”');
+assert(qcHTML.includes('<div class="sub">已停止 · systemd · 开机自启'), '有单元文件但停了时第二行显示“已停止”加 init 与开机自启');
 assert(qcHTML.includes('<span class="name">cf隧道</span>'), '卡片标题是 cf隧道');
 assert(qcHTML.includes('cf隧道</span><span class="badge ok">运行中</span>'), '卡片标题行带总状态标签（任一隧道在跑就是运行中）');
 assert((qcHTML.match(/data-quick="diag"/g) || []).length === 2, '每条非孤儿隧道行都有诊断按钮（孤儿行没有）');

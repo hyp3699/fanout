@@ -1250,12 +1250,42 @@ type quickInfo struct {
 	Domain   string `json:"domain"`
 	Port     int    `json:"port"`
 	Watchdog bool   `json:"watchdog"`
+	// Uptime / Init / Enabled / PID 是卡片第二行的运行时间（v1.5.31：
+	// 与 sing-box / nginx / fanout 三张服务卡同一格式）。
+	Uptime  string `json:"uptime,omitempty"`
+	Init    string `json:"init,omitempty"`
+	Enabled bool   `json:"enabled,omitempty"`
+	PID     string `json:"pid,omitempty"`
 	// Orphan 是孤儿单元：单元文件还在，但对应入站文件已被删（入站删了、
 	// 单元没拆干净）。照样列出来，别静默丢掉；行尾只给停止（拆单元）与日志。
 	Orphan bool `json:"orphan,omitempty"`
 	// LastFail 是最后一次启动失败的原因（.lastfail 文件内容，第一行是时间，
 	// 第二行是原因，后面是 cloudflared 日志尾巴）；没有失败时为空。
 	LastFail string `json:"last_fail,omitempty"`
+}
+
+// quickUnitRuntime 取一条隧道单元的运行时间/开机自启/PID（v1.5.31：cf隧道卡片
+// 第二行改成和服务卡一样的运行时间，复用 probeService 的做法）。
+func quickUnitRuntime(unit string, active bool) (uptime, init, pid string, enabled bool) {
+	if unit == "" || !systemdAvailable() || !quickUnitExists(unit) {
+		return "", "", "", false
+	}
+	init = "systemd"
+	if out, err := adminExec("systemctl", "is-enabled", unit); err == nil {
+		enabled = strings.TrimSpace(out) == "enabled"
+	}
+	if !active {
+		return "", init, "", enabled
+	}
+	if out, err := adminExec("systemctl", "show", "-p", "ExecMainStartTimestamp", "--value", unit); err == nil {
+		uptime = uptimeSince(strings.TrimSpace(out))
+	}
+	if out, err := adminExec("systemctl", "show", "-p", "MainPID", "--value", unit); err == nil {
+		if p := strings.TrimSpace(out); p != "" && p != "0" {
+			pid = p
+		}
+	}
+	return uptime, init, pid, enabled
 }
 
 // listQuickTunnels 列出所有 cf 隧道。
@@ -1306,9 +1336,12 @@ func listQuickTunnels() []quickInfo {
 				continue
 			}
 			key := fmt.Sprintf("%s-%d", kind, number)
+			// v1.5.31：卡片第二行是运行时间，与服务卡同一格式。
+			uptime, init, pid, enabled := quickUnitRuntime(unit, active)
 			qi := quickInfo{Unit: unit, Kind: kind, Number: number, File: name,
 				Exists: exists, Active: active, Domain: domain, Port: n.Port,
-				Watchdog: watchdog, LastFail: quickReadFail(unit)}
+				Watchdog: watchdog, LastFail: quickReadFail(unit),
+				Uptime: uptime, Init: init, PID: pid, Enabled: enabled}
 			byKey[key] = &qi
 		}
 	}
@@ -1346,9 +1379,12 @@ func listQuickTunnels() []quickInfo {
 				continue
 			}
 			domain, active, exists := quickTunnelState(unit)
+			// v1.5.31：孤儿行也带运行时间（与正常行同一格式）。
+			uptime, init, pid, enabled := quickUnitRuntime(unit, active)
 			byKey[key] = &quickInfo{Unit: unit, Kind: kind, Number: num,
 				File: fmt.Sprintf("%s-%d.json", kind, num), Exists: exists, Active: active,
-				Domain: domain, Watchdog: watchdog, LastFail: quickReadFail(unit), Orphan: true}
+				Domain: domain, Watchdog: watchdog, LastFail: quickReadFail(unit), Orphan: true,
+				Uptime: uptime, Init: init, PID: pid, Enabled: enabled}
 		}
 	}
 	out := make([]quickInfo, 0, len(byKey))
