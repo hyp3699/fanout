@@ -1146,3 +1146,61 @@ func TestQuickReadLogTail(t *testing.T) {
 		t.Errorf("非法单元名应返回空，实际 %q", got)
 	}
 }
+
+// v1.5.29 复现：图 2 的裸错误——第一次切换成功删掉旧文件后，
+// 再对旧文件发一次切换（用户在第一个切换还没回来时又点了一次切换协议），
+// 第二次不该把裸的 open /etc/sing-box/conf/…: no such file or directory 抛给界面。
+func TestQuickSwitchSecondSwitchOnDeletedFile(t *testing.T) {
+	_, _, _ = setupQuickVmessWS(t)
+	lp := panelPaths()
+	// 新单元日志里预置域名，让第一次切换能走完 quickStart
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
+		[]byte("INF |  https://qt-test2.trycloudflare.com  |\n"), 0644)
+	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err != nil {
+		t.Fatalf("第一次切换失败: %v", err)
+	}
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	if err == nil {
+		t.Fatal("旧文件已被删，第二次切换应该报错")
+	}
+	if strings.Contains(err.Error(), "/etc/sing-box/conf/") || strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("裸系统路径错误不该抛给界面: %v", err)
+	}
+	if !isNodeGoneErr(err) {
+		t.Fatalf("应该报入站不存在的人话错误: %v", err)
+	}
+	if !strings.Contains(err.Error(), "vmess-ws-1.json") {
+		t.Fatalf("人话错误里应该带文件名: %v", err)
+	}
+}
+
+// v1.5.29：两个切换并发跑时，后到的那个直接报“正在切换”，
+// 不能等前一个删掉旧文件后再去读它（图 2 的裸错误就是这么来的）。
+func TestQuickSwitchConcurrentSecondGetsBusy(t *testing.T) {
+	_, _, _ = setupQuickVmessWS(t)
+	quickSwitchMu.Lock()
+	defer quickSwitchMu.Unlock()
+	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	if err == nil || !strings.Contains(err.Error(), "正在切换") {
+		t.Fatalf("并发切换应该直接报正在切换: %v", err)
+	}
+	if !pathExists(filepath.Join(panelPaths().ConfDir, "vmess-ws-1.json")) {
+		t.Fatal("被挡住的切换不该删文件")
+	}
+}
+
+// v1.5.29：readNodeDoc 单点包人话——文件不存在时所有接口
+// （detail、config、quick action、cred、port 等）都走同一文案。
+func TestReadNodeDocMissingIsHumanError(t *testing.T) {
+	_, _ = setupPanel(t)
+	_, err := readNodeDoc("vmess-ws-9.json")
+	if err == nil {
+		t.Fatal("不存在的文件应该报错")
+	}
+	if strings.Contains(err.Error(), "no such file") || strings.Contains(err.Error(), "/") {
+		t.Fatalf("人话错误里不该有裸系统路径: %v", err)
+	}
+	if !isNodeGoneErr(err) {
+		t.Fatalf("应该能用 isNodeGoneErr 识别: %v", err)
+	}
+}

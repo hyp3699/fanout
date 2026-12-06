@@ -26,6 +26,17 @@ func (c *apiCtx) fail(code int, format string, args ...any) {
 	writeJSON(c.w, code, map[string]any{"error": fmt.Sprintf(format, args...)})
 }
 
+// failNode 与 fail 同款，但入站文件不存在时多带一个 gone 标记：
+// 前端看到就关掉旧弹窗、刷新节点列表、告诉用户该入站已不存在，
+// 而不是留着旧弹窗继续对一个已删的文件发操作（v1.5.29）。
+func (c *apiCtx) failNode(err error) {
+	m := map[string]any{"error": safeErrText(err.Error())}
+	if isNodeGoneErr(err) {
+		m["gone"] = true
+	}
+	writeJSON(c.w, http.StatusOK, m)
+}
+
 func (c *apiCtx) ok(v any) {
 	if v == nil {
 		v = map[string]any{"ok": true}
@@ -139,6 +150,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	// cf隧道
 	mux.HandleFunc("/api/quick", handleQuickList)
 	mux.HandleFunc("/api/quick/action", handleQuickAction)
+	mux.HandleFunc("/api/quick/diag", handleQuickDiag)
 	mux.HandleFunc("/api/quick/log", handleQuickLog)
 	mux.HandleFunc("/api/quick/watchdog-log", handleQuickWatchdogLog)
 	// 订阅用户

@@ -515,7 +515,7 @@ func handleNodeCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"node": n})

@@ -547,7 +547,9 @@ async function openNodeSheet(file){
   try{ d = await api('/api/nodes/detail?file=' + encodeURIComponent(file)); }
   catch(e){ d = {error: String((e && e.message) || e)}; }
   if(my !== nodeSheetSeq) return; // 已切到别的节点，不覆盖
-  if(d.error){ closeModal('nodesheet'); return toast(d.error, true); }
+  // v1.5.29：文件不存在（gone）时关掉旧弹窗、刷新节点列表，
+  // 再告诉用户该入站已不存在，不要留着旧弹窗继续报错。
+  if(d.error){ closeModal('nodesheet'); if(d.gone) loadNodes(true); return toast(d.error, true); }
   nodeCur = d.node;
   nodeCur.obfs_password = d.obfs_password || '';
   await Promise.all([usersP, refreshNodeCertOpts(file)]);
@@ -592,9 +594,32 @@ function openQuickSwitchBox(n){
 }
 async function quickSwitchNode(file, target){
   const d = await postJSON('/api/quick/action', {file, action: 'switch', target});
-  if(d.error) return toast(d.error, true);
+  if(d.error){
+    // v1.5.29：文件已不存在时关掉旧弹窗、刷新列表，不要留着旧弹窗。
+    if(d.gone){ closeModal('nodesheet'); loadNodes(true); }
+    return toast(d.error, true);
+  }
   toast('已切到 ' + target);
-  openNodeSheet(d.node ? d.node.file : file); loadNodes(true);
+  // v1.5.29：切换成功后不要再引用旧文件。返回里有新节点就打开它；
+  // 没有新节点时刷新列表，按 target + 最新编号打开新文件
+  // （旧文件已被删掉，再打开它就是图 2 那个裸错误）。
+  if(d.node && d.node.file){ await openNodeSheet(d.node.file); loadNodes(true); return; }
+  const all = await api('/api/nodes').catch(() => null);
+  const cand = all && (all.nodes || []).filter(x => x.kind === target).sort((a, b) => b.number - a.number)[0];
+  if(cand) await openNodeSheet(cand.file);
+  loadNodes(true);
+}
+
+// v1.5.29：隧道自查——逐项验证，断在哪一步写清楚，弹日志框显示。
+async function quickDiag(file){
+  let d;
+  try{ d = await api('/api/quick/diag?file=' + encodeURIComponent(file)); }
+  catch(e){ return toast('诊断失败：' + String((e && e.message) || e), true); }
+  if(d.error){ if(d.gone){ closeModal('nodesheet'); loadNodes(true); } return toast(d.error, true); }
+  $('#logtitle').textContent = '诊断 · ' + (nodeCur ? nodeCur.tag : file);
+  $('#logtext').value = (d.steps || []).map(s => (s.ok ? '✓ ' : '✗ ') + s.name + '：' + s.detail).join('\n');
+  $('#logcopy').onclick = () => copy($('#logtext').value);
+  openModal('logbox');
 }
 
 function nodeSheetHTML(n, config){
@@ -605,7 +630,7 @@ function nodeSheetHTML(n, config){
       + '<div class="dim mono">' + esc(cred) + '</div>'
       + (lim ? '<div class="ulim">' + esc(lim) + '</div>' : '') + '</span>'
       + (u.name ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
-      + '<button data-cred="' + esc(u.name) + '">换 UUID</button></div>';
+      + '<button data-uuid-rotate="' + esc(u.name) + '">换 UUID</button></div>';
   }).join('') + nodeOffUsers(n).map(name => {
     const lim = userLimitText(name);
     return '<div class="drow"><span class="grow"><b>' + esc(name) + '</b>'
@@ -685,6 +710,7 @@ function nodeSheetHTML(n, config){
       + (n.quick_on ? '<button class="danger" id="nQuickStop">停止</button>' : '')
       + '<button id="nQuickCreds">重置 UUID/路径</button>'
       + '<button id="nQuickSwitch">切换协议</button>'
+      + '<button id="nQuickDiag">诊断</button>'
       // v1.5.26：VLESS cf隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
       // 复用 #nEncToggle 的处理（/api/nodes/enc）：开关只 reload，隧道链接跟着换 encryption。
       + (n.protocol === 'vless' ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
@@ -703,7 +729,9 @@ function bindNodeSheet(n){
   const file = n.file;
   const run = async (path, body, okText) => {
     const d = await postJSON(path, body);
-    if(d.error) return toast(d.error, true);
+    // v1.5.29：文件不存在（gone）时关掉旧弹窗、刷新列表，只报一次人话错误，
+    // 不要留着旧弹窗继续对已删的文件发操作。
+    if(d.error){ if(d.gone){ closeModal('nodesheet'); loadNodes(true); } return toast(d.error, true); }
     toast(okText);
     const fresh = await api('/api/nodes/detail?file=' + encodeURIComponent(file));
     if(!fresh.error){
@@ -717,10 +745,13 @@ function bindNodeSheet(n){
     loadNodes(true);
   };
 
-  document.querySelectorAll('#nodebody [data-cred]').forEach(b => {
+  // v1.5.29：换 UUID 按钮以前用 data-cred，和 app.js 出口凭据的委托监听
+  // （document 级，closest('[data-cred]')）撞名，点一次会先弹一句假的
+  // “这个出口不在了”。改成 data-uuid-rotate，彻底分开。
+  document.querySelectorAll('#nodebody [data-uuid-rotate]').forEach(b => {
     b.onclick = async () => {
-      if(!(await confirmBox('把 ' + b.dataset.cred + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。'))) return;
-      run('/api/nodes/cred', {file: file, user: b.dataset.cred}, '已换新凭据');
+      if(!(await confirmBox('把 ' + b.dataset.uuidRotate + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。'))) return;
+      run('/api/nodes/cred', {file: file, user: b.dataset.uuidRotate}, '已换新凭据');
     };
   });
   const all = document.querySelector('#nodebody [data-credall]');
@@ -777,11 +808,14 @@ function bindNodeSheet(n){
     }
   };
   if($('#nQuickSwitch')) $('#nQuickSwitch').onclick = () => openQuickSwitchBox(n);
+  if($('#nQuickDiag')) $('#nQuickDiag').onclick = () => quickDiag(file);
   const quickCall = async (action, okText) => {
     const d = await postJSON('/api/quick/action', {file, action});
     // 失败也要重开弹窗：失败原因（.lastfail）写在节点数据里，重开才能看到，
     // 只弹 toast 的话用户不知道到底为什么失败。
-    if(d.error){ toast(d.error, true); openNodeSheet(file); loadNodes(true); return; }
+    // v1.5.29：文件不存在（gone）时不重开——旧文件已删，重开只会再报一次错；
+    // 关掉旧弹窗、刷新列表、只报一次人话错误。
+    if(d.error){ toast(d.error, true); if(d.gone){ closeModal('nodesheet'); loadNodes(true); return; } openNodeSheet(file); loadNodes(true); return; }
     toast(okText);
     openNodeSheet(file); loadNodes(true);
   };
@@ -1351,8 +1385,8 @@ function renderCF(){
       : rows.length ? tag('ok', '已配置 ' + rows.length + ' 个') : tag('', '未配置')) + '</div>'
     + '<div class="dlist" style="margin-top:9px">'
     + (rows.map(c => '<div class="drow"><span class="grow">' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span></span>'
-      + '<button data-cred="rename" data-id="' + esc(c.id) + '">修改</button>'
-      + '<button class="danger" data-cred="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
+      + '<button data-cred-act="rename" data-id="' + esc(c.id) + '">修改</button>'
+      + '<button class="danger" data-cred-act="del" data-id="' + esc(c.id) + '">删除</button></div>').join('')
       || '')
     + '</div><div class="acts"><button id="cfCredAdd">添加凭证</button></div>'
     + (cf.error ? '<div class="errline">' + esc(cf.error) + '</div>' : '')
@@ -1361,10 +1395,11 @@ function renderCF(){
     + '</div>';
   const addBtn = $('#cfCredAdd');
   if(addBtn) addBtn.onclick = () => openCredNew();
-  document.querySelectorAll('#cfbox [data-cred]').forEach(b => {
+  // v1.5.29：同上，凭证框按钮改成 data-cred-act，不再撞 app.js 的 data-cred。
+  document.querySelectorAll('#cfbox [data-cred-act]').forEach(b => {
     b.onclick = () => {
-      if(b.dataset.cred === 'del') return deleteCred(b.dataset.id);
-      if(b.dataset.cred === 'rename') return renameCred(b.dataset.id);
+      if(b.dataset.credAct === 'del') return deleteCred(b.dataset.id);
+      if(b.dataset.credAct === 'rename') return renameCred(b.dataset.id);
     };
   });
 }
@@ -1882,26 +1917,32 @@ function renderSystem(){
 // v1.5.28：cf隧道卡片。数据源是隧道入站（/api/system 的 quick，见 listQuickTunnels）：
 // 没有单元文件的隧道入站也列出来（已停止、还没有分配域名，行尾有启动按钮）；
 // 单元文件在、入站文件没了的孤儿单元标“入站已删除”，行尾只给停止（拆单元）与日志。
-// 每条隧道行尾：启动/停止（按状态只显示一个）+ 重启 + 重载 + 日志；
+// v1.5.29：改成和 sing-box / nginx / fanout 三张服务卡一样的扁平结构——
+// 每条隧道不再套带边框的 drow 小框，而是一行标题（种类-编号 + 运行标签）+
+// 一行灰色小字域名（独占整行）+ 失败原因红字 + 一行按钮；多条之间用细分隔线隔开。
+// 卡片标题行带总状态标签（任一隧道在跑就是“运行中”，否则“已停止”）。
+// 每条隧道行尾：启动/停止（按状态只显示一个）+ 重启 + 重载 + 日志 + 诊断；
 // 卡片底部：更新 cloudflared + 查看守护日志；一个隧道都没有时也显示底部按钮。
 function quickCardHTML(q){
   const list = q || [];
+  const anyOn = list.some(t => t.active);
   const rows = list.map(t => {
     const orphan = !!t.orphan;
     const btns = orphan
       ? '<button data-quick="stop">停止</button><button data-quick="log">日志</button>'
       : (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
-        + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button>';
-    return '<div class="drow" data-quick-file="' + esc(t.file) + '" data-quick-unit="' + esc(t.unit) + '"' + (orphan ? ' data-quick-orphan="1"' : '') + '><span class="grow">' + esc(t.kind + '-' + t.number)
-      + ' ' + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
-      + (orphan ? ' ' + tag('bad', '入站已删除') : '')
-      + ' <span class="dim">' + esc(t.domain || '还没有分配域名') + '</span>'
-      + (t.last_fail ? '<br><span class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</span>' : '')
-      + '</span><span class="acts" style="margin:0">' + btns + '</span></div>';
+        + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button><button data-quick="diag">诊断</button>';
+    return '<div class="qitem" data-quick-file="' + esc(t.file) + '" data-quick-unit="' + esc(t.unit) + '"' + (orphan ? ' data-quick-orphan="1"' : '') + '>'
+      + '<div class="top"><span class="name">' + esc(t.kind + '-' + t.number) + '</span>'
+      + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
+      + (orphan ? ' ' + tag('bad', '入站已删除') : '') + '</div>'
+      + '<div class="sub">' + esc(t.domain || '还没有分配域名') + '</div>'
+      + (t.last_fail ? '<div class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</div>' : '')
+      + '<div class="acts">' + btns + '</div></div>';
   }).join('');
   return '<div class="card"><div class="top"><span class="name">cf隧道</span>'
-    + (list.length ? '' : tag('', '还没有 cf 隧道')) + '</div>'
-    + (list.length ? '<div class="dlist" style="margin-top:9px">' + rows + '</div>' : '<div class="hintline">还没有 cf 隧道</div>')
+    + (list.length ? (anyOn ? tag('ok', '运行中') : tag('', '已停止')) : tag('', '还没有 cf 隧道')) + '</div>'
+    + (list.length ? rows : '<div class="hintline">还没有 cf 隧道</div>')
     + '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新 cloudflared</button><button data-quicklog="1">查看守护日志</button></div></div>';
 }
 
@@ -2121,6 +2162,12 @@ document.addEventListener('click', async e => {
     }
     const row = qb.closest('[data-quick-file]');
     const file = row && row.dataset.quickFile;
+    if(act === 'diag'){
+      // v1.5.29：隧道自查（孤儿行没有入站文件，不给诊断按钮，走不到这里）。
+      if(!file) return;
+      quickDiag(file);
+      return;
+    }
     if(!file) return;
     if(act === 'stop' && !(await confirmBox('停止这条 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
     if(act === 'restart' && !(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;

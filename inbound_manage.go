@@ -129,7 +129,11 @@ func handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	file := strings.TrimSpace(r.URL.Query().Get("file"))
 	n, _, err := loadNode(file)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+		m := map[string]any{"error": err.Error()}
+		if isNodeGoneErr(err) {
+			m["gone"] = true
+		}
+		writeJSON(w, http.StatusOK, m)
 		return
 	}
 	cfg, _ := nodeConfigText(file)
@@ -150,7 +154,11 @@ func handleNodeConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := nodeConfigText(strings.TrimSpace(r.URL.Query().Get("file")))
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+		m := map[string]any{"error": err.Error()}
+		if isNodeGoneErr(err) {
+			m["gone"] = true
+		}
+		writeJSON(w, http.StatusOK, m)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
@@ -174,7 +182,7 @@ func handleNodeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	recordOp("添加入站", rec, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"node": n})
@@ -196,7 +204,7 @@ func handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 	err := deleteNode(body.File, body.RemoveCDN)
 	recordOp("删除入站", body.File, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"ok": true})
@@ -218,7 +226,7 @@ func handleNodePort(w http.ResponseWriter, r *http.Request) {
 	n, err := setNodePort(body.File, body.Port)
 	recordOp("修改端口", fmt.Sprintf("%s → %d", body.File, body.Port), err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"node": n})
@@ -241,7 +249,7 @@ func handleNodeCred(w http.ResponseWriter, r *http.Request) {
 	val, err := rotateNodeCred(body.File, body.User, body.Value)
 	recordOp("修改凭据", body.File+" "+body.User, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"value": val})
@@ -263,7 +271,7 @@ func handleNodeReality(w http.ResponseWriter, r *http.Request) {
 	err := setRealitySNI(body.File, body.SNI)
 	recordOp("修改 Reality 域名", body.File+" → "+body.SNI, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"ok": true})
@@ -305,7 +313,7 @@ func handleNodeHy2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	resp := map[string]any{"ok": true}
@@ -342,7 +350,7 @@ func handleNodeCDN(w http.ResponseWriter, r *http.Request) {
 		})
 		recordOp("开启 CDN", body.File+" "+domain, err)
 		if err != nil && domain == "" {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		resp := map[string]any{"domain": domain, "link": link}
@@ -354,7 +362,7 @@ func handleNodeCDN(w http.ResponseWriter, r *http.Request) {
 		err := withCFOnce(body.cfOnce, func() error { return disableCDN(body.File, body.Domain) })
 		recordOp("关闭 CDN", body.File+" "+body.Domain, err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(nil)
@@ -386,7 +394,7 @@ func handleNodeTunnel(w http.ResponseWriter, r *http.Request) {
 	})
 	recordOp("开启固定隧道", body.File+" "+host, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"domain": host, "link": link})
@@ -421,7 +429,7 @@ func handleNodeEnc(w http.ResponseWriter, r *http.Request) {
 	}
 	recordOp("VLESS 加密", body.File+" "+verb, err)
 	if err != nil {
-		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		c.failNode(err)
 		return
 	}
 	c.ok(map[string]any{"ok": true})
@@ -497,7 +505,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		n, err := quickStart(body.File)
 		recordOp("cf隧道", body.File+" "+body.Action, err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(map[string]any{"node": n})
@@ -508,7 +516,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		n, err := quickStart(body.File)
 		recordOp("cf隧道", body.File+" 重启", err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(map[string]any{"node": n})
@@ -516,7 +524,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		dom, err := quickReload(body.File)
 		recordOp("cf隧道", body.File+" 重载", err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(map[string]any{"domain": dom})
@@ -524,7 +532,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		err := quickStop(body.File)
 		recordOp("cf隧道", body.File+" 停止", err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(nil)
@@ -532,7 +540,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		id, path, err := quickResetCreds(body.File)
 		recordOp("cf隧道", body.File+" 重置凭据", err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(map[string]any{"uuid": id, "path": path})
@@ -540,14 +548,14 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		n, err := quickSwitchProtocol(body.File, body.Target)
 		recordOp("cf隧道", body.File+" 切换协议", err)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			c.failNode(err)
 			return
 		}
 		c.ok(map[string]any{"node": n})
 	case "probe":
 		n, _, err := loadNode(body.File)
 		if err != nil {
-			c.fail(http.StatusOK, "%s", err.Error())
+			c.failNode(err)
 			return
 		}
 		unit := quickUnitName(n.Kind, n.Number)

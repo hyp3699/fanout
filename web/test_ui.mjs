@@ -40,12 +40,13 @@ function el(sel) {
   return els.get(key);
 }
 
+const docListeners = [];
 const document = {
   readyState: 'complete',
   querySelector: (sel) => el(sel),
   querySelectorAll: () => [],
   getElementById: (id) => el(id),
-  addEventListener: () => {},
+  addEventListener: (t, fn) => { docListeners.push([t, fn]); },
   createElement: () => new El(),
   activeElement: null,
   body: new El('body'),
@@ -143,7 +144,7 @@ assert(!el('#nodes').innerHTML.includes('a.trycloudflare.com') && el('#quicknode
 // ---- 后端详情面板 ----
 const sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
 assert(sheet.includes('修改端口') && sheet.includes('Reality 伪装域名'), '入站面板有端口与 Reality 区块');
-assert(sheet.includes('data-cred="u1"'), '入站面板能换 UUID');
+assert(sheet.includes('data-uuid-rotate="u1"'), '入站面板能换 UUID');
 assert(!sheet.includes('CDN'), 'vless-reality 不该出现 CDN 区块');
 const hy2Sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[1], '{}');
 assert(hy2Sheet.includes('端口跳跃') && hy2Sheet.includes('Gecko 混淆'), 'hy2 面板有跳跃与混淆');
@@ -675,11 +676,50 @@ assert(qcHTML.includes('data-quick-file="vmess-ws-1.json"'), '隧道行带文件
 // 没有单元文件的隧道入站也列在卡片里，且有启动按钮
 assert(qcHTML.includes('data-quick-file="vless-xhttp-2.json"'), '没有单元文件的隧道入站也列在卡片里');
 assert(!qcHTML.includes('临时隧道'), '改名后系统页无“临时隧道”残留');
+// v1.5.29：卡片改成和三张服务卡一样的扁平结构——每条隧道不再套 drow 小框，
+// 而是标题行（种类-编号 + 运行标签）+ 灰色小字域名行（独占整行）+ 按钮行；
+// 多条之间用细分隔线隔开；卡片标题行带总状态标签；每行多个诊断按钮。
+assert(!qcHTML.includes('drow'), 'cf隧道卡片不再用带边框的 drow 小框');
+assert(qcHTML.includes('<div class="sub">a.trycloudflare.com</div>'), '域名独占一行灰色小字，不再被按钮挤着换行');
+assert(qcHTML.includes('<span class="name">cf隧道</span>'), '卡片标题是 cf隧道');
+assert(qcHTML.includes('cf隧道</span><span class="badge ok">运行中</span>'), '卡片标题行带总状态标签（任一隧道在跑就是运行中）');
+assert((qcHTML.match(/data-quick="diag"/g) || []).length === 2, '每条非孤儿隧道行都有诊断按钮（孤儿行没有）');
+assert(qcHTML.includes('class="qitem"'), '隧道行用 qitem，多条之间用细分隔线隔开');
 // 没有隧道时显示“还没有 cf 隧道”，底部按钮还在
 ctx.sysState.quick = [];
 ctx.renderSystem();
 assert(el('#services').innerHTML.includes('还没有 cf 隧道'), '没有隧道时卡片显示还没有 cf 隧道');
 assert(el('#services').innerHTML.includes('更新 cloudflared') && el('#services').innerHTML.includes('查看守护日志'), '没有隧道时卡片底部按钮还在');
+// v1.5.29：切换成功但返回里没有新节点时，不再重新打开已被删掉的旧文件，
+// 而是刷新列表、按 target + 最新编号打开新文件。
+responses['api/quick/action'] = { ok: true };
+const newQuickNode = { file: 'vless-xhttp-3.json', kind: 'vless-xhttp', number: 3, tag: 'vless-xhttp-3',
+  protocol: 'vless', port: 8101, listen: '127.0.0.1', users: [{ name: 'u1', uuid: 'y' }], port_ok: { tcp: true, udp: false },
+  cdn_domains: [], quick: true, quick_on: true, quick_domain: 'b.trycloudflare.com', links: [] };
+responses['api/nodes'] = { nodes: [newQuickNode], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: '' };
+responses['api/nodes/detail?file=vless-xhttp-3.json'] = { node: newQuickNode, config: '{}' };
+await ctx.quickSwitchNode('vmess-ws-1.json', 'vless-xhttp');
+assert(el('#nodetitle').textContent === 'vless-xhttp-3', '切换回落：没带新节点时按 target+最新编号打开新文件，不打开已删的旧文件');
+// v1.5.29：文件不存在（gone）时打开弹窗会关掉旧弹窗、刷新列表，只报一次人话错误。
+el('#nodesheet').classList.add('open');
+ctx.nodeCur = { file: 'vmess-ws-1.json', quick: true };
+responses['api/nodes/detail?file=vmess-ws-1.json'] = { error: '入站 vmess-ws-1.json 不存在，可能已被删除或切换过', gone: true };
+await ctx.openNodeSheet('vmess-ws-1.json');
+assert(!el('#nodesheet').classList.contains('open'), '文件不存在时旧弹窗已关掉');
+assert(el('#toast').textContent.includes('不存在，可能已被删除或切换过'), '文件不存在时报人话错误');
+assert(!el('#toast').textContent.includes('no such file'), '人话错误里没有裸系统路径');
+// v1.5.29：隧道自查渲染——逐项通过/失败写进日志框；cf隧道面板里有诊断按钮。
+assert(ctx.nodeSheetHTML(newQuickNode, '{}').includes('nQuickDiag'), 'cf隧道面板里有诊断按钮');
+ctx.nodeCur = { tag: 'vless-xhttp-2' };
+responses['api/quick/diag?file=vless-xhttp-2.json'] = { ok: false, steps: [
+  { name: '入站文件存在', ok: true, detail: '配置文件 vless-xhttp-2.json 正常' },
+  { name: '链接与入站一致', ok: false, detail: 'uuid 对不上：链接里是 e3d19494-41db-478e-b9ae-209fc1bfa89b，入站里是 f4e3ab8e-1891-4982-884e-c957b394bc44' },
+  { name: '公网域名探测', ok: true, detail: '状态码 404：边缘已响应' },
+]};
+await ctx.quickDiag('vless-xhttp-2.json');
+assert(el('#logtitle').textContent.includes('诊断'), '诊断弹日志框显示标题');
+assert(el('#logtext').value.includes('✓ 入站文件存在'), '诊断通过项打勾');
+assert(el('#logtext').value.includes('✗ 链接与入站一致') && el('#logtext').value.includes('uuid 对不上'), '诊断失败项打叉并写清原因');
 // v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
 // （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
 // 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。
@@ -1246,3 +1286,49 @@ dselSyncRoots = [];
 await ctx.openFwAllow();
 assert(dselSyncRoots.includes('fwabody'), '放行弹窗填完后同步增强 fwabody 里的 select');
 ctx.dselSyncAll = realDselSyncAll;
+// v1.5.29：data-cred 撞车回归——点节点弹窗“换 UUID”不再弹“这个出口不在了”。
+// 根因：admin.js 节点弹窗换 UUID 与凭证框修改/删除都用 data-cred，app.js 出口
+// 凭据的 document 级委托监听 closest('[data-cred]') 会把它们也当成出口按钮，
+// Number('vmess-ws-user1') 是 NaN，find 永远找不到就弹假报错。修法：admin.js
+// 改名（data-uuid-rotate / data-cred-act），app.js 监听只认 #list 里的出口行。
+// 静态：换 UUID 按钮已改名，凭证框按钮已改名，两处都不再有 data-cred。
+const rotateSheet = ctx.nodeSheetHTML(newQuickNode, '{}');
+assert(rotateSheet.includes('data-uuid-rotate="u1"'), '换 UUID 按钮改用 data-uuid-rotate');
+assert(!rotateSheet.includes('data-cred="'), '节点弹窗里不再有 data-cred');
+ctx.infraState = { status: {}, sub_domain: '', sub_port: '', sites: [], certs: [], zones: [], cf: {}, cfCreds: { creds: [{ id: 'c1', name: 'mycred', kind: 'token', hint: '****ab' }] } };
+ctx.renderCF();
+const credBoxHTML = el('#cfbox').innerHTML;
+assert(credBoxHTML.includes('data-cred-act="rename"') && credBoxHTML.includes('data-cred-act="del"'), '凭证框修改/删除按钮改用 data-cred-act');
+assert(!credBoxHTML.includes('data-cred="'), '凭证框里不再有 data-cred');
+// 行为：把记录下来的 document click 监听拿出来，喂假的点击目标逐个验证。
+function mkBtn(dataset, closestFn){
+  const b = { dataset, closest: closestFn };
+  return b;
+}
+async function fireClick(target){
+  for(const [t, fn] of docListeners){ if(t === 'click') await fn({target}); }
+}
+function clearToast(){ el('#toast').textContent = ''; }
+// 出口行 SOCKS5 凭据按钮仍正常打开弹窗（没修坏正路）。
+vm.runInContext(`view = {exits:[{slot:0, port:1080, country:'日本', host:'1.2.3.4', socks_user:'u1', socks_pass:'p1'}], rules:[], public_ip:'5.6.7.8'}`, ctx);
+const exitBtn = mkBtn({ cred: '0' }, (sel) => sel === '[data-cred]' ? exitBtn : sel === '#list' ? {} : null);
+clearToast();
+await fireClick(exitBtn);
+assert(el('#crtitle').textContent.includes(':1080'), '出口行凭据按钮仍打开 SOCKS5 凭据弹窗');
+assert(el('#credbox').classList.contains('open'), '出口凭据弹窗已打开');
+assert(!el('#toast').textContent.includes('这个出口不在了'), '出口凭据按钮不弹假报错');
+// 节点弹窗换 UUID 按钮（已改名）：app.js 监听认不出它，不弹假报错。
+const rotateBtn = mkBtn({ uuidRotate: 'vmess-ws-user1' }, (sel) => sel === '[data-uuid-rotate]' ? rotateBtn : null);
+clearToast();
+await fireClick(rotateBtn);
+assert(!el('#toast').textContent.includes('这个出口不在了'), '点换 UUID 不弹“这个出口不在了”');
+// 凭证框修改按钮（已改名）：同样不弹假报错。
+const renameBtn = mkBtn({ credAct: 'rename', id: 'c1' }, (sel) => sel === '[data-cred-act]' ? renameBtn : null);
+clearToast();
+await fireClick(renameBtn);
+assert(!el('#toast').textContent.includes('这个出口不在了'), '点凭证修改不弹“这个出口不在了”');
+// 第二层保险：即使哪个页面又冒出 data-cred，不在 #list 里也不认。
+const staleBtn = mkBtn({ cred: 'x' }, (sel) => sel === '[data-cred]' ? staleBtn : null);
+clearToast();
+await fireClick(staleBtn);
+assert(!el('#toast').textContent.includes('这个出口不在了'), '不在 #list 里的 data-cred 不触发出口凭据逻辑');

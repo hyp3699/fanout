@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -217,6 +218,17 @@ func listNodes() ([]*node, error) {
 	return out, nil
 }
 
+// errNodeGone 是“入站文件不存在”的哨兵：切换删掉旧文件后，旧弹窗/旧列表
+// 再对旧文件发任何操作都会走到这里。界面上只显示人话，不许把裸的
+// open /etc/sing-box/conf/…: no such file or directory 抛给用户
+// （v1.5.29 图 2 的报错就是这么漏出去的）。
+var errNodeGone = errors.New("不存在，可能已被删除或切换过")
+
+// isNodeGoneErr 判断错误是不是“入站文件不存在”。
+func isNodeGoneErr(err error) bool {
+	return err != nil && errors.Is(err, errNodeGone)
+}
+
 // readNodeDoc 读一个入站文件；文件名先过校验，挡住 ../。
 func readNodeDoc(file string) (map[string]any, error) {
 	if !validNodeFile(file) {
@@ -225,6 +237,9 @@ func readNodeDoc(file string) (map[string]any, error) {
 	lp := panelPaths()
 	blob, err := os.ReadFile(filepath.Join(lp.ConfDir, file))
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("入站 %s %w", file, errNodeGone)
+		}
 		return nil, err
 	}
 	var doc map[string]any

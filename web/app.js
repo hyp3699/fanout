@@ -486,9 +486,14 @@ $('#go').onclick = async e => {
 };
 
 // ---- 出口操作 ----
+// v1.5.29：出口行按钮只认 #list 里的（renderExits 只写 #list）。admin.js
+// 以前在节点弹窗、凭证框里也用了 data-cred，document 级的 closest('[data-cred]')
+// 会把那些按钮也当成出口凭据按钮，弹假的“这个出口不在了”。admin.js 那边
+// 已改名（data-uuid-rotate / data-cred-act），这里再收窄一层：即使以后
+// 哪个页面又冒出同名属性，不在 #list 里也不认。data-job 不收窄，它在 #jobs 里。
 document.addEventListener('click', async e => {
   const stop = e.target.closest('[data-stop]');
-  if(stop){
+  if(stop && stop.closest('#list')){
     stop.disabled = true;
     try{ await api('/api/stop?slot=' + stop.dataset.stop, {method:'POST'}); }
     catch(err){ toast(err.message, true); }
@@ -496,7 +501,7 @@ document.addEventListener('click', async e => {
     return;
   }
   const swap = e.target.closest('[data-swap]');
-  if(swap){
+  if(swap && swap.closest('#list')){
     swap.disabled = true;
     try{
       await api('/api/swap?slot=' + swap.dataset.swap, {method:'POST'});
@@ -506,7 +511,7 @@ document.addEventListener('click', async e => {
     return;
   }
   const cred = e.target.closest('[data-cred]');
-  if(cred){ openCred(Number(cred.dataset.cred)); return; }
+  if(cred && cred.closest('#list')){ openCred(Number(cred.dataset.cred)); return; }
   const job = e.target.closest('[data-job]');
   if(job){
     try{ await api('/api/jobs/dismiss?id=' + job.dataset.job, {method:'POST'}); }catch(err){}

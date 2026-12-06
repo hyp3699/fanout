@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -639,9 +640,11 @@ var fanoutSelfPath = func() string {
 }
 
 // quickRefreshLink 按当前临时域名重写节点链接（脚本 qt_refresh_url 的 Go 版）。
-func quickRefreshLink(n *node, domain string) error {
+// quickTunnelLink 只拼隧道链接字符串，不写盘（v1.5.29：诊断里拿它当
+// “面板当前应生成的链接”，与链接文件里的实际链接逐项比对）。
+func quickTunnelLink(n *node, domain string) (string, error) {
 	if domain == "" {
-		return fmt.Errorf("没有隧道域名")
+		return "", fmt.Errorf("没有隧道域名")
 	}
 	uuid, password := "", ""
 	if len(n.Users) > 0 {
@@ -694,7 +697,15 @@ func quickRefreshLink(n *node, domain string) error {
 		link = fmt.Sprintf("trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
 			password, host, domain, domain, path, eq)
 	default:
-		return fmt.Errorf("%s 不支持 cf隧道链接", n.Kind)
+		return "", fmt.Errorf("%s 不支持 cf隧道链接", n.Kind)
+	}
+	return link, nil
+}
+
+func quickRefreshLink(n *node, domain string) error {
+	link, err := quickTunnelLink(n, domain)
+	if err != nil {
+		return err
 	}
 
 	urlFile := nodeURLFile(n)
@@ -854,7 +865,17 @@ func quickTargetShape(target string) (proto, transport string) {
 // 端口、路径、用户保持不变；VLESS 之间切换时 decryption 原样保留（加密跟着走），
 // 切出 VLESS 时删掉 decryption（vmess/trojan 入站没有这个字段，留着会被
 // sing-box check 以 unknown field 拒掉）。
+// quickSwitchMu 串行化切换协议：切换要删旧文件、建新文件，
+// 两个切换并发跑时，后到的那个会在旧文件已被删掉后去读它，
+// 界面上就是图 2 那种“open …: no such file”裸错误（v1.5.29）。
+// 第二个直接报“正在切换”，不等也不重跑。
+var quickSwitchMu sync.Mutex
+
 func quickSwitchProtocol(file, target string) (*node, error) {
+	if !quickSwitchMu.TryLock() {
+		return nil, fmt.Errorf("正在切换协议，请稍候再试")
+	}
+	defer quickSwitchMu.Unlock()
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return nil, err
