@@ -321,7 +321,7 @@ function loadPane(name){
   if(name === 'nodes') loadNodes();
   if(name === 'subs') loadSubs();
   if(name === 'infra') loadInfra();
-  if(name === 'system') loadSystem();
+  if(name === 'system'){ loadSystem(); loadUpdateStatus(); }
 }
 
 // 轮询里顺手刷新当前标签页，但别把用户正在填的表单冲掉
@@ -480,7 +480,14 @@ async function showNodeLinks(file){
   const d = await api('/api/nodes/detail?file=' + encodeURIComponent(file));
   if(d.error) return toast(d.error, true);
   $('#logtitle').textContent = '分享链接 · ' + (d.node && d.node.tag || file);
-  $('#logtext').value = ((d.node && d.node.links) || []).join('\n') || '（还没有链接文件）';
+  let text = ((d.node && d.node.links) || []).join('\n') || '（还没有链接文件）';
+  // v1.5.24：ShadowTLS 单条链接连上也走不通，要走 JSON 订阅。
+  if(d.node && d.node.protocol === 'shadowtls'){
+    text += '\n\n注意：ShadowTLS 单条链接连上也走不通（没有内层 SS 携带目标地址），'
+      + '要用 JSON 订阅导入：用户页 → 该用户 → “ShadowTLS 专用订阅（JSON）”。'
+      + 'Throne / sing-box 客户端走订阅才能用。';
+  }
+  $('#logtext').value = text;
   $('#logcopy').onclick = () => copy($('#logtext').value);
   openModal('logbox');
 }
@@ -1123,6 +1130,10 @@ function renderSubs(){
           ? tag('bad', '已停用') + (s.disabled_in || []).map(p => '<span class="badge">' + esc(p) + '</span>').join('')
           : tag('bad', '没有挂任何入站'))) + '</div>'
       + '<div class="sub mono">' + esc(s.sub_url || '（订阅地址未生成）') + '</div>'
+      + (s.has_shadowtls && s.sub_json_url
+          ? '<div class="sub mono">JSON 订阅（ShadowTLS 专用）：' + esc(s.sub_json_url) + '</div>'
+            + '<div class="hintline">ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通。</div>'
+          : '')
       + (userLimitText(s.name) ? '<div class="ulim">' + esc(userLimitText(s.name)) + '</div>' : '')
       + '<div class="acts"><button data-sact="copy">复制订阅</button>'
       + '<button data-ulimit="' + esc(s.name) + '">限速/流量</button>'
@@ -1136,6 +1147,11 @@ function openSubMgr(name){
   const sub = (subsState.subs || []).find(x => x.name === name) || {};
   $('#smTitle').textContent = name;
   $('#smURL').textContent = sub.sub_url || '（订阅地址未生成）';
+  // v1.5.24：挂在 ShadowTLS 节点上的用户多一条 JSON 订阅。
+  const hasJSON = !!(sub.has_shadowtls && sub.sub_json_url);
+  $('#smJSONURL').hidden = !hasJSON;
+  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS 专用）：' + sub.sub_json_url : '';
+  $('#smJSONHint').hidden = !hasJSON;
   openModal('submgr');
 }
 
@@ -1387,6 +1403,8 @@ let rnDomain = '';
 let rnPickOpen = false;
 let rnCreds = [];
 let rnSelectedId = '';
+// rnDefaultId：该域名已存的默认凭证 id（以前明确选过才有）；没有就是 ''，
+// 摘要行只对它标“当前默认”，新选的只标“已选凭证”，不混淆。
 async function openRenewModal(domain){
   rnDomain = domain;
   rnPickOpen = false;
@@ -1410,8 +1428,12 @@ function renderRenewCreds(domain, store){
   const defaults = (store && store.defaults) || {};
   const defId = defaults[domain] || '';
   rnCreds = named;
-  // 当前选中的：域名默认（有的话），否则第一个凭证；一个都没有就是空
-  rnSelectedId = named.some(c => c.id === defId) ? defId : (named.length ? named[0].id : '');
+  // 当前选中的：只有域名以前明确选过的默认才预选；没有已存默认时不自动选
+  // 第一个凭证——自动选中的会被当成“明确选择”发给后端并记成默认，导致
+  // 给一个域名续期选的凭证扩散成所有域名的默认（v1.5.24 修）。
+  const hasDefault = defId !== '' && named.some(c => c.id === defId);
+  rnDefaultId = hasDefault ? defId : '';
+  rnSelectedId = hasDefault ? defId : '';
   rnPickOpen = false;
   $('#rnList').innerHTML = named.map(c => '<label class="chk" style="margin-bottom:8px"><input type="radio" name="rnCred" value="' + esc(c.id) + '"' + (rnSelectedId === c.id ? ' checked' : '') + '> ' + esc(c.name) + ' <span class="dim">' + esc(c.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(c.hint || '') + '</span>' + (defId === c.id ? ' <span class="dim">（当前默认）</span>' : '') + '</label>').join('');
   // 默认只显示摘要，完整列表收起；没有任何凭证时直接展开新增表单
@@ -1426,14 +1448,23 @@ function renderRenewCreds(domain, store){
   $('#rnGo').disabled = false;
   $('#rnGo').textContent = '开始续期';
 }
-// 摘要行：当前选中的凭证（名字 + 类型 + 掩码），没有凭证时显示未选择
+// 摘要行：区分“已存默认”和“本次新选”——只有以前明确选过的才叫“当前默认”，
+// 新选的标明续期成功后才会成为默认；都没选就显示未选择。
 function renderRnCurrent(){
   const el = $('#rnCurrent');
   if(!el) return;
   const cur = rnCreds.find(c => c.id === rnSelectedId);
-  el.innerHTML = cur
-    ? '当前默认：' + esc(cur.name) + ' <span class="dim">（' + esc(cur.kind === 'global' ? 'Global Key' : 'Token') + ' · ' + esc(cur.hint || '') + '）</span>'
-    : '未选择默认凭证';
+  if(!cur){
+    el.innerHTML = '未选择默认凭证';
+    return;
+  }
+  const kind = esc(cur.kind === 'global' ? 'Global Key' : 'Token');
+  const hint = esc(cur.hint || '');
+  if(rnDefaultId !== '' && rnSelectedId === rnDefaultId){
+    el.innerHTML = '当前默认：' + esc(cur.name) + ' <span class="dim">（' + kind + ' · ' + hint + '）</span>';
+  } else {
+    el.innerHTML = '已选凭证：' + esc(cur.name) + ' <span class="dim">（' + kind + ' · ' + hint + '）</span>（续期成功后将成为该域名的默认凭证）';
+  }
 }
 async function submitRenew(){
   const btn = $('#rnGo');
@@ -1820,6 +1851,110 @@ function renderSystem(){
   renderOplog(sysState.ops);
 }
 
+// ---- 系统页更新：fanout 面板 + sing-box ----
+// 最新版本只在打开系统页、点“检查更新”、更新完成后才问 GitHub，
+// 不跟 15 秒一轮的 loadSystem 轮询走，免得刷爆 GitHub API 限额。
+var sysUpdateState = null; // {fanout: {...}|{error}, singbox: {...}|{error}}
+let sysUpdPoll = 0;
+
+async function loadUpdateStatus(){
+  const box = $('#sysupdates');
+  if(box && !sysUpdateState) box.innerHTML = '<div class="hintline">正在检查更新…</div>';
+  const [fo, sb] = await Promise.all([
+    api('/api/update/check').catch(e => ({error: String(e && e.message || e)})),
+    api('/api/update/singbox/check').catch(e => ({error: String(e && e.message || e)})),
+  ]);
+  sysUpdateState = {fanout: fo, singbox: sb};
+  renderUpdateStatus();
+}
+
+function updCardHTML(kind, title, cur, st, note){
+  const latest = st && st.latest ? st.latest : '';
+  const has = !!(st && st.has_update);
+  const err = st && st.error ? st.error : '';
+  let line = '';
+  if(err) line = '<div class="hintline bad">' + esc(err) + '</div>';
+  else if(has) line = '<div class="hintline">有新版本 ' + esc(latest) + (note ? ' · ' + esc(note) : '') + '</div>';
+  else if(latest) line = '<div class="hintline">已是最新（' + esc(latest) + '）</div>';
+  else line = '<div class="hintline">没查到最新版本</div>';
+  return '<div class="card"><div class="top"><span class="name">' + esc(title) + '</span>'
+    + '<span class="dim">当前 ' + esc(cur || '—') + '</span></div>'
+    + line
+    + '<div class="acts"><button data-upd="' + kind + '" ' + (has ? '' : 'disabled') + '>'
+    + (has ? '更新到 ' + esc(latest) : '已是最新') + '</button></div>'
+    + '<div class="hintline" id="updStatus-' + kind + '"></div></div>';
+}
+
+function renderUpdateStatus(){
+  const box = $('#sysupdates');
+  if(!box || !sysUpdateState) return;
+  const o = (sysState && sysState.overview) || {};
+  const fo = sysUpdateState.fanout || {};
+  const sb = sysUpdateState.singbox || {};
+  box.innerHTML = updCardHTML('fanout', 'fanout 面板', o.version || fo.current || '', fo)
+    + updCardHTML('singbox', 'sing-box（-xhttp-limiter 版）', o.singbox_version || sb.current || '', sb, '只升版本号，不换版本类型');
+}
+
+// 系统页更新按钮：事件委托，卡片是 renderUpdateStatus 反复重绘的。
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-upd]');
+  if(!btn || btn.disabled) return;
+  const kind = btn.dataset.upd;
+  const st = sysUpdateState && sysUpdateState[kind === 'fanout' ? 'fanout' : 'singbox'];
+  const latest = st && st.latest;
+  if(!latest) return;
+  const name = kind === 'fanout' ? 'fanout 面板' : 'sing-box';
+  if(!(await confirmBox('更新 ' + name + ' 到 ' + latest + '？'
+    + (kind === 'fanout' ? '服务会重启，界面会短暂断开。' : '配置原样保留，重启后同一份配置继续跑，节点会断一下。')))) return;
+  const statusEl = () => $('#updStatus-' + kind);
+  const setStatus = t => { const s = statusEl(); if(s) s.textContent = t; };
+  btn.disabled = true;
+  if(kind === 'fanout'){
+    // 复用设置页同款同步接口：后端下载替换后排队重启，响应先回来。
+    setStatus('正在下载新版本…');
+    try{
+      const r = await api('/api/update/apply', {method: 'POST'});
+      if(r.restarting){
+        setStatus('已下载新版本，服务正在重启，几秒后刷新页面即可。');
+        toast('更新中，服务重启后刷新页面');
+        setTimeout(() => location.reload(), 6000);
+      } else {
+        setStatus(r.message || '已是最新版');
+        btn.disabled = false;
+      }
+    }catch(err){
+      setStatus('更新失败：' + (err && err.message || err));
+      btn.disabled = false;
+    }
+    return;
+  }
+  // sing-box：后台作业，前端轮询看阶段。
+  setStatus('正在启动更新…');
+  try{
+    const r = await api('/api/update/singbox/apply', {method: 'POST'});
+    if(r.error) throw new Error(r.error);
+    if(!r.started){ setStatus(r.message || '已是最新版'); btn.disabled = false; return; }
+  }catch(err){
+    setStatus('更新失败：' + (err && err.message || err));
+    btn.disabled = false;
+    return;
+  }
+  if(sysUpdPoll) clearInterval(sysUpdPoll);
+  sysUpdPoll = setInterval(async () => {
+    let s;
+    try{ s = await api('/api/update/singbox/status'); }catch(err){ return; }
+    if(!s) return;
+    setStatus(s.done
+      ? (s.error ? '更新失败：' + s.error : '已更新到 ' + (s.latest || latest) + '，新版本已生效。')
+      : (s.stage || '更新中…') + (s.detail ? '（' + s.detail + '）' : ''));
+    if(s.done){
+      clearInterval(sysUpdPoll); sysUpdPoll = 0;
+      btn.disabled = false;
+      loadUpdateStatus(); loadSystem();
+    }
+  }, 1000);
+});
+
 function kv(label, value){
   return '<div class="kvitem"><b>' + esc(String(value)) + '</b><span>' + esc(label) + '</span></div>';
 }
@@ -2195,6 +2330,7 @@ function initAdmin(){
   $('#ncGoBind').onclick = submitNodeCertBind;
 
   $('#sysRefresh').onclick = () => loadSystem();
+  $('#updRefresh').onclick = () => loadUpdateStatus();
   $('#fwSync').onclick = openFwAllow;
   $('#opRefresh').onclick = loadOplog;
   $('#logclose').onclick = () => closeModal('logbox');

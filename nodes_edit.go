@@ -67,6 +67,8 @@ func deleteNode(file string, removeCDN bool) error {
 	if err := os.Remove(filepath.Join(lp.ConfDir, file)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// ShadowTLS 入站删了，内层 SS 一起清掉，不留孤儿入站（v1.5.24）。
+	_ = removeInnerSS(n)
 	_ = os.Remove(nodeURLFile(n))
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
@@ -211,6 +213,12 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 	}
 	if err := saveNodeDoc(file, doc); err != nil {
 		return "", err
+	}
+	// v1.5.24：ShadowTLS 轮换后内层 SS 的口令同步换（同一套凭据）。
+	if str(ib["type"]) == "shadowtls" {
+		if err := syncInnerSSUsers(n); err != nil {
+			return "", err
+		}
 	}
 	// v1.5.23：SS / ShadowTLS 轮换后全文重建链接文件（不用文本替换）：
 	// 老版本轮换后链接里还是更旧的口令，文本替换按旧口令比对不上；

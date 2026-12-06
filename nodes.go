@@ -477,6 +477,14 @@ func fillNodeRuntime(nodes []*node) {
 				}
 			}
 		}
+		// ShadowTLS 内层 SS 自愈（v1.5.24）：裸 ShadowTLS 入站（没有 detour
+		// 或没有内层文件、users 对不上）补内层 SS + detour；只在真改了的
+		// 时候写回（一次迁移），之后不再动。
+		if n.Protocol == "shadowtls" && n.File != "" {
+			if changed, err := ensureInnerSS(n); err == nil && changed {
+				configMigrated = true
+			}
+		}
 		n.Links = links
 	}
 	// 有链接被纠正了路径，订阅文件也跟着重建一次。
@@ -1174,6 +1182,20 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	}
 	cleanup := func() {
 		_ = os.Remove(filepath.Join(lp.ConfDir, file))
+	}
+	// ShadowTLS 入站裸着走不通：建站时就配好内层 SS + detour
+	// （v1.5.24；内层文件只听 127.0.0.1，不对外放行）。
+	// 内层配不出来就整个回滚，不留一个裸的 ShadowTLS 入站。
+	if info.Proto == "shadowtls" {
+		if _, err := ensureInnerSS(describeNode(file, doc)); err != nil {
+			_ = removeInnerSS(&node{File: file, Kind: info.Kind, Number: number, Protocol: "shadowtls"})
+			cleanup()
+			return nil, fmt.Errorf("配内层 SS 失败: %w", err)
+		}
+		// detour 是 ensureInnerSS 后写的，重读一份，后面链接与返回都用它。
+		if d2, err := readNodeDoc(file); err == nil {
+			doc = d2
+		}
 	}
 
 	// 与脚本一致：TCP 一律放行，UDP 类协议放 UDP；xhttp-udp-tls / naive 两个都放

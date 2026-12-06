@@ -901,7 +901,20 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 			CertPath: filepath.Join(saveDir, "fullchain.pem"),
 			KeyPath:  filepath.Join(saveDir, "privkey.pem"), HasKey: true}
 	}
+	// v1.5.24：申请时明确用了命名凭证，把它记为该域名的默认（用户规则的
+	// 第二条路：申请证书时输入或选择了凭证，才能成为该域名的默认）；
+	// 一次性临时凭证（CredID 为空）不记。
+	recordIssueDefaultCred(spec.cfOnce.CredID, domain)
 	return item, log.String(), nil
+}
+
+// recordIssueDefaultCred 把申请证书时明确用的命名凭证记为该域名的默认；
+// 一次性临时凭证（credID 为空）不记。setDefaultCred 找不到凭证时只返回错误，
+// 这里忽略——申请本身已成功，不能因为记默认失败就报错。
+func recordIssueDefaultCred(credID, domain string) {
+	if id := strings.TrimSpace(credID); id != "" {
+		_ = setDefaultCred(domain, id)
+	}
 }
 
 // ensureAcmeSh 保证 acme.sh 可用，返回路径。

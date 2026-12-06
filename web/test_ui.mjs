@@ -542,6 +542,31 @@ assert(subsHTML.includes('alice') && subsHTML.includes('sub.example.com/abc'), '
 assert(subsHTML.includes('vless-reality-1'), '用户卡片显示协议');
 assert(subsHTML.includes('10 MB/s'), '用户卡片显示限速');
 
+// ---- v1.5.24：ShadowTLS JSON 订阅 ----
+// 挂在 ShadowTLS 节点上的用户多一行 JSON 订阅地址 + 说明；没挂的不显示。
+ctx.subsState = { subs: [{
+  name: 'alice', uuid: 'u-1', path: '/abc', sub_url: 'https://sub.example.com/abc',
+  protocols: ['shadowtls-1'], links: ['shadowtls://pw@1:2#x'], has_sub: true, has_nginx: true,
+  traffic_used: 0, limit_bytes: 0, limit_on: false, speed_text: '',
+  has_shadowtls: true, sub_json_url: 'https://sub.example.com/abc-json',
+}, {
+  name: 'bob', uuid: 'u-2', path: '/def', sub_url: 'https://sub.example.com/def',
+  protocols: ['vless-ws-1'], links: [], has_sub: true, has_nginx: true,
+  traffic_used: 0, limit_bytes: 0, limit_on: false, speed_text: '',
+}], nodes: [] };
+ctx.renderSubs();
+const subsHTML2 = el('#subs').innerHTML;
+assert(subsHTML2.includes('JSON 订阅（ShadowTLS 专用）：https://sub.example.com/abc-json'), '挂 ShadowTLS 的用户卡片显示 JSON 订阅地址');
+assert(subsHTML2.includes('单条 shadowtls:// 链接连上也走不通'), '用户卡片注明单条 shadowtls 链接走不通');
+assert((subsHTML2.match(/abc-json/g) || []).length === 1, '没挂 ShadowTLS 的用户不显示 JSON 订阅（bob 的卡片里没有 -json 地址）');
+assert(!subsHTML2.includes('def-json'), '没挂 ShadowTLS 的用户不显示 JSON 订阅地址');
+// 用户管理弹窗里也有 JSON 订阅行。
+ctx.openSubMgr('alice');
+assert(!el('#smJSONURL').hidden && el('#smJSONURL').textContent.includes('https://sub.example.com/abc-json'), '用户管理弹窗显示 JSON 订阅地址');
+assert(!el('#smJSONHint').hidden, '用户管理弹窗显示 JSON 订阅说明');
+ctx.openSubMgr('bob');
+assert(el('#smJSONURL').hidden && el('#smJSONHint').hidden, '没挂 ShadowTLS 的用户管理弹窗不显示 JSON 订阅');
+
 // ---- Nginx / 证书 / CF ----
 ctx.infraState = {
   status: { installed: true, active: true, test_ok: true, version: 'nginx/1.24', conf_count: 2 },
@@ -593,6 +618,27 @@ ctx.sysState = {
 ctx.renderSystem();
 assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box 版本');
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
+// v1.5.24：系统页更新区——fanout 与 sing-box 各一张卡，有新版才亮更新按钮
+ctx.sysUpdateState = {
+  fanout: { current: 'v1.5.23', latest: 'v1.5.24', has_update: true, notes: '', url: '' },
+  singbox: { current: 'v1.14.7', latest: 'v1.14.7-xhttp-limiter', has_update: false, notes: '', url: '' },
+};
+ctx.renderUpdateStatus();
+const updHTML = el('#sysupdates').innerHTML;
+assert(updHTML.includes('fanout 面板'), '系统页有 fanout 面板更新卡');
+assert(updHTML.includes('sing-box'), '系统页有 sing-box 更新卡');
+assert(updHTML.includes('更新到 v1.5.24'), '有新版时 fanout 更新按钮亮起');
+assert(updHTML.includes('已是最新'), '已是最新时 sing-box 按钮置灰显示已是最新');
+assert(updHTML.includes('-xhttp-limiter'), 'sing-box 更新卡注明是 -xhttp-limiter 版');
+assert(updHTML.includes('data-upd="fanout"') && updHTML.includes('data-upd="singbox"'), '两张更新卡都有更新按钮');
+// fanout 已是最新、sing-box 有新版时反过来
+ctx.sysUpdateState = {
+  fanout: { current: 'v1.5.24', latest: 'v1.5.24', has_update: false, notes: '', url: '' },
+  singbox: { current: 'v1.14.7', latest: 'v1.14.8-xhttp-limiter', has_update: true, notes: '', url: '' },
+};
+ctx.renderUpdateStatus();
+assert(el('#sysupdates').innerHTML.includes('更新到 v1.14.8-xhttp-limiter'), '有新版时 sing-box 更新按钮亮起');
+assert(!el('#sysupdates').innerHTML.includes('更新到 v1.5.24'), '已是最新时 fanout 不显示更新按钮');
 assert(el('#firewall').innerHTML.includes('已放行端口'), '防火墙卡片改名已放行端口');
 assert(el('#firewall').innerHTML.includes(':23456') && el('#firewall').innerHTML.includes('管理'), '已放行端口列出端口与管理按钮');
 assert(el('#firewall').innerHTML.includes('仅 CDN'), '已放行端口显示 CDN 限制');
@@ -650,6 +696,33 @@ assert(!el('#rnList').innerHTML.includes('还没有任何凭证'), '续期弹窗
 assert(el('#rnAdd').hidden === false, '没有任何凭证时续期弹窗直接展开新增表单');
 assert(el('#rnChangeBtn').hidden === true, '没有任何凭证时不显示更换凭证按钮');
 assert(el('#rnCurrent').innerHTML.includes('未选择默认凭证'), '没有任何凭证时摘要显示未选择默认凭证');
+// v1.5.24：有凭证、但该域名没有已存默认时，不自动选第一个凭证，摘要也不写“当前默认”
+ctx.renderRenewCreds('c.example.com', {
+  creds: [
+    { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
+    { id: '1111222233334444', name: '副站', kind: 'global', hint: 'Global Key a@…' },
+  ],
+  defaults: {},
+  global_configured: false,
+});
+assert(!el('#rnList').innerHTML.includes('checked'), '无已存默认时不自动选中任何凭证');
+assert(el('#rnCurrent').innerHTML.includes('未选择默认凭证'), '无已存默认时摘要显示未选择默认凭证');
+assert(!el('#rnCurrent').innerHTML.includes('当前默认'), '无已存默认时摘要不写“当前默认”');
+// 有已存默认的域名仍预选它，摘要标“当前默认”
+ctx.renderRenewCreds('a.example.com', {
+  creds: [
+    { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
+    { id: '1111222233334444', name: '副站', kind: 'global', hint: 'Global Key a@…' },
+  ],
+  defaults: { 'a.example.com': 'aaaabbbbccccdddd' },
+  global_configured: false,
+});
+assert(el('#rnCurrent').innerHTML.includes('当前默认'), '有已存默认时摘要标“当前默认”');
+// 用户明确选了一个非默认凭证，摘要标“已选凭证”并说明续期后成为默认
+vm.runInContext('rnSelectedId = "1111222233334444"; renderRnCurrent();', ctx);
+assert(el('#rnCurrent').innerHTML.includes('已选凭证'), '新选非默认凭证时摘要标“已选凭证”');
+assert(el('#rnCurrent').innerHTML.includes('续期成功后将成为该域名的默认凭证'), '新选凭证时摘要说明续期后成为默认');
+assert(!el('#rnCurrent').innerHTML.includes('当前默认：'), '新选凭证时摘要不写“当前默认”');
 // 凭证设置统一成一个“设置凭证”区：只一个添加凭证入口，每行有修改与删除
 ctx.infraState.cfCreds = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {}, global_configured: true, global_kind: 'token', global_hint: 'Token 9abc…defg' };
 ctx.renderCF();

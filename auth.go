@@ -424,6 +424,13 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 			a.handleLogout(w, r)
 			return
 		}
+		// sing-box JSON 订阅：只给本机 nginx 调（auth.Wrap 的放行条件是
+		// loopback；面板只听 127.0.0.1，外网打不到面板端口，唯一入口
+		// 是订阅站 nginx 上的随机路径 <subPath>-json）。
+		if strings.HasPrefix(r.URL.Path, "/sub-json/") && fromLoopback(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		// 本机脚本：带 localtoken 且来自 127.0.0.1
 		if lt := r.Header.Get("X-Fanout-Local"); lt != "" && fromLoopback(r) && eqConst(lt, a.localToken) {
 			next.ServeHTTP(w, r)

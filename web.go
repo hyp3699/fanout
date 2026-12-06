@@ -180,6 +180,14 @@ const indexTemplate = `<!DOCTYPE html>
     <div id="services"></div>
 
     <div class="bar" style="margin-top:22px">
+      <h2>更新</h2>
+      <span class="count">网页上更新，不用进 SSH</span>
+      <span class="spacer"></span>
+      <button id="updRefresh">检查更新</button>
+    </div>
+    <div id="sysupdates"></div>
+
+    <div class="bar" style="margin-top:22px">
       <h2>已放行端口</h2>
       <span class="count" id="fwcount"></span>
       <span class="spacer"></span>
@@ -598,6 +606,8 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div class="sub mono" id="smURL"></div>
+      <div class="sub mono" id="smJSONURL" hidden></div>
+      <div class="hintline" id="smJSONHint" hidden>ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通。</div>
       <div class="acts" style="flex-wrap:wrap;gap:6px;margin-top:10px">
         <button data-smact="links">看节点</button>
         <button data-smact="rebuild">重建</button>

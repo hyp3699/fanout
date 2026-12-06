@@ -288,6 +288,39 @@ func TestRenewWithoutCredErrors(t *testing.T) {
 	}
 }
 
+// ---- v1.5.24：申请证书时明确用的命名凭证才成为该域名的默认；
+// 一次性临时凭证（CredID 为空）不记；别的域名不受影响 ----
+func TestRecordIssueDefaultCred(t *testing.T) {
+	lp, _ := setupPanel(t)
+	_ = lp
+	p, err := addNamedCred(&namedCred{Name: "主站", Kind: "token", Token: "named-token-1234567890abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 命名凭证申请 → 记为该域名的默认
+	recordIssueDefaultCred(p.ID, "a.example.com")
+	if got := defaultCredID("a.example.com"); got != p.ID {
+		t.Errorf("用命名凭证申请后该域名默认应为 %q，实际 %q", p.ID, got)
+	}
+	// 别的域名不受影响
+	if got := defaultCredID("b.example.com"); got != "" {
+		t.Errorf("别的域名默认应仍为空，实际 %q", got)
+	}
+	// 一次性临时凭证申请 → 不记
+	recordIssueDefaultCred("", "c.example.com")
+	if got := defaultCredID("c.example.com"); got != "" {
+		t.Errorf("一次性凭证申请不应记默认，实际 %q", got)
+	}
+	// 不存在的凭证 id → 不记，也不影响已有的默认
+	recordIssueDefaultCred("0123456789abcdef", "d.example.com")
+	if got := defaultCredID("d.example.com"); got != "" {
+		t.Errorf("不存在的凭证不应记默认，实际 %q", got)
+	}
+	if got := defaultCredID("a.example.com"); got != p.ID {
+		t.Errorf("记默认失败不应影响已有的默认，实际 %q", got)
+	}
+}
+
 // ---- 续期显式选 "global" id：全局凭证已移除，应该报错 ----
 
 func TestRenewExplicitGlobalIDErrors(t *testing.T) {

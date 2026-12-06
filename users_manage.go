@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -21,19 +23,21 @@ import (
 
 // subscriber 是界面上的一个订阅用户。
 type subscriber struct {
-	Name        string   `json:"name"`
-	UUID        string   `json:"uuid"`
-	Path        string   `json:"path"`
-	SubURL      string   `json:"sub_url"`
-	Protocols   []string `json:"protocols"`             // 出现在哪些入站 tag 里
-	DisabledIn  []string `json:"disabled_in,omitempty"` // 到量被移出的入站
-	Links       []string `json:"links"`
-	HasSub      bool     `json:"has_sub"`
-	HasNginx    bool     `json:"has_nginx"`
-	TrafficUsed int64    `json:"traffic_used"`
-	LimitBytes  int64    `json:"limit_bytes"`
-	LimitOn     bool     `json:"limit_on"`
-	SpeedText   string   `json:"speed_text"`
+	Name         string   `json:"name"`
+	UUID         string   `json:"uuid"`
+	Path         string   `json:"path"`
+	SubURL       string   `json:"sub_url"`
+	SubJSONURL   string   `json:"sub_json_url,omitempty"`  // ShadowTLS 专用 JSON 订阅（有 ShadowTLS 节点时才有）
+	HasShadowTLS bool     `json:"has_shadowtls,omitempty"` // 是否挂在 ShadowTLS 节点上
+	Protocols    []string `json:"protocols"`               // 出现在哪些入站 tag 里
+	DisabledIn   []string `json:"disabled_in,omitempty"`   // 到量被移出的入站
+	Links        []string `json:"links"`
+	HasSub       bool     `json:"has_sub"`
+	HasNginx     bool     `json:"has_nginx"`
+	TrafficUsed  int64    `json:"traffic_used"`
+	LimitBytes   int64    `json:"limit_bytes"`
+	LimitOn      bool     `json:"limit_on"`
+	SpeedText    string   `json:"speed_text"`
 }
 
 // listSubscribers 列出所有订阅用户。
@@ -81,9 +85,19 @@ func listSubscribers() []subscriber {
 			for _, u := range n.Users {
 				if u.Name == name {
 					sub.Protocols = append(sub.Protocols, n.Tag)
+					if n.Protocol == "shadowtls" {
+						sub.HasShadowTLS = true
+					}
 					break
 				}
 			}
+		}
+		// v1.5.24：挂在 ShadowTLS 节点上的用户多一条 JSON 订阅
+		// （Throne / sing-box 走这个导入 ShadowTLS 节点）；老用户的
+		// nginx 片段缺 -json location 时顺手补上（只补一次）。
+		if sub.HasShadowTLS {
+			sub.SubJSONURL = userSubJSONURL(name)
+			ensureSubJSONLocation(name)
 		}
 		if len(sub.Protocols) == 0 {
 			sub.DisabledIn = disabledTags(name)
@@ -236,6 +250,32 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 		}
 		kind, _, _ := splitNodeFile(f)
 		targets = append(targets, target{file: f, doc: doc, kind: kind})
+	}
+
+	// v1.5.24：ShadowTLS 节点的内层 SS 跟着加人——内层 users[] 与
+	// ShadowTLS 入站共用同一套凭据（addUserToInbound 给两边填的都是
+	// password=uuid，逐字相同）。内层文件先自愈（丢了就补一个），
+	// 再把它也挂进 targets：干跑与保存都走同一批，任一处加不了人
+	// 整体拒绝，不留一半。注意：自愈可能给父入站补了 detour 并落盘，
+	// targets 里那份旧 doc 要重读，否则保存循环会把 detour 盖回去。
+	for i := range targets {
+		t := targets[i]
+		if t.kind != "shadowtls" {
+			continue
+		}
+		kind, number, _ := splitNodeFile(t.file)
+		inner := &node{File: t.file, Kind: kind, Number: number, Protocol: "shadowtls"}
+		if _, err := ensureInnerSS(inner); err != nil {
+			return nil, fmt.Errorf("%s 内层 SS 自愈失败: %w", t.file, err)
+		}
+		if d2, err := readNodeDoc(t.file); err == nil {
+			targets[i].doc = d2
+		}
+		innerDoc, err := readNodeDoc(innerSSFile(inner))
+		if err != nil {
+			return nil, fmt.Errorf("%s 内层 SS 读取失败: %w", t.file, err)
+		}
+		targets = append(targets, target{file: innerSSFile(inner), doc: innerDoc, kind: "shadowtls-inner"})
 	}
 
 	// 与脚本一样：先按第一个用户做模板复制，没有模板就按协议拼
@@ -494,7 +534,12 @@ func generateSubPath() string {
 	return "/" + randomAPIKey(26)
 }
 
-// writeNginxUserConf 写用户订阅片段（与脚本生成的内容一致）。
+// writeNginxUserConf 写用户订阅片段（与脚本生成的内容一致），
+// 再加一个 -json location：sing-box JSON 订阅走面板自己的 /sub-json/
+// （Throne / sing-box 客户端用它导入 ShadowTLS 节点，见 subjson.go）。
+// 面板只听 127.0.0.1，nginx 是本机反代；X-Forwarded-Proto: https
+// 是给面板外层的 httpsOnly 放行用的（与面板主站反代同款做法）。
+// 面板端口变了要跟着改，见 repointSubJSONProxies（改端口时调）。
 func writeNginxUserConf(name, subPath string) error {
 	lp := panelPaths()
 	if err := os.MkdirAll(lp.NginxUserDir, 0755); err != nil {
@@ -509,9 +554,76 @@ proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 proxy_no_cache 1;
 proxy_cache_bypass 1;
 }
-`, subPath, lp.SubServiceURL, name)
+location = %s-json {
+proxy_pass http://127.0.0.1:%d/sub-json/%s;
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto https;
+proxy_no_cache 1;
+proxy_cache_bypass 1;
+}
+`, subPath, lp.SubServiceURL, name, subPath, getWebSettings().Port, name)
 	path := filepath.Join(lp.NginxUserDir, name+".conf")
 	return writeVerified(path, []byte(conf), 0644, nginxTest)
+}
+
+// reSubJSONProxy 匹配用户片段里 JSON 订阅的反代目标（端口要跟着面板走）。
+var reSubJSONProxy = regexp.MustCompile(`proxy_pass http://127\.0\.0\.1:[0-9]+/sub-json/`)
+
+// repointSubJSONProxies 改面板端口后，把全部用户片段里 JSON 订阅的反代
+// 目标指到新端口并重载 nginx（没配 -json location 的不动）。
+func repointSubJSONProxies(port int) error {
+	lp := panelPaths()
+	entries, err := os.ReadDir(lp.NginxUserDir)
+	if err != nil {
+		return nil
+	}
+	changed := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		p := filepath.Join(lp.NginxUserDir, e.Name())
+		blob, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		next := reSubJSONProxy.ReplaceAll(blob, []byte(fmt.Sprintf("proxy_pass http://127.0.0.1:%d/sub-json/", port)))
+		if bytes.Equal(next, blob) {
+			continue
+		}
+		if err := writeFileAtomic(p, next, 0644); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return nginxApply()
+}
+
+// ensureSubJSONLocation 给老用户的 nginx 片段补 -json 订阅 location
+// （v1.5.24 新增；新用户建的时候 writeNginxUserConf 直接带上）。
+// 片段里已有就什么都不做；没有就重写片段并重载 nginx（只补一次）。
+func ensureSubJSONLocation(name string) {
+	lp := panelPaths()
+	path := filepath.Join(lp.NginxUserDir, name+".conf")
+	blob, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(blob), "-json") {
+		return
+	}
+	subPath := ""
+	if b, err := os.ReadFile(filepath.Join(lp.URLDir, name, name+"-path")); err == nil {
+		subPath = strings.TrimSpace(string(b))
+	}
+	if subPath == "" {
+		return
+	}
+	if err := writeNginxUserConf(name, subPath); err != nil {
+		return
+	}
+	_ = nginxApply()
 }
 
 // writeSubscriberFile 写用户的 <用户名>-sub（base64 的流量行 + 链接）。

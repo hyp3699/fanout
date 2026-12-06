@@ -208,6 +208,10 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 	mux.HandleFunc("/api/users/speed", apiUserSpeed)
 	mux.HandleFunc("/api/users/traffic", apiUserTraffic)
 
+	// sing-box JSON 订阅：Throne / sing-box 客户端走订阅导入 ShadowTLS 节点
+	// （两条出站：SS detour → ShadowTLS）；鉴权在 auth.Wrap 里放行本机调用。
+	mux.HandleFunc("/sub-json/", handleSubJSON)
+
 	// 网页面板扩展：入站读写、订阅用户、Nginx、证书、Cloudflare、系统
 	// （全部走同一个鉴权中间件，见 registerAdminAPI）
 	registerAdminAPI(mux)
@@ -221,6 +225,9 @@ func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
 	mux.HandleFunc("/api/settings/sessions", apiSessions(auth))
 	mux.HandleFunc("/api/update/check", apiUpdateCheck)
 	mux.HandleFunc("/api/update/apply", apiUpdateApply)
+	mux.HandleFunc("/api/update/singbox/check", apiSingboxUpdateCheck)
+	mux.HandleFunc("/api/update/singbox/apply", apiSingboxUpdateApply)
+	mux.HandleFunc("/api/update/singbox/status", apiSingboxUpdateStatus)
 }
 
 // initPanelCore 只做「面板自己能打开」所必需的三件事：访问口令、访问路径、Web 设置。
@@ -444,6 +451,11 @@ func apiSettings(auth *Auth, srv *webServer) http.HandlerFunc {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 					return
 				}
+				// JSON 订阅的反代目标也跟着新端口走（v1.5.24）。
+				if err := repointSubJSONProxies(next.Port); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
 			}
 		}
 
@@ -547,6 +559,49 @@ func apiUpdateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	// 先把响应发回去，restartSelf 已排在延迟后触发
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true, "latest": st.Latest})
+}
+
+// apiSingboxUpdateCheck 问 GitHub 最新 -xhttp-limiter Release，
+// 回报当前/最新 sing-box 版本。
+func apiSingboxUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	st, err := checkSingboxUpdate()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "检查更新失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// apiSingboxUpdateApply 后台启动 sing-box 更新作业，立即返回；
+// 前端轮询 /api/update/singbox/status 看阶段与结果。
+func apiSingboxUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "用 POST"})
+		return
+	}
+	st, err := checkSingboxUpdate()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "检查更新失败: " + err.Error()})
+		return
+	}
+	if !st.HasUpdate {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": false, "message": "已经是最新版"})
+		return
+	}
+	if _, err := startUpdateJob("sing-box", st.Latest, applySingboxUpdate); err != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "latest": st.Latest})
+}
+
+// apiSingboxUpdateStatus 返回 sing-box 更新作业的当前阶段与结果。
+func apiSingboxUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if j := updateJobStatus("sing-box"); j != nil {
+		writeJSON(w, http.StatusOK, j)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"done": false, "stage": "没有进行中的更新"})
 }
 
 // apiExits 返回主界面需要的一切：出口、现有入站和分流规则。
