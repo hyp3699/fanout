@@ -53,6 +53,27 @@ func (f *fakeExec) has(prefix string) bool {
 	return false
 }
 
+// snapshot 记下当前已有的调用条数，供 hasSince 用：只查某一步之后的新调用
+// （v1.5.30：切换不重启隧道要断言切换路径上没有 disable/restart 旧单元，
+// 建站阶段已有同类调用，全量 has 查不出来）。
+func (f *fakeExec) snapshot() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+// hasSince 查 snapshot 之后的新调用里有没有命中前缀的。
+func (f *fakeExec) hasSince(mark int, prefix string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls[mark:] {
+		if strings.HasPrefix(c, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // setupPanel 准备一份临时布局，返回布局与假命令执行器。
 func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	t.Helper()

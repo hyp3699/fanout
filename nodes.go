@@ -366,7 +366,7 @@ func fillNodeRuntime(nodes []*node) {
 			n.PortOK["tcp"] = nftPortOpen(chain, n.Port, "tcp")
 			n.PortOK["udp"] = nftPortOpen(chain, n.Port, "udp")
 		}
-		unit := quickUnitName(n.Kind, n.Number)
+		unit := quickUnitForNode(n)
 		n.QuickUnit = unit
 		dom, on, exists := quickTunnelState(unit)
 		n.QuickOn = on

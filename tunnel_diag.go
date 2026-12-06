@@ -70,7 +70,7 @@ func quickDiag(file string) ([]quickDiagStep, error) {
 	}
 	// 4. 单元文件里的 --url 端口与入站端口一致（v1.5.27 的旧 bug 就是
 	// 单元里没有 --url，切换报成功、隧道却没起来）。
-	unit := quickUnitName(n.Kind, n.Number)
+	unit := quickUnitForNode(n)
 	unitBlob, err := os.ReadFile(filepath.Join(lp.QuickUnitDir, unit+".service"))
 	if err != nil {
 		steps = append(steps, quickDiagStep{Name: "单元回源端口一致", OK: false,

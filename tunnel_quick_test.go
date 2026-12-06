@@ -534,9 +534,12 @@ func TestCreateQuickTunnelInbound(t *testing.T) {
 	}
 }
 
-// TestQuickSwitchVmessWsToVlessXhttpRealCreated v1.5.27：复现用户在服务器上
-// 遇到的切换失败——源是面板真实创建的专用 VMess WS 入站（不是手写最小配置），
-// 切到 vless-xhttp。全流程走真实代码，只 stub systemd/cloudflared/域名。
+// TestQuickSwitchVmessWsToVlessXhttpRealCreated v1.5.30：切换协议不重启隧道——
+// 旧单元进程不动、域名保持原来那个，链接按新协议格式重写（域名还是旧的）。
+// 源是面板真实创建的专用 VMess WS 入站（不是手写最小配置），切到 vless-xhttp。
+// 全流程走真实代码，只 stub systemd/cloudflared/域名。
+// 真实 trycloudflare 隧道本机建不出（出口 IP 被封 403）；联通实测见
+// TestQuickSwitchVlessXhttpLiveConnect。
 func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	lp, fake := setupPanel(t)
 	_ = os.WriteFile(lp.QuickBin, []byte("#!/bin/sh\n"), 0755)
@@ -561,9 +564,11 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if uuid0 == "" {
 		t.Fatal("源入站应该有用户 UUID")
 	}
-	// 新单元的日志里预置域名（模拟 cloudflared 已分配域名）
-	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
-		[]byte("INF |  https://qt-test2.trycloudflare.com  |\n"), 0644)
+	oldUnitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service"))
+	if len(oldUnitBlob) == 0 {
+		t.Fatal("建站时应该写出旧单元文件")
+	}
+	mark := fake.snapshot()
 
 	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
 	if err != nil {
@@ -584,25 +589,59 @@ func TestQuickSwitchVmessWsToVlessXhttpRealCreated(t *testing.T) {
 	if pathExists(filepath.Join(lp.ConfDir, "vmess-ws-1.json")) {
 		t.Error("旧入站文件应该删掉")
 	}
+	// v1.5.30：隧道进程不动——旧单元文件还在且内容原样，不建新单元文件，
+	// 切换路径上没有 disable / restart 旧单元（域名就是这么保住的）。
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")); string(got) != string(oldUnitBlob) {
+		t.Error("旧单元文件应该原样不动（切换不重启隧道）")
+	}
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")) {
+		t.Error("不该新建单元文件（切换不重启隧道）")
+	}
+	if fake.hasSince(mark, "systemctl disable --now cf-quick-vmess-ws-1") {
+		t.Error("切换时不该停掉旧单元")
+	}
+	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-ws-1") {
+		t.Error("切换时不该重启旧单元")
+	}
+	if fake.hasSince(mark, "systemctl restart cf-quick-vless-xhttp-1") {
+		t.Error("切换时不该拉新隧道")
+	}
+	// 绑定关系存在新标记的内容里：新入站绑的还是旧单元。
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); string(got) != "cf-quick-vmess-ws-1" {
+		t.Errorf("新标记应该绑定旧单元名，实际 %q", string(got))
+	}
+	if pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
+		t.Error("旧标记应该删掉（绑定已移到新入站）")
+	}
+	// 域名保持原来那个：链接按新协议格式重写，sni 还是旧域名。
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
+	if !strings.Contains(string(linkBlob), "type=xhttp") || !strings.Contains(string(linkBlob), "sni=qt-test.trycloudflare.com") {
+		t.Errorf("隧道链接应该按新协议重写、域名保持旧的:\n%s", linkBlob)
+	}
+	if n1.QuickDomain != "qt-test.trycloudflare.com" {
+		t.Errorf("域名应该保持原来那个，实际 %+v", n1)
+	}
+	if !n1.QuickOn {
+		t.Errorf("切换后隧道应该显示运行中: %+v", n1)
+	}
+	// 卡片上新入站一行：新 kind-number + 旧单元 + 旧域名 + 运行中，
+	// 旧单元不被误标成孤儿行。
+	rows := listQuickTunnels()
+	if len(rows) != 1 {
+		t.Fatalf("切换后卡片应该只有一行，实际 %d 行: %+v", len(rows), rows)
+	}
+	if rows[0].File != "vless-xhttp-1.json" || rows[0].Unit != "cf-quick-vmess-ws-1" ||
+		rows[0].Domain != "qt-test.trycloudflare.com" || !rows[0].Active || rows[0].Orphan {
+		t.Errorf("卡片行不对: %+v", rows[0])
+	}
 	doc, _ := readNodeDoc(n1.File)
 	ib := firstInbound(doc)
 	if str(ib["type"]) != "vless" || str(obj(ib["transport"])["type"]) != "xhttp" {
 		t.Errorf("新入站类型/传输不对: %+v", ib)
 	}
-	// 切换产物过真实 sing-box check（FANOUT_SINGBOX_BIN 指向带补丁的构建）
+	// 切换产物过真实 sing-box check（FANOUT_SINGBOX_BIN 指向带补丁的构建）。
+	// 注意：没设该变量时这里 t.Skip，核心断言都在上面、已经跑完了。
 	checkInboundWithRealBin(t, ib)
-	// 单元文件与链接
-	unitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service"))
-	if !strings.Contains(string(unitBlob), "--url http://localhost:8101") {
-		t.Errorf("单元文件里的回源地址不对:\n%s", unitBlob)
-	}
-	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
-	if !strings.Contains(string(linkBlob), "type=xhttp") || !strings.Contains(string(linkBlob), "sni=qt-test2.trycloudflare.com") {
-		t.Errorf("隧道链接不对:\n%s", linkBlob)
-	}
-	if n1.QuickDomain != "qt-test2.trycloudflare.com" {
-		t.Errorf("应该带上新域名: %+v", n1)
-	}
 }
 
 // ---- v1.5.27：切换回滚 / 自动恢复 / 隧道端口 ----
@@ -665,6 +704,8 @@ func TestQuickSwitchCheckFailKeepsOldTunnel(t *testing.T) {
 // Cloudflare 不给开通，403），切换失败要把旧隧道恢复回来，而不是只剩
 // 一个死入站。本例旧隧道重拉也拿不到域名——报错要说清楚，单元保持启用、
 // .want 标记还在，watchdog 会继续重试。
+// v1.5.30：前提改成旧单元日志里没有域名——旧隧道在跑但日志里没域名时，
+// keep-unit 分支等不到域名就回滚；旧日志本来有域名时切换会直接成功。
 func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 	lp, fake, _ := setupQuickVmessWS(t)
 	oldConf, _ := os.ReadFile(filepath.Join(lp.ConfDir, "vmess-ws-1.json"))
@@ -672,7 +713,12 @@ func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 	oldWait := quickStartWait
 	quickStartWait = 2 * time.Second
 	t.Cleanup(func() { quickStartWait = oldWait })
-	// 新单元的日志里不写域名：quickStart 等不到域名就失败。
+	oldTries := quickSwitchKeepUnitWaitTries
+	quickSwitchKeepUnitWaitTries = 1
+	t.Cleanup(func() { quickSwitchKeepUnitWaitTries = oldTries })
+	// 旧单元日志里没有域名：切换时保不住原域名，等 1 秒就回滚。
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
+		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
 	_, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
 	if err == nil {
 		t.Fatal("新隧道起不来时切换应该报错")
@@ -715,15 +761,22 @@ func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 // TestQuickSwitchRollbackRelaunchesOldTunnel v1.5.27：切换失败回滚后，
 // 旧隧道能重新拉起来（模拟 cloudflared 重新分配到域名），用户手里仍有
 // 一条能用的隧道，链接用新域名。
+// v1.5.30：前提改成旧单元日志里没有域名——切换时 keep-unit 分支等 1 秒
+// 拿不到域名就回滚；回滚重拉旧隧道时日志里写进新域名，3 秒等待内捡到。
 func TestQuickSwitchRollbackRelaunchesOldTunnel(t *testing.T) {
 	lp, _, _ := setupQuickVmessWS(t)
 	oldWait := quickStartWait
 	quickStartWait = 3 * time.Second
 	t.Cleanup(func() { quickStartWait = oldWait })
-	// 模拟新进程写日志：1 秒后往旧单元的日志里写一条新域名
-	// （quickRemove 删了旧日志，新进程起来后重新写日志就是这个情形）。
+	oldTries := quickSwitchKeepUnitWaitTries
+	quickSwitchKeepUnitWaitTries = 1
+	t.Cleanup(func() { quickSwitchKeepUnitWaitTries = oldTries })
+	// 先把旧日志覆写成无域名（切换时保不住原域名才回滚），2 秒后往旧日志
+	// 里写一条新域名（回滚重拉时 cloudflared 重新分配到域名的情形）。
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
+		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
 	go func() {
-		time.Sleep(time.Second)
+		time.Sleep(2 * time.Second)
 		_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
 			[]byte("INF |  https://qt-back.trycloudflare.com  |\n"), 0644)
 	}()
@@ -918,10 +971,9 @@ func TestQuickTunnelPortNotAllowed(t *testing.T) {
 // 本地直连的协议栈——TLS 由 trycloudflare 边缘终结，本地是明文。
 func TestQuickSwitchVlessXhttpLiveConnect(t *testing.T) {
 	bin := v1523LiveBin(t)
-	lp, _, n0 := setupQuickVmessWS(t)
-	// 新单元的日志里预置域名（模拟 cloudflared 已分配域名）。
-	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
-		[]byte("INF |  https://qt-test2.trycloudflare.com  |\n"), 0644)
+	_, _, n0 := setupQuickVmessWS(t)
+	// v1.5.30：切换不重启隧道，旧单元日志里的域名就是切换后的域名，
+	// 不再需要给新单元日志预置域名。
 	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
 	if err != nil {
 		t.Fatalf("切换失败: %v", err)
@@ -969,13 +1021,18 @@ func TestQuickSwitchVlessXhttpLiveConnect(t *testing.T) {
 // （vmess-ws）本地直连能通——回滚回来的不只是文件，是一条能用的隧道。
 func TestQuickSwitchRollbackLiveConnect(t *testing.T) {
 	bin := v1523LiveBin(t)
-	_, _, n0 := setupQuickVmessWS(t)
+	lp, _, n0 := setupQuickVmessWS(t)
 	oldWait := quickStartWait
 	quickStartWait = 2 * time.Second
 	t.Cleanup(func() { quickStartWait = oldWait })
-	// 新单元拿不到域名，切换失败、回滚。
+	oldTries := quickSwitchKeepUnitWaitTries
+	quickSwitchKeepUnitWaitTries = 1
+	t.Cleanup(func() { quickSwitchKeepUnitWaitTries = oldTries })
+	// v1.5.30：旧单元日志里没有域名，切换保不住原域名、失败回滚。
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
+		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
 	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err == nil {
-		t.Fatal("新隧道拿不到域名时切换应该报错")
+		t.Fatal("旧隧道日志里没域名时切换应该报错")
 	}
 	doc, err := readNodeDoc("vmess-ws-1.json")
 	if err != nil {
@@ -1152,10 +1209,8 @@ func TestQuickReadLogTail(t *testing.T) {
 // 第二次不该把裸的 open /etc/sing-box/conf/…: no such file or directory 抛给界面。
 func TestQuickSwitchSecondSwitchOnDeletedFile(t *testing.T) {
 	_, _, _ = setupQuickVmessWS(t)
-	lp := panelPaths()
-	// 新单元日志里预置域名，让第一次切换能走完 quickStart
-	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vless-xhttp-1.log"),
-		[]byte("INF |  https://qt-test2.trycloudflare.com  |\n"), 0644)
+	// v1.5.30：第一次切换不重启隧道，旧单元日志里的域名就是切换后的域名，
+	// 不再需要给新单元日志预置域名。
 	if _, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp"); err != nil {
 		t.Fatalf("第一次切换失败: %v", err)
 	}
@@ -1202,5 +1257,173 @@ func TestReadNodeDocMissingIsHumanError(t *testing.T) {
 	}
 	if !isNodeGoneErr(err) {
 		t.Fatalf("应该能用 isNodeGoneErr 识别: %v", err)
+	}
+}
+
+// ---- v1.5.30：切换协议不重启隧道，域名保持原来那个 ----
+
+// TestQuickSwitchKeepsUnitThenOpsWork v1.5.30：切换不重启隧道后，停止 / 启动 /
+// 重载 / 诊断在新入站上照常工作，而且作用在原来那个单元上（不是按新
+// kind-number 现拼出来的空单元）。
+func TestQuickSwitchKeepsUnitThenOpsWork(t *testing.T) {
+	lp, fake, _ := setupQuickVmessWS(t)
+	oldWait := quickStartWait
+	quickStartWait = 2 * time.Second
+	t.Cleanup(func() { quickStartWait = oldWait })
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	if err != nil {
+		t.Fatalf("切换失败: %v", err)
+	}
+	if n1.File != "vless-xhttp-1.json" {
+		t.Fatalf("切换结果不对: %+v", n1)
+	}
+	// 诊断：单元回源端口一致（读的是绑定的旧单元文件）+ 域名还是旧的。
+	steps, err := quickDiag("vless-xhttp-1.json")
+	if err != nil {
+		t.Fatalf("诊断失败: %v", err)
+	}
+	byName := map[string]quickDiagStep{}
+	for _, s := range steps {
+		byName[s.Name] = s
+	}
+	if st, ok := byName["单元回源端口一致"]; !ok || !st.OK {
+		t.Errorf("诊断应该确认单元回源端口一致: %+v", steps)
+	}
+	if st, ok := byName["域名已拿到"]; !ok || !st.OK || st.Detail != "qt-test.trycloudflare.com" {
+		t.Errorf("诊断应该拿到旧域名: %+v", steps)
+	}
+	if st, ok := byName["链接与入站一致"]; !ok || !st.OK {
+		t.Errorf("诊断应该确认链接与入站一致: %+v", steps)
+	}
+	// 重载：在跑的旧单元日志里有域名，应该直接刷新链接、返回旧域名。
+	dom, err := quickReload("vless-xhttp-1.json")
+	if err != nil {
+		t.Fatalf("重载失败: %v", err)
+	}
+	if dom != "qt-test.trycloudflare.com" {
+		t.Errorf("重载应该返回旧域名，实际 %q", dom)
+	}
+	// 停止：停的是旧单元（disable --now + 删 .want），新入站的链接被清掉。
+	mark := fake.snapshot()
+	if err := quickStop("vless-xhttp-1.json"); err != nil {
+		t.Fatalf("停止失败: %v", err)
+	}
+	if !fake.hasSince(mark, "systemctl disable --now cf-quick-vmess-ws-1") {
+		t.Error("停止应该停掉旧单元")
+	}
+	if fake.hasSince(mark, "systemctl disable --now cf-quick-vless-xhttp-1") {
+		t.Error("停止不该去碰不存在的新单元")
+	}
+	if pathExists(quickWantFile("cf-quick-vmess-ws-1")) {
+		t.Error("停止应该删掉旧单元的 .want 标记")
+	}
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
+	if strings.Contains(string(linkBlob), "trycloudflare.com") {
+		t.Errorf("停止后隧道链接应该清掉:\n%s", linkBlob)
+	}
+	// 再启动：旧单元已停（is-active 桩改成 inactive），应该强制重启旧单元，
+	// 域名从旧日志里重新拿到（还是旧的）。
+	fake.out["systemctl is-active"] = "inactive"
+	n2, err := quickStart("vless-xhttp-1.json")
+	if err != nil {
+		t.Fatalf("重新启动失败: %v", err)
+	}
+	if !fake.has("systemctl restart cf-quick-vmess-ws-1") {
+		t.Error("重新启动应该重启旧单元")
+	}
+	if n2.QuickDomain != "qt-test.trycloudflare.com" {
+		t.Errorf("重新启动后域名应该还是旧的，实际 %q", n2.QuickDomain)
+	}
+}
+
+// TestQuickStartIdempotent v1.5.30：quickStart 是幂等的——单元已经在跑、
+// 回源端口对得上时，不重建单元、不重启进程（重启会换新域名），只等域名
+// 并刷新链接；重复点启动不会再起第二个 cloudflared 去抢同一个端口。
+func TestQuickStartIdempotent(t *testing.T) {
+	lp, fake, _ := setupQuickVmessWS(t)
+	unitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service"))
+	mark := fake.snapshot()
+	n, err := quickStart("vmess-ws-1.json")
+	if err != nil {
+		t.Fatalf("重复启动失败: %v", err)
+	}
+	if n.QuickDomain != "qt-test.trycloudflare.com" {
+		t.Errorf("域名应该还是旧的，实际 %q", n.QuickDomain)
+	}
+	if fake.hasSince(mark, "systemctl restart cf-quick-vmess-ws-1") {
+		t.Error("已经在跑的隧道不该重启")
+	}
+	if fake.hasSince(mark, "systemctl enable cf-quick-vmess-ws-1") {
+		t.Error("已经在跑的隧道不该重新 enable")
+	}
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")); string(got) != string(unitBlob) {
+		t.Error("已经在跑的隧道不该重写单元文件")
+	}
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-ws-1.txt"))
+	lines := strings.Fields(strings.TrimSpace(string(linkBlob)))
+	if len(lines) != 1 {
+		t.Fatalf("链接文件应该只有一条链接，实际 %d 条:\n%s", len(lines), linkBlob)
+	}
+	vm, ok := decodeVmess(lines[0])
+	if !ok || str(vm["sni"]) != "qt-test.trycloudflare.com" {
+		t.Errorf("链接应该刷新成旧域名:\n%s", linkBlob)
+	}
+}
+
+// TestQuickStartForceRestarts v1.5.30：quickStartForce 是强制重启——
+// 在跑的隧道也会重建单元、重启进程（会换新域名），卡片/弹窗的“重启”
+// 按钮走这里；“启动”走幂等的 quickStart。
+func TestQuickStartForceRestarts(t *testing.T) {
+	_, fake, _ := setupQuickVmessWS(t)
+	mark := fake.snapshot()
+	n, err := quickStartForce("vmess-ws-1.json")
+	if err != nil {
+		t.Fatalf("强制重启失败: %v", err)
+	}
+	if !fake.hasSince(mark, "systemctl restart cf-quick-vmess-ws-1") {
+		t.Error("强制重启应该重启单元")
+	}
+	if n.QuickDomain != "qt-test.trycloudflare.com" {
+		t.Errorf("域名应该从旧日志里重新拿到，实际 %q", n.QuickDomain)
+	}
+}
+
+// TestQuickSwitchStoppedUsesLegacyPath v1.5.30：旧隧道没在跑时切换走老路——
+// 拆旧单元、切完不拉新隧道（wasActive 为假），新入站没有单元、没有域名，
+// 卡片上显示已停止、行尾有启动按钮。
+func TestQuickSwitchStoppedUsesLegacyPath(t *testing.T) {
+	lp, fake, _ := setupQuickVmessWS(t)
+	// 模拟隧道已停：is-enabled / is-active 都是否定答案。
+	fake.out["systemctl is-enabled"] = "disabled"
+	fake.out["systemctl is-active"] = "inactive"
+	n1, err := quickSwitchProtocol("vmess-ws-1.json", "vless-xhttp")
+	if err != nil {
+		t.Fatalf("切换失败: %v", err)
+	}
+	if n1.File != "vless-xhttp-1.json" || n1.Kind != "vless-xhttp" {
+		t.Fatalf("切换结果不对: %+v", n1)
+	}
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")) {
+		t.Error("旧隧道没在跑时切换应该拆掉旧单元")
+	}
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vless-xhttp-1.service")) {
+		t.Error("wasActive 为假时切换不该拉新隧道")
+	}
+	if pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
+		t.Error("旧标记应该删掉")
+	}
+	if got, _ := os.ReadFile(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated")); len(got) != 0 {
+		t.Errorf("没在跑时新标记应该是空的（默认绑定），实际 %q", string(got))
+	}
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
+	if strings.TrimSpace(string(linkBlob)) != "" {
+		t.Errorf("没拉隧道时新链接文件应该是空的:\n%s", linkBlob)
+	}
+	rows := listQuickTunnels()
+	if len(rows) != 1 || rows[0].File != "vless-xhttp-1.json" {
+		t.Fatalf("卡片应该只有新入站一行: %+v", rows)
+	}
+	if rows[0].Active || rows[0].Domain != "" {
+		t.Errorf("没拉隧道时卡片行应该显示已停止、无域名: %+v", rows[0])
 	}
 }

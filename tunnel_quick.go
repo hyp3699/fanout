@@ -54,6 +54,83 @@ func quickUnitExists(unit string) bool {
 	return pathExists(filepath.Join(panelPaths().QuickUnitDir, unit+".service"))
 }
 
+// quickDedicatedPath 是某条隧道入站的 dedicated 标记文件。
+func quickDedicatedPath(kind string, number int) string {
+	return filepath.Join(panelPaths().QuickDir, fmt.Sprintf("%s-%d.dedicated", kind, number))
+}
+
+// quickBoundUnit 读 dedicated 标记里绑定的单元名（v1.5.30：切换协议不重启
+// 隧道后，单元名还留在旧 kind-number 上，绑定关系就存在这个标记文件的内容里；
+// 空标记表示默认绑定，单元名就是 quickUnitName）。
+// 内容不是合法单元名时返回 ""（按默认绑定处理）。
+func quickBoundUnit(kind string, number int) string {
+	blob, err := os.ReadFile(quickDedicatedPath(kind, number))
+	if err != nil {
+		return ""
+	}
+	u := strings.TrimSpace(string(blob))
+	if !strings.HasPrefix(u, "cf-quick-") || strings.ContainsAny(u, "/ \t\r\n") {
+		return ""
+	}
+	return u
+}
+
+// quickUnitForNode 返回某条隧道入站当前对应的单元名：标记里有绑定就用绑定的，
+// 没有就回落到默认的 quickUnitName。切换不重启隧道后，单元名与入站的
+// kind-number 不再一致，全站查单元都要走这里，不要直接拼 quickUnitName。
+func quickUnitForNode(n *node) string {
+	if n == nil {
+		return ""
+	}
+	if u := quickBoundUnit(n.Kind, n.Number); u != "" {
+		return u
+	}
+	return quickUnitName(n.Kind, n.Number)
+}
+
+// quickInboundForUnit 找当前由某单元服务的入站文件：先看 dedicated 标记里
+// 有没有绑定这个单元的入站，再看 kind-number 默认名对得上的；都没有返回 ""。
+// ExecStartPost 的 -refresh-quick 回调与孤儿判定走这里。
+func quickInboundForUnit(unit string) string {
+	if unit == "" {
+		return ""
+	}
+	lp := panelPaths()
+	entries, err := os.ReadDir(lp.ConfDir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !knownNodeFile(name) {
+			continue
+		}
+		kind, number, ok := splitNodeFile(name)
+		if !ok {
+			continue
+		}
+		if quickBoundUnit(kind, number) == unit || quickUnitName(kind, number) == unit {
+			return name
+		}
+	}
+	return ""
+}
+
+// quickUnitURLPort 读单元文件里的 --url 端口（quickStart 幂等判断用）：
+// 读不到或没有 --url 时返回 -1。
+func quickUnitURLPort(unit string) int {
+	blob, err := os.ReadFile(filepath.Join(panelPaths().QuickUnitDir, unit+".service"))
+	if err != nil {
+		return -1
+	}
+	m := quickDiagURLPortRe.FindStringSubmatch(string(blob))
+	if m == nil {
+		return -1
+	}
+	p, _ := strconv.Atoi(m[1])
+	return p
+}
+
 // quickTunnelState 返回 (域名, 是否在跑, 单元是否存在)。
 func quickTunnelState(unit string) (string, bool, bool) {
 	if unit == "" {
@@ -150,7 +227,10 @@ func quickWriteUnit(n *node) error {
 	if n.TLS {
 		scheme, extra = "https", " --no-tls-verify"
 	}
-	name := quickUnitName(n.Kind, n.Number)
+	// v1.5.30：单元名按绑定来（quickUnitForNode），不是按入站 kind-number 现拼——
+	// 切换协议不重启隧道后，单元名还留在旧 kind-number 上；强制重启时要重写
+	// 的就是原来那个单元文件，而不是新建一个同名文件。
+	name := quickUnitForNode(n)
 	// ExecStartPost 让 fanout 自己按日志里的新域名刷新链接（以前是 . sb.sh 里的
 	// qt_refresh_url）。不再依赖仓库/机器上的任何外部脚本，装到哪都能自洽。
 	// v1.5.27：cloudflared 的输出全走 stderr，致命错误（比如开通被 403）
@@ -311,6 +391,11 @@ WantedBy=timers.target
 // 做成变量方便单测改小；生产不要改。
 var quickStartWait = 45 * time.Second
 
+// quickSwitchKeepUnitWaitTries 是切换协议不重启隧道时、等旧单元日志里出现
+// 域名的轮询次数（每次 1 秒，默认 5 次）。旧隧道在跑时域名一般已经在日志里，
+// 等不到就回滚，不硬切。
+var quickSwitchKeepUnitWaitTries = 5
+
 // quickUnitEnabled 查一个隧道单元是不是开机自启（is-enabled）。
 // 切换协议时用它判断“这条隧道是不是应该在跑”：手动停掉的（quickStop 会
 // disable）不自动拉起；只看 is-active 会误判——进程刚崩、正在 auto-restart
@@ -405,6 +490,11 @@ var systemdAvailable = func() bool {
 	return err == nil && st.IsDir()
 }
 
+// quickStart 启动一条 cf隧道：幂等——对应单元已经在跑、回源端口也对得上时，
+// 不再重建单元、不再重启进程（重启会换一个新域名），只等日志里的域名并刷新
+// 链接；想强制重启换域名用 quickStartForce（卡片/弹窗的“重启”按钮）。
+// 这样重复点启动不会再起第二个 cloudflared 去抢同一个端口，切换协议不重启
+// 隧道的回滚重拉也不会把还活着的隧道重启掉。
 func quickStart(file string) (*node, error) {
 	n, _, err := loadNode(file)
 	if err != nil {
@@ -418,7 +508,58 @@ func quickStart(file string) (*node, error) {
 	if !systemdAvailable() {
 		return nil, fmt.Errorf("cf隧道目前只支持 systemd 系统")
 	}
-	unit := quickUnitName(n.Kind, n.Number)
+	unit := quickUnitForNode(n)
+	if quickUnitExists(unit) && quickUnitActive(unit) && quickUnitURLPort(unit) == n.Port {
+		// 已经在跑：等域名并刷新链接，不碰进程。
+		lp := panelPaths()
+		domain := ""
+		deadline := time.Now().Add(quickStartWait)
+		for time.Now().Before(deadline) {
+			domain = quickDomainFromLog(filepath.Join(lp.QuickDir, unit+".log"))
+			if domain != "" {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if domain == "" {
+			err := fmt.Errorf("%d 秒内没拿到 cf隧道域名，日志：%s", int(quickStartWait.Seconds()), filepath.Join(lp.QuickDir, unit+".log"))
+			quickRecordFail(unit, err.Error())
+			return nil, err
+		}
+		if err := quickRefreshLink(n, domain); err != nil {
+			quickRecordFail(unit, err.Error())
+			return nil, err
+		}
+		n.QuickDomain, n.QuickOn = domain, true
+		return n, nil
+	}
+	return quickStartForceNode(n)
+}
+
+// quickStartForce 强制启动（重启）一条 cf隧道：重建单元、重启进程，会换一个
+// 新域名。卡片/弹窗的“重启”按钮与“重启（换域名）”走这里；“启动”走幂等的
+// quickStart。
+func quickStartForce(file string) (*node, error) {
+	n, _, err := loadNode(file)
+	if err != nil {
+		return nil, err
+	}
+	switch n.Kind {
+	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls":
+	default:
+		return nil, fmt.Errorf("%s 类型的入站不支持 cf隧道（只支持 WS / XHTTP 类）", n.Kind)
+	}
+	if !systemdAvailable() {
+		return nil, fmt.Errorf("cf隧道目前只支持 systemd 系统")
+	}
+	return quickStartForceNode(n)
+}
+
+// quickStartForceNode 是“真启动”的那段流程（装 cloudflared、写单元、enable、
+// restart、等域名、刷新链接），quickStart（幂等未命中时）与 quickStartForce
+// 共用。单元名按绑定来（quickWriteUnit 内部走 quickUnitForNode）。
+func quickStartForceNode(n *node) (*node, error) {
+	unit := quickUnitForNode(n)
 	if err := quickInstallCloudflared(); err != nil {
 		quickRecordFail(unit, err.Error())
 		return nil, err
@@ -477,7 +618,7 @@ func quickStop(file string) error {
 		}
 		return err
 	}
-	unit := quickUnitName(n.Kind, n.Number)
+	unit := quickUnitForNode(n)
 	_, _ = adminExec("systemctl", "disable", "--now", unit)
 	_ = os.Remove(quickWantFile(unit))
 	quickClearFail(unit)
@@ -505,7 +646,7 @@ func quickReload(file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	unit := quickUnitName(n.Kind, n.Number)
+	unit := quickUnitForNode(n)
 	lp := panelPaths()
 	dom, active, exists := quickTunnelState(unit)
 	if !exists || !active {
@@ -547,9 +688,13 @@ func quickReadLogTail(unit string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// quickRemove 彻底删掉隧道单元（删入站 / 切协议时用）。
-func quickRemove(kind string, number int) {
-	unit := quickUnitName(kind, number)
+// quickRemoveUnit 按单元名彻底删掉一个隧道单元（disable --now、删单元文件、
+// 日志、失败记录、.want 标记），并 daemon-reload。只删这一个单元，不碰别的；
+// dedicated 标记由调用方处理（quickRemove 删，切换回滚删新标记）。
+func quickRemoveUnit(unit string) {
+	if unit == "" || strings.Contains(unit, "/") {
+		return
+	}
 	lp := panelPaths()
 	_, _ = adminExec("systemctl", "disable", "--now", unit)
 	_ = os.Remove(filepath.Join(lp.QuickUnitDir, unit+".service"))
@@ -557,8 +702,20 @@ func quickRemove(kind string, number int) {
 	_ = os.Remove(filepath.Join(lp.QuickDir, unit+".fail"))
 	_ = os.Remove(quickWantFile(unit))
 	_ = os.Remove(quickFailFile(unit))
-	_ = os.Remove(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", kind, number)))
 	_, _ = adminExec("systemctl", "daemon-reload")
+}
+
+// quickRemove 彻底删掉某条入站对应的隧道单元（删入站 / 切协议时用）：
+// 先按 dedicated 标记里的绑定找到真正服务这条入站的单元（切换不重启隧道后，
+// 单元名还留在旧 kind-number 上，直接拼默认名会删错、或删不到），再删那个
+// 单元与标记。
+func quickRemove(kind string, number int) {
+	unit := quickBoundUnit(kind, number)
+	if unit == "" {
+		unit = quickUnitName(kind, number)
+	}
+	quickRemoveUnit(unit)
+	_ = os.Remove(quickDedicatedPath(kind, number))
 }
 
 // quickDomainWaitTries 是等日志里出现域名的轮询次数（每次 1 秒）。
@@ -593,38 +750,29 @@ func quickRefreshUnit(unit string) int {
 		return 1
 	}
 
-	// 只扫配置目录里的入站文件名，不跑 fillNodeRuntime：这一步在隧道启动路径上，
-	// 不该为了刷新一条链接去调 nft。
-	entries, err := os.ReadDir(lp.ConfDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "读配置目录失败: %v\n", err)
+	// 只按绑定找对应入站，不跑 fillNodeRuntime：这一步在隧道启动路径上，
+	// 不该为了刷新一条链接去调 nft。切换不重启隧道后单元名还留在旧 kind-number
+	// 上，按 kind-number 现拼会去读已被删掉的旧文件。
+	file := quickInboundForUnit(unit)
+	if file == "" {
+		fmt.Fprintf(os.Stderr, "没有找到 %s 对应的入站\n", unit)
 		return 1
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !knownNodeFile(name) {
-			continue
-		}
-		kind, number, ok := splitNodeFile(name)
-		if !ok || quickUnitName(kind, number) != unit {
-			continue
-		}
-		doc, err := readNodeDoc(name)
-		if err != nil {
-			continue
-		}
-		n := describeNode(name, doc)
-		if n == nil {
-			continue
-		}
-		if err := quickRefreshLink(n, domain); err != nil {
-			fmt.Fprintf(os.Stderr, "刷新 %s 的链接失败: %v\n", unit, err)
-			return 1
-		}
-		return 0
+	doc, err := readNodeDoc(file)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "读 %s 失败: %v\n", file, err)
+		return 1
 	}
-	fmt.Fprintf(os.Stderr, "没有找到 %s 对应的入站\n", unit)
-	return 1
+	n := describeNode(file, doc)
+	if n == nil {
+		fmt.Fprintf(os.Stderr, "没有找到 %s 对应的入站\n", unit)
+		return 1
+	}
+	if err := quickRefreshLink(n, domain); err != nil {
+		fmt.Fprintf(os.Stderr, "刷新 %s 的链接失败: %v\n", unit, err)
+		return 1
+	}
+	return 0
 }
 
 // fanoutSelfPath 返回当前程序路径，写进临时隧道单元的 ExecStartPost。
@@ -720,7 +868,7 @@ func quickRefreshLink(n *node, domain string) error {
 		return err
 	}
 	// 隧道链接写出来了，说明隧道是活的，失败记录清掉。
-	quickClearFail(quickUnitName(n.Kind, n.Number))
+	quickClearFail(quickUnitForNode(n))
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
 	return nil
@@ -824,7 +972,7 @@ func quickResetCreds(file string) (string, string, error) {
 		return "", "", err
 	}
 	_ = applySingboxReload()
-	if unit := quickUnitName(n.Kind, n.Number); quickUnitExists(unit) {
+	if unit := quickUnitForNode(n); quickUnitExists(unit) {
 		if n.QuickOn {
 			if dom := quickDomainFromLog(filepath.Join(panelPaths().QuickDir, unit+".log")); dom != "" {
 				if fresh, _, err := loadNode(file); err == nil {
@@ -954,8 +1102,17 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	// detectService 的 live 探测，没 systemd 的机器上恒为 false，切换报
 	// “成功”却根本没拉新隧道（v1.5.26 的 bug，用户切到 vless-xhttp 后
 	// 隧道直接没了，界面还显示切换成功）。
-	oldUnit := quickUnitName(n.Kind, n.Number)
+	//
+	// v1.5.30：切换协议不再重启隧道。入站监听端口不变（新入站是旧 doc 原样
+	// 复制、只改类型/标签/用户/传输，端口沿用），cloudflared 单元的
+	// --url http://localhost:<端口> 指向的就是这个不变的端口，流量会自然
+	// 走到新协议的入站，隧道进程根本不用动，域名也就保持不变。
+	// keepUnit 只在旧单元现在真正在跑时才成立：enabled 但没在跑的，日志里
+	// 的域名是旧进程留下的、已经死了，保不住，走老路（拆旧单元、拉新隧道，
+	// 会换域名）。
+	oldUnit := quickUnitForNode(n)
 	wasActive := quickUnitEnabled(oldUnit) || quickUnitActive(oldUnit)
+	keepUnit := quickUnitActive(oldUnit)
 
 	// 先保存新入站：saveNodeDoc 内部先落盘再跑 sing-box check，不过就回滚
 	// 删掉新文件——check 不过时旧隧道原样不动，根本走不到下面的 quickRemove。
@@ -964,16 +1121,21 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	if err := saveNodeDoc(newFile, doc); err != nil {
 		return nil, err
 	}
-	// 快照旧隧道：入站文件、链接文件、单元文件、dedicated 标记、域名。
+	// 快照旧隧道：入站文件、链接文件、单元文件、dedicated 标记（存在性与
+	// 内容——切换不重启后标记内容就是绑定关系）。
 	// 后面任何一步失败都按这个快照恢复，不能让用户从“一条能用的隧道”
 	// 变成“什么都没有”（v1.5.26：先 quickRemove 再建新，失败就只剩死入站）。
 	oldConf, _ := os.ReadFile(filepath.Join(lp.ConfDir, file))
 	oldURL, _ := os.ReadFile(nodeURLFile(n))
 	oldUnitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, oldUnit+".service"))
-	_, oldDedicatedErr := os.Stat(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", n.Kind, n.Number)))
+	oldDedicatedBlob, oldDedicatedErr := os.ReadFile(quickDedicatedPath(n.Kind, n.Number))
 	oldDedicated := oldDedicatedErr == nil
 	rollback := func(switchErr error) (*node, error) {
-		quickRemove(target, number)
+		// 只删按新名字建出来的单元（回滚重拉旧隧道时 quickStart 才建得出来），
+		// 绝不能调映射感知的 quickRemove(target, number)：keep-unit 分支里
+		// 新标记的内容就是旧单元名，调它会把还活着的旧单元删掉。
+		quickRemoveUnit(quickUnitName(target, number))
+		_ = os.Remove(quickDedicatedPath(target, number))
 		_ = os.Remove(filepath.Join(lp.ConfDir, newFile))
 		if oldConf != nil {
 			_ = writeFileAtomic(filepath.Join(lp.ConfDir, file), oldConf, 0600)
@@ -987,7 +1149,9 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 			_ = writeFileAtomic(filepath.Join(lp.QuickUnitDir, oldUnit+".service"), oldUnitBlob, 0644)
 		}
 		if oldDedicated {
-			_ = writeFileAtomic(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", n.Kind, n.Number)), nil, 0644)
+			_ = writeFileAtomic(quickDedicatedPath(n.Kind, n.Number), oldDedicatedBlob, 0644)
+		} else {
+			_ = os.Remove(quickDedicatedPath(n.Kind, n.Number))
 		}
 		_, _ = adminExec("systemctl", "daemon-reload")
 		_ = rebuildSubFile()
@@ -997,6 +1161,7 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 			// 旧隧道重拉：可能也失败（比如 Cloudflare 不给这台机器开通），
 			// 但单元已 enable、.want 标记还在，watchdog 会继续重试——
 			// 用户手里仍有一条能恢复的隧道，而不是一个死入站。
+			// quickStart 是幂等的：旧单元还在跑时只刷新链接、不重启、不换域名。
 			if _, err := quickStart(file); err != nil {
 				return nil, fmt.Errorf("切换失败（%v），已恢复旧隧道 %s，但重新拉起旧隧道失败：%v（watchdog 会继续重试）", switchErr, file, err)
 			}
@@ -1004,11 +1169,22 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		return nil, fmt.Errorf("切换失败（%v），已恢复旧隧道 %s", switchErr, file)
 	}
 
-	quickRemove(n.Kind, n.Number)
+	if keepUnit {
+		// 隧道进程不动：不调 quickRemove，不删旧单元、不删旧日志、不删 .want。
+		// 只换绑定关系：删掉旧 dedicated 标记，新标记的内容写上旧单元名
+		// （quickBoundUnit），卡片/停止/重载/诊断/refresh 回调都按这个绑定
+		// 找到原来那个单元。旧单元文件里的 --url 端口本来就等于入站端口，
+		// 新入站沿用同一端口，流量直接走新协议。
+		_ = os.Remove(quickDedicatedPath(n.Kind, n.Number))
+		_ = writeFileAtomic(quickDedicatedPath(target, number), []byte(oldUnit), 0644)
+	} else {
+		// 旧隧道没在跑：走老路，拆掉旧单元、切完再拉新隧道（会换域名）。
+		quickRemove(n.Kind, n.Number)
+		_ = writeFileAtomic(quickDedicatedPath(target, number), nil, 0644)
+	}
 	_ = os.Remove(filepath.Join(lp.ConfDir, file))
 	_ = os.Remove(nodeURLFile(n))
 	_ = os.MkdirAll(lp.QuickDir, 0755)
-	_ = writeFileAtomic(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", target, number)), nil, 0644)
 	_ = writeFileAtomic(filepath.Join(lp.URLDir, fmt.Sprintf("%s-%d.txt", target, number)), nil, 0644)
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
@@ -1019,6 +1195,23 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	fresh, _, err := loadNode(newFile)
 	if err != nil {
 		return rollback(fmt.Errorf("读新入站失败：%v", err))
+	}
+	if keepUnit {
+		// 进程没动过，域名还在旧单元的日志里：短等几秒（刚重启完的极端
+		// 情况），拿不到就回滚——没有活域名可保，硬切只会留下一条死链接。
+		domain := quickDomainFromLog(filepath.Join(lp.QuickDir, oldUnit+".log"))
+		for i := 0; domain == "" && i < quickSwitchKeepUnitWaitTries; i++ {
+			time.Sleep(time.Second)
+			domain = quickDomainFromLog(filepath.Join(lp.QuickDir, oldUnit+".log"))
+		}
+		if domain == "" {
+			return rollback(fmt.Errorf("旧隧道在跑但日志里没有域名，无法保持原域名"))
+		}
+		if err := quickRefreshLink(fresh, domain); err != nil {
+			return rollback(err)
+		}
+		fresh.QuickDomain, fresh.QuickOn = domain, true
+		return fresh, nil
 	}
 	if wasActive {
 		if nn, err := quickStart(newFile); err != nil {
@@ -1095,7 +1288,6 @@ func listQuickTunnels() []quickInfo {
 			if !ok {
 				continue
 			}
-			unit := quickUnitName(kind, number)
 			dedicated := pathExists(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", kind, number)))
 			doc, err := readNodeDoc(name)
 			if err != nil {
@@ -1105,6 +1297,10 @@ func listQuickTunnels() []quickInfo {
 			if n == nil {
 				continue
 			}
+			// v1.5.30：单元按绑定来（quickUnitForNode），不是按 kind-number 现拼——
+			// 切换协议不重启隧道后，新入站（vless-xhttp-2）绑定的还是旧单元
+			// （cf-quick-vmess-ws-1），按默认名拼会以为单元不存在、显示已停止。
+			unit := quickUnitForNode(n)
 			domain, active, exists := quickTunnelState(unit)
 			if !dedicated && !(exists && n.Listen == "127.0.0.1") {
 				continue
@@ -1115,6 +1311,13 @@ func listQuickTunnels() []quickInfo {
 				Watchdog: watchdog, LastFail: quickReadFail(unit)}
 			byKey[key] = &qi
 		}
+	}
+	// v1.5.30：已被入站绑定的单元不再算孤儿——切换协议不重启隧道后，旧单元
+	// （cf-quick-vmess-ws-1）按 kind-number 解析出的 key（vmess-ws-1）不在
+	// byKey 里（新入站是 vless-xhttp-1），不加这个判断会被误标成孤儿行。
+	claimed := map[string]bool{}
+	for _, qi := range byKey {
+		claimed[qi.Unit] = true
 	}
 	// 2) 孤儿单元：扫单元目录，入站文件不在的补一条（标 Orphan）。
 	if entries, err := os.ReadDir(lp.QuickUnitDir); err == nil {
@@ -1137,6 +1340,9 @@ func listQuickTunnels() []quickInfo {
 			}
 			key := fmt.Sprintf("%s-%d", kind, num)
 			if _, ok := byKey[key]; ok {
+				continue
+			}
+			if claimed[unit] {
 				continue
 			}
 			domain, active, exists := quickTunnelState(unit)

@@ -477,7 +477,7 @@ func handleQuickLog(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
 			return
 		}
-		unit = quickUnitName(n.Kind, n.Number)
+		unit = quickUnitForNode(n)
 	}
 	if !strings.HasPrefix(unit, "cf-quick-") || strings.Contains(unit, "/") {
 		writeJSON(w, http.StatusOK, map[string]any{"error": "单元名不合法"})
@@ -510,10 +510,11 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		}
 		c.ok(map[string]any{"node": n})
 	case "restart":
-		// 重启就是再跑一次 quickStart（systemctl restart，换新域名），
-		// 与节点管理里“重启（换域名）”同款；单独一个动作名，操作日志里
-		// 才能分清用户点的是启动还是重启。
-		n, err := quickStart(body.File)
+		// 重启就是强制再跑一次启动（systemctl restart，换新域名），与节点
+		// 管理里“重启（换域名）”同款；单独一个动作名，操作日志里才能分清
+		// 用户点的是启动还是重启。v1.5.30：quickStart 现在是幂等的（在跑
+		// 就不重启），重启必须调 quickStartForce，否则点重启域名不变。
+		n, err := quickStartForce(body.File)
 		recordOp("cf隧道", body.File+" 重启", err)
 		if err != nil {
 			c.failNode(err)
@@ -558,7 +559,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 			c.failNode(err)
 			return
 		}
-		unit := quickUnitName(n.Kind, n.Number)
+		unit := quickUnitForNode(n)
 		dom, active, _ := quickTunnelState(unit)
 		c.ok(map[string]any{"domain": dom, "active": active, "reachable": quickTunnelProbe(dom)})
 	default:

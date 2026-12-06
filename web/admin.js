@@ -583,7 +583,7 @@ function openQuickSwitchBox(n){
   document.querySelectorAll('#qswbody [data-qsw]').forEach(b => {
     b.onclick = async () => {
       const target = b.dataset.qsw;
-      let tip = '把 cf 隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道会重启，域名会变，客户端要重新导入。';
+      let tip = '把 cf 隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道不重启，域名不变，链接按新协议重写，客户端重新导入新链接就能连上。';
       if(target.indexOf('xhttp') >= 0) tip += '\nXHTTP 类过真实隧道尚未验证，切后请实测。';
       if(!(await confirmBox(tip))) return;
       closeModal('qswbox');
@@ -819,7 +819,18 @@ function bindNodeSheet(n){
     toast(okText);
     openNodeSheet(file); loadNodes(true);
   };
-  if($('#nQuickStart')) $('#nQuickStart').onclick = () => quickCall('start', 'cf隧道已启动');
+  // v1.5.30：这个按钮在隧道在跑时文案是“重启（换域名）”，在跑时点它就是
+  // 强制重启换域名（action "restart"）；quickStart 现在是幂等的，在跑时
+  // 点 "start" 不会重启、不换域名，和按钮文案对不上，所以在跑时改调 restart。
+  // 没在跑时文案是“启动”，调幂等的 "start"。
+  if($('#nQuickStart')) $('#nQuickStart').onclick = async () => {
+    if(n.quick_on){
+      if(!(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;
+      quickCall('restart', 'cf隧道已重启');
+    } else {
+      quickCall('start', 'cf隧道已启动');
+    }
+  };
   if($('#nQuickStop')) $('#nQuickStop').onclick = async () => {
     if(!(await confirmBox('停止 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
     quickCall('stop', 'cf隧道已停止');
@@ -1918,11 +1929,13 @@ function renderSystem(){
 // 没有单元文件的隧道入站也列出来（已停止、还没有分配域名，行尾有启动按钮）；
 // 单元文件在、入站文件没了的孤儿单元标“入站已删除”，行尾只给停止（拆单元）与日志。
 // v1.5.29：改成和 sing-box / nginx / fanout 三张服务卡一样的扁平结构——
-// 每条隧道不再套带边框的 drow 小框，而是一行标题（种类-编号 + 运行标签）+
-// 一行灰色小字域名（独占整行）+ 失败原因红字 + 一行按钮；多条之间用细分隔线隔开。
-// 卡片标题行带总状态标签（任一隧道在跑就是“运行中”，否则“已停止”）。
-// 每条隧道行尾：启动/停止（按状态只显示一个）+ 重启 + 重载 + 日志 + 诊断；
-// 卡片底部：更新 cloudflared + 查看守护日志；一个隧道都没有时也显示底部按钮。
+// 每条隧道一行灰色小字（种类-编号 · 域名）+ 失败原因红字 + 一行按钮，
+// 多条之间用细分隔线隔开；卡片标题行带总状态标签（任一隧道在跑就是“运行中”，
+// 否则“已停止”）。每条隧道行尾：启动/停止（按状态只显示一个）+ 重启 + 重载
+// + 日志 + 诊断；卡片底部只有一个“更新”按钮；一个隧道都没有时也显示底部按钮。
+// v1.5.30：隧道行上不再放“运行中/已停止”标签（运行状态由按钮与标题行总状态
+// 标签体现），名字与域名合并到同一行灰色小字里；底部“更新 cloudflared”改名
+// “更新”，“查看守护日志”按钮删掉（后端 /api/quick/watchdog-log 接口留着）。
 function quickCardHTML(q){
   const list = q || [];
   const anyOn = list.some(t => t.active);
@@ -1933,17 +1946,15 @@ function quickCardHTML(q){
       : (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
         + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button><button data-quick="diag">诊断</button>';
     return '<div class="qitem" data-quick-file="' + esc(t.file) + '" data-quick-unit="' + esc(t.unit) + '"' + (orphan ? ' data-quick-orphan="1"' : '') + '>'
-      + '<div class="top"><span class="name">' + esc(t.kind + '-' + t.number) + '</span>'
-      + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
+      + '<div class="sub">' + esc(t.kind + '-' + t.number) + ' · ' + esc(t.domain || '还没有分配域名')
       + (orphan ? ' ' + tag('bad', '入站已删除') : '') + '</div>'
-      + '<div class="sub">' + esc(t.domain || '还没有分配域名') + '</div>'
       + (t.last_fail ? '<div class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</div>' : '')
       + '<div class="acts">' + btns + '</div></div>';
   }).join('');
   return '<div class="card"><div class="top"><span class="name">cf隧道</span>'
     + (list.length ? (anyOn ? tag('ok', '运行中') : tag('', '已停止')) : tag('', '还没有 cf 隧道')) + '</div>'
     + (list.length ? rows : '<div class="hintline">还没有 cf 隧道</div>')
-    + '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新 cloudflared</button><button data-quicklog="1">查看守护日志</button></div></div>';
+    + '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新</button></div></div>';
 }
 
 // ---- 系统页更新：fanout / sing-box / nginx ----
@@ -2131,17 +2142,11 @@ document.addEventListener('click', async e => {
   loadSystem();
 });
 
-// v1.5.28：cf隧道卡片上的按钮：启动 / 停止 / 重启 / 重载 / 日志 / 更新 cloudflared /
-// 看守护日志；点行进管理弹窗（孤儿行没有入站文件，不进弹窗）。
+// v1.5.28：cf隧道卡片上的按钮：启动 / 停止 / 重启 / 重载 / 日志 / 更新；
+// 点行进管理弹窗（孤儿行没有入站文件，不进弹窗）。
+// v1.5.30：卡片底部的“查看守护日志”按钮已删掉（后端 /api/quick/watchdog-log
+// 接口留着），这里的 data-quicklog 处理也一并删掉。
 document.addEventListener('click', async e => {
-  const logBtn = e.target.closest('[data-quicklog]');
-  if(logBtn){
-    const d = await api('/api/quick/watchdog-log');
-    $('#logtitle').textContent = '守护日志 · cf隧道';
-    $('#logtext').value = (d && d.log) || (d && d.error) || '（空）';
-    $('#logcopy').onclick = () => copy($('#logtext').value);
-    return openModal('logbox');
-  }
   const updBtn = e.target.closest('[data-qupdate]');
   if(updBtn){
     openUpdateModal('cloudflared');

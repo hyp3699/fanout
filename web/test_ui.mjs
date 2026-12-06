@@ -651,7 +651,10 @@ assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
 // v1.5.28：系统页 cf隧道卡片紧挨在 sing-box 卡片下面（不是全部服务卡之后），
 // 数据源是隧道入站：没有单元文件的也列出来；孤儿单元标“入站已删除”。
-// 每条隧道行尾：启动/停止 + 重启 + 重载 + 日志；卡片底部：更新 cloudflared + 查看守护日志。
+// 每条隧道行尾：启动/停止 + 重启 + 重载 + 日志；卡片底部只有一个“更新”按钮。
+// v1.5.30：隧道行上不再有“运行中/已停止”标签（状态由按钮与标题行总状态标签
+// 体现），名字与域名合并到同一行灰色小字里；底部按钮就叫“更新”，没有
+// “查看守护日志”按钮。
 ctx.sysState.quick = [
   { unit: 'cf-quick-vmess-ws-1', kind: 'vmess-ws', number: 1, file: 'vmess-ws-1.json', exists: true, active: true, domain: 'a.trycloudflare.com', port: 8101, watchdog: true, last_fail: '' },
   { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: false, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到 cf隧道域名' },
@@ -663,24 +666,28 @@ assert(qcHTML.includes('cf隧道'), '系统页有 cf隧道卡片');
 // 卡片在 sing-box 卡片正下方、nginx 卡片上面
 assert(qcHTML.indexOf('cf隧道') > qcHTML.indexOf('sing-box') && qcHTML.indexOf('cf隧道') < qcHTML.indexOf('nginx'), 'cf隧道卡片紧挨在 sing-box 卡片下面');
 assert(qcHTML.includes('vmess-ws-1') && qcHTML.includes('vless-xhttp-2') && qcHTML.includes('trojan-ws-3'), '隧道卡片列出种类-编号');
-assert(qcHTML.includes('运行中') && qcHTML.includes('已停止'), '隧道卡片显示运行/停止标签');
+assert(!qcHTML.includes('>已停止<'), '隧道行上不再有运行/停止标签（状态由按钮与标题行总状态标签体现）');
 assert(qcHTML.includes('a.trycloudflare.com') && qcHTML.includes('还没有分配域名'), '隧道卡片显示域名或未分配');
 assert(qcHTML.includes('45 秒内没拿到 cf隧道域名'), '隧道卡片显示最后失败原因');
 assert(qcHTML.includes('入站已删除'), '孤儿单元标入站已删除');
-// 六个按钮都在：行尾 启动/停止/重启/重载/日志 + 底部 更新 cloudflared/查看守护日志
+// 六个按钮都在：行尾 启动/停止/重启/重载/日志 + 底部 更新
 assert(qcHTML.includes('data-quick="start"') && qcHTML.includes('data-quick="stop"'), '隧道卡片有启动/停止按钮');
 assert(qcHTML.includes('data-quick="restart"') && qcHTML.includes('data-quick="reload"') && qcHTML.includes('data-quick="log"'), '隧道卡片有重启/重载/日志按钮');
-assert(qcHTML.includes('data-qupdate="1"') && qcHTML.includes('更新 cloudflared'), '隧道卡片底部有更新 cloudflared 按钮');
-assert(qcHTML.includes('查看守护日志'), '隧道卡片有查看守护日志按钮');
+assert(qcHTML.includes('<button data-qupdate="1">更新</button>'), '隧道卡片底部按钮就叫“更新”');
+assert(!qcHTML.includes('更新 cloudflared'), '底部按钮不再叫“更新 cloudflared”');
+assert(!qcHTML.includes('查看守护日志'), '卡片上不再有查看守护日志按钮');
 assert(qcHTML.includes('data-quick-file="vmess-ws-1.json"'), '隧道行带文件，点行能进管理弹窗');
 // 没有单元文件的隧道入站也列在卡片里，且有启动按钮
 assert(qcHTML.includes('data-quick-file="vless-xhttp-2.json"'), '没有单元文件的隧道入站也列在卡片里');
 assert(!qcHTML.includes('临时隧道'), '改名后系统页无“临时隧道”残留');
 // v1.5.29：卡片改成和三张服务卡一样的扁平结构——每条隧道不再套 drow 小框，
-// 而是标题行（种类-编号 + 运行标签）+ 灰色小字域名行（独占整行）+ 按钮行；
-// 多条之间用细分隔线隔开；卡片标题行带总状态标签；每行多个诊断按钮。
+// 而是灰色小字（种类-编号 · 域名）+ 按钮行；多条之间用细分隔线隔开；
+// 卡片标题行带总状态标签；每行多个诊断按钮。
+// v1.5.30：名字与域名在同一行灰色小字里（种类-编号 · 域名），没域名时写
+// “还没有分配域名”；隧道行上没有运行/停止标签。
 assert(!qcHTML.includes('drow'), 'cf隧道卡片不再用带边框的 drow 小框');
-assert(qcHTML.includes('<div class="sub">a.trycloudflare.com</div>'), '域名独占一行灰色小字，不再被按钮挤着换行');
+assert(qcHTML.includes('<div class="sub">vmess-ws-1 · a.trycloudflare.com</div>'), '名字与域名在同一行灰色小字里');
+assert(qcHTML.includes('<div class="sub">vless-xhttp-2 · 还没有分配域名</div>'), '没域名时小字写“还没有分配域名”');
 assert(qcHTML.includes('<span class="name">cf隧道</span>'), '卡片标题是 cf隧道');
 assert(qcHTML.includes('cf隧道</span><span class="badge ok">运行中</span>'), '卡片标题行带总状态标签（任一隧道在跑就是运行中）');
 assert((qcHTML.match(/data-quick="diag"/g) || []).length === 2, '每条非孤儿隧道行都有诊断按钮（孤儿行没有）');
@@ -689,7 +696,7 @@ assert(qcHTML.includes('class="qitem"'), '隧道行用 qitem，多条之间用�
 ctx.sysState.quick = [];
 ctx.renderSystem();
 assert(el('#services').innerHTML.includes('还没有 cf 隧道'), '没有隧道时卡片显示还没有 cf 隧道');
-assert(el('#services').innerHTML.includes('更新 cloudflared') && el('#services').innerHTML.includes('查看守护日志'), '没有隧道时卡片底部按钮还在');
+assert(el('#services').innerHTML.includes('<button data-qupdate="1">更新</button>') && !el('#services').innerHTML.includes('查看守护日志'), '没有隧道时卡片底部“更新”按钮还在、没有查看守护日志');
 // v1.5.29：切换成功但返回里没有新节点时，不再重新打开已被删掉的旧文件，
 // 而是刷新列表、按 target + 最新编号打开新文件。
 responses['api/quick/action'] = { ok: true };
