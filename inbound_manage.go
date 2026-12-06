@@ -34,8 +34,8 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 	"xhttp-udp-tls": {"XHTTP UDP TLS", "需要域名证书，支持 CDN / 隧道"},
 	"vless-tcp-tls": {"VLESS TCP TLS", "需要域名证书"},
 	"naiveproxy":    {"Naiveproxy", "需要域名证书"},
-	"vmess-ws":      {"VMess WS", "可加 CDN / 固定隧道 / 临时隧道"},
-	"vless-ws":      {"VLESS WS", "可加 CDN / 固定隧道 / 临时隧道"},
+	"vmess-ws":      {"VMess WS", "可加 CDN / 固定隧道 / cf隧道"},
+	"vless-ws":      {"VLESS WS", "可加 CDN / 固定隧道 / cf隧道"},
 	// v1.5.17 组合式添加入站新增的类型
 	"vless-tcp":              {"VLESS TCP", "明文 TCP"},
 	"vless-http":             {"VLESS HTTP", "明文 HTTP"},
@@ -73,9 +73,9 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 
 func nodeKindOptions() []nodeKindOption {
 	out := make([]nodeKindOption, 0, len(nodeKinds)+1)
-	// 脚本「添加入站」的第 15 项：专用临时隧道（VMess WS 127.0.0.1:8101 + trycloudflare）
+	// 脚本「添加入站」的第 15 项：专用 cf 隧道（VMess WS 127.0.0.1:8101 + trycloudflare）
 	out = append(out, nodeKindOption{Kind: quickKindAlias,
-		Label: "CF 临时隧道（VMess WS）", Proto: "vmess", TLS: "none", Net: "tcp",
+		Label: "cf隧道（VMess WS）", Proto: "vmess", TLS: "none", Net: "tcp",
 		Note: "建 127.0.0.1:8101 的入站并立刻开 trycloudflare 隧道，域名每次重启都会变"})
 	for _, k := range nodeKinds {
 		info := nodeKindInfos[k]
@@ -427,7 +427,7 @@ func handleNodeEnc(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"ok": true})
 }
 
-// handleQuickList 临时隧道列表。
+// handleQuickList cf 隧道列表。
 func handleQuickList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
@@ -436,7 +436,7 @@ func handleQuickList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"quick": listQuickTunnels()})
 }
 
-// handleQuickWatchdogLog 读临时隧道守护日志（watchdog.log，最后 200 行）。
+// handleQuickWatchdogLog 读 cf 隧道守护日志（watchdog.log，最后 200 行）。
 // 面板里要能看到 watchdog 每次拉起隧道的原因，否则“自动恢复”了用户也不知道。
 func handleQuickWatchdogLog(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -455,7 +455,30 @@ func handleQuickWatchdogLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"log": strings.Join(lines, "\n")})
 }
 
-// handleQuickAction 临时隧道的启停 / 换域名 / 重置凭据 / 切协议。
+// handleQuickLog 读一条 cf 隧道的 cloudflared 日志尾巴（最后 200 行）。
+// v1.5.28 卡片上的“日志”按钮用。?unit=<单元名> 或 ?file=<入站文件>。
+func handleQuickLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
+		return
+	}
+	unit := r.URL.Query().Get("unit")
+	if unit == "" {
+		n, _, err := loadNode(r.URL.Query().Get("file"))
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+			return
+		}
+		unit = quickUnitName(n.Kind, n.Number)
+	}
+	if !strings.HasPrefix(unit, "cf-quick-") || strings.Contains(unit, "/") {
+		writeJSON(w, http.StatusOK, map[string]any{"error": "单元名不合法"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"log": quickReadLogTail(unit, 200)})
+}
+
+// handleQuickAction cf 隧道的启停 / 重启 / 重载 / 换域名 / 重置凭据 / 切协议。
 func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -472,15 +495,34 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 	switch body.Action {
 	case "start", "reset_domain":
 		n, err := quickStart(body.File)
-		recordOp("临时隧道", body.File+" "+body.Action, err)
+		recordOp("cf隧道", body.File+" "+body.Action, err)
 		if err != nil {
 			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 			return
 		}
 		c.ok(map[string]any{"node": n})
+	case "restart":
+		// 重启就是再跑一次 quickStart（systemctl restart，换新域名），
+		// 与节点管理里“重启（换域名）”同款；单独一个动作名，操作日志里
+		// 才能分清用户点的是启动还是重启。
+		n, err := quickStart(body.File)
+		recordOp("cf隧道", body.File+" 重启", err)
+		if err != nil {
+			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			return
+		}
+		c.ok(map[string]any{"node": n})
+	case "reload":
+		dom, err := quickReload(body.File)
+		recordOp("cf隧道", body.File+" 重载", err)
+		if err != nil {
+			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+			return
+		}
+		c.ok(map[string]any{"domain": dom})
 	case "stop":
 		err := quickStop(body.File)
-		recordOp("临时隧道", body.File+" 停止", err)
+		recordOp("cf隧道", body.File+" 停止", err)
 		if err != nil {
 			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 			return
@@ -488,7 +530,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		c.ok(nil)
 	case "reset_creds":
 		id, path, err := quickResetCreds(body.File)
-		recordOp("临时隧道", body.File+" 重置凭据", err)
+		recordOp("cf隧道", body.File+" 重置凭据", err)
 		if err != nil {
 			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 			return
@@ -496,7 +538,7 @@ func handleQuickAction(w http.ResponseWriter, r *http.Request) {
 		c.ok(map[string]any{"uuid": id, "path": path})
 	case "switch":
 		n, err := quickSwitchProtocol(body.File, body.Target)
-		recordOp("临时隧道", body.File+" 切换协议", err)
+		recordOp("cf隧道", body.File+" 切换协议", err)
 		if err != nil {
 			c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 			return

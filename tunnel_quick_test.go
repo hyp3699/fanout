@@ -412,12 +412,12 @@ func TestQuickStartAcceptsSevenKinds(t *testing.T) {
 		file := kind + "-1.json"
 		writeTestNode(t, lp, file, `{"inbounds":[{"type":"vless","tag":"`+kind+`-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
 		_, err := quickStart(file)
-		if err == nil || strings.Contains(err.Error(), "不支持临时隧道") {
+		if err == nil || strings.Contains(err.Error(), "不支持 cf隧道") {
 			t.Errorf("%s 应该通过类型检查: %v", kind, err)
 		}
 	}
 	writeTestNode(t, lp, "trojan-tcp-1.json", `{"inbounds":[{"type":"trojan","tag":"trojan-tcp-1","listen":"::","listen_port":8101,"users":[{"name":"u1","password":"x"}]}]}`)
-	if _, err := quickStart("trojan-tcp-1.json"); err == nil || !strings.Contains(err.Error(), "不支持临时隧道") {
+	if _, err := quickStart("trojan-tcp-1.json"); err == nil || !strings.Contains(err.Error(), "不支持 cf隧道") {
 		t.Errorf("trojan-tcp 应该在类型检查被拒: %v", err)
 	}
 }
@@ -707,7 +707,7 @@ func TestQuickSwitchRollbackOnStartFailure(t *testing.T) {
 	if !fake.has("systemctl enable cf-quick-vmess-ws-1") {
 		t.Error("旧隧道单元应该保持启用")
 	}
-	if fail := quickReadFail("cf-quick-vmess-ws-1"); !strings.Contains(fail, "没拿到临时隧道域名") {
+	if fail := quickReadFail("cf-quick-vmess-ws-1"); !strings.Contains(fail, "没拿到 cf隧道域名") {
 		t.Errorf("旧隧道拿不到域名的原因应该记下来: %q", fail)
 	}
 }
@@ -771,7 +771,7 @@ func TestQuickStartTimeoutKeepsEnabledAndRecordsFail(t *testing.T) {
 		[]byte("Requesting new quick Tunnel on trycloudflare.com...\n"), 0644)
 	if _, err := quickStart("vmess-ws-1.json"); err == nil {
 		t.Fatal("拿不到域名时应该报错")
-	} else if !strings.Contains(err.Error(), "没拿到临时隧道域名") {
+	} else if !strings.Contains(err.Error(), "没拿到 cf隧道域名") {
 		t.Errorf("报错应该说清是没拿到域名: %v", err)
 	}
 	if !fake.has("systemctl enable cf-quick-vmess-ws-1") {
@@ -783,7 +783,7 @@ func TestQuickStartTimeoutKeepsEnabledAndRecordsFail(t *testing.T) {
 	if !fake.has("systemctl enable --now cf-quick-watchdog.timer") {
 		t.Error("失败后 watchdog 定时器应该开着")
 	}
-	if fail := quickReadFail("cf-quick-vmess-ws-1"); !strings.Contains(fail, "没拿到临时隧道域名") {
+	if fail := quickReadFail("cf-quick-vmess-ws-1"); !strings.Contains(fail, "没拿到 cf隧道域名") {
 		t.Errorf("失败原因应该记下来: %q", fail)
 	}
 	// 有域名时能起来，失败记录清掉。
@@ -845,7 +845,7 @@ func TestQuickWatchdogRevivesWantedTunnel(t *testing.T) {
 // 系统页隧道卡片与节点弹窗都从这里读。
 func TestQuickListIncludesLastFail(t *testing.T) {
 	_, _, _ = setupQuickVmessWS(t)
-	quickRecordFail("cf-quick-vmess-ws-1", "45 秒内没拿到临时隧道域名")
+	quickRecordFail("cf-quick-vmess-ws-1", "45 秒内没拿到 cf隧道域名")
 	found := false
 	for _, q := range listQuickTunnels() {
 		if q.Unit != "cf-quick-vmess-ws-1" {
@@ -855,7 +855,7 @@ func TestQuickListIncludesLastFail(t *testing.T) {
 		if q.Kind != "vmess-ws" || q.Number != 1 || q.File != "vmess-ws-1.json" || !q.Exists {
 			t.Errorf("隧道行不对: %+v", q)
 		}
-		if !strings.Contains(q.LastFail, "没拿到临时隧道域名") {
+		if !strings.Contains(q.LastFail, "没拿到 cf隧道域名") {
 			t.Errorf("隧道行应该带最后失败原因: %+v", q)
 		}
 	}
@@ -1013,5 +1013,136 @@ func TestQuickSwitchRollbackLiveConnect(t *testing.T) {
 	v1523StartRun(t, bin, cli, mixedPort)
 	if body, err := v1523HTTPViaMixed(mixedPort, target.URL); err != nil || body != "QT-OK" {
 		t.Fatalf("回滚后的 vmess-ws 本地直连不通：body=%q err=%v", body, err)
+	}
+}
+
+// ---- v1.5.28：cf隧道卡片改列隧道入站，不只列单元文件 ----
+
+// TestQuickListIncludesInboundWithoutUnit：没有单元文件的隧道入站也要列出来
+// （v1.5.27 只扫单元文件，切换失败后新入站没建出单元，卡片就是空的）。
+func TestQuickListIncludesInboundWithoutUnit(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	// 模拟用户现场：切换失败后单元文件和日志都没建出来，只剩入站 + dedicated 标记。
+	_ = os.Remove(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service"))
+	_ = os.Remove(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"))
+	found := false
+	for _, q := range listQuickTunnels() {
+		if q.File != "vmess-ws-1.json" {
+			continue
+		}
+		found = true
+		if q.Exists || q.Active {
+			t.Errorf("没有单元文件的隧道应显示未建出/已停止: %+v", q)
+		}
+		if q.Domain != "" {
+			t.Errorf("没有日志就不该有域名: %+v", q)
+		}
+		if q.Orphan {
+			t.Errorf("入站还在就不该标孤儿: %+v", q)
+		}
+		if q.Port != 8101 {
+			t.Errorf("端口应为 8101: %+v", q)
+		}
+	}
+	if !found {
+		t.Error("没有单元文件的隧道入站也应列在卡片里")
+	}
+}
+
+// TestQuickListIncludesOrphanUnit：单元文件在、入站文件没了的孤儿单元也要列出。
+func TestQuickListIncludesOrphanUnit(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	_ = os.Remove(filepath.Join(lp.ConfDir, "vmess-ws-1.json"))
+	found := false
+	for _, q := range listQuickTunnels() {
+		if q.Unit != "cf-quick-vmess-ws-1" {
+			continue
+		}
+		found = true
+		if !q.Orphan {
+			t.Errorf("入站没了的单元应标孤儿: %+v", q)
+		}
+		if !q.Exists {
+			t.Errorf("孤儿单元文件还在，应显示存在: %+v", q)
+		}
+	}
+	if !found {
+		t.Error("孤儿单元不应被静默丢掉")
+	}
+}
+
+// TestQuickReload：重载不重启隧道，只重读日志里的域名并刷新链接与订阅。
+func TestQuickReload(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	dom, err := quickReload("vmess-ws-1.json")
+	if err != nil {
+		t.Fatalf("重载失败: %v", err)
+	}
+	if !strings.Contains(dom, "trycloudflare.com") {
+		t.Errorf("重载应返回日志里的域名，实际 %q", dom)
+	}
+	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vmess-ws-1.txt"))
+	vm, ok := decodeVmess(firstLinkLine(string(linkBlob)))
+	if !ok {
+		t.Fatalf("重载后 vmess 链接解不开: %s", linkBlob)
+	}
+	if str(vm["sni"]) != "qt-test.trycloudflare.com" {
+		t.Errorf("重载后链接应刷新成日志里的域名，实际 sni=%v", vm["sni"])
+	}
+}
+
+// TestQuickReloadNotRunning：隧道没在跑时重载直接报错，不瞎等。
+func TestQuickReloadNotRunning(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	_ = os.Remove(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service"))
+	if _, err := quickReload("vmess-ws-1.json"); err == nil || !strings.Contains(err.Error(), "未运行") {
+		t.Errorf("隧道未运行时重载应报未运行，实际 %v", err)
+	}
+}
+
+// TestQuickReloadNoDomain：单元在跑但日志里还没有域名时报错，不等 40 秒。
+func TestQuickReloadNoDomain(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	_ = os.WriteFile(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"),
+		[]byte("INF | Requesting new quick Tunnel...\n"), 0644)
+	oldTries := quickReloadWaitTries
+	quickReloadWaitTries = 1
+	t.Cleanup(func() { quickReloadWaitTries = oldTries })
+	if _, err := quickReload("vmess-ws-1.json"); err == nil || !strings.Contains(err.Error(), "还没有 cf隧道域名") {
+		t.Errorf("日志里没域名时重载应报错，实际 %v", err)
+	}
+}
+
+// TestQuickStopOrphan：入站文件没了的孤儿单元，点停止应拆掉单元、清标记。
+func TestQuickStopOrphan(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	_ = os.Remove(filepath.Join(lp.ConfDir, "vmess-ws-1.json"))
+	if err := quickStop("vmess-ws-1.json"); err != nil {
+		t.Fatalf("停孤儿单元失败: %v", err)
+	}
+	if pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-vmess-ws-1.service")) {
+		t.Error("孤儿单元文件应该被拆掉")
+	}
+	if pathExists(filepath.Join(lp.QuickDir, "vmess-ws-1.dedicated")) {
+		t.Error("孤儿 dedicated 标记应该被清掉")
+	}
+	if pathExists(quickWantFile("cf-quick-vmess-ws-1")) {
+		t.Error("孤儿 .want 标记应该被清掉")
+	}
+}
+
+// TestQuickReadLogTail：读隧道日志尾巴，没有日志返回空。
+func TestQuickReadLogTail(t *testing.T) {
+	lp, _, _ := setupQuickVmessWS(t)
+	got := quickReadLogTail("cf-quick-vmess-ws-1", 200)
+	if !strings.Contains(got, "trycloudflare.com") {
+		t.Errorf("日志尾巴应含域名，实际 %q", got)
+	}
+	_ = os.Remove(filepath.Join(lp.QuickDir, "cf-quick-vmess-ws-1.log"))
+	if got := quickReadLogTail("cf-quick-vmess-ws-1", 200); got != "" {
+		t.Errorf("没有日志应返回空，实际 %q", got)
+	}
+	if got := quickReadLogTail("../escape", 200); got != "" {
+		t.Errorf("非法单元名应返回空，实际 %q", got)
 	}
 }

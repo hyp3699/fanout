@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,11 @@ func quickTunnelState(unit string) (string, bool, bool) {
 	exists := quickUnitExists(unit)
 	domain := quickDomainFromLog(filepath.Join(lp.QuickDir, unit+".log"))
 	active := false
-	if exists && detectService(unit) == "systemd" {
+	// 用 systemdAvailable() 而不用 detectService(unit)：单元文件就在
+	// /etc/systemd/system 里，quickStart 写单元前已经要求 systemd 在跑，
+	// 文件在 + systemd 在跑就够了；detectService 还要真跑一次
+	// `systemctl cat`，单测里桩不掉，active 永远是 false。
+	if exists && systemdAvailable() {
 		if out, err := adminExec("systemctl", "is-active", unit); err == nil {
 			active = strings.TrimSpace(out) == "active"
 		}
@@ -407,10 +412,10 @@ func quickStart(file string) (*node, error) {
 	switch n.Kind {
 	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls":
 	default:
-		return nil, fmt.Errorf("%s 类型的入站不支持临时隧道（只支持 WS / XHTTP 类）", n.Kind)
+		return nil, fmt.Errorf("%s 类型的入站不支持 cf隧道（只支持 WS / XHTTP 类）", n.Kind)
 	}
 	if !systemdAvailable() {
-		return nil, fmt.Errorf("临时隧道目前只支持 systemd 系统")
+		return nil, fmt.Errorf("cf隧道目前只支持 systemd 系统")
 	}
 	unit := quickUnitName(n.Kind, n.Number)
 	if err := quickInstallCloudflared(); err != nil {
@@ -426,7 +431,7 @@ func quickStart(file string) (*node, error) {
 	_ = writeFileAtomic(quickWantFile(unit), nil, 0644)
 	_, _ = adminExec("systemctl", "enable", unit)
 	if out, err := adminExec("systemctl", "restart", unit); err != nil {
-		err = fmt.Errorf("启动临时隧道失败：%s", trimOut(out))
+		err = fmt.Errorf("启动 cf隧道失败：%s", trimOut(out))
 		quickRecordFail(unit, err.Error())
 		return nil, err
 	}
@@ -443,7 +448,7 @@ func quickStart(file string) (*node, error) {
 		time.Sleep(time.Second)
 	}
 	if domain == "" {
-		err := fmt.Errorf("%d 秒内没拿到临时隧道域名，日志：%s", int(quickStartWait.Seconds()), filepath.Join(lp.QuickDir, unit+".log"))
+		err := fmt.Errorf("%d 秒内没拿到 cf隧道域名，日志：%s", int(quickStartWait.Seconds()), filepath.Join(lp.QuickDir, unit+".log"))
 		// 失败也要保持启用状态：单元已 enable、.want 标记还在，watchdog
 		// 会接手重试，不会一直停着。
 		quickRecordFail(unit, err.Error())
@@ -463,6 +468,12 @@ func quickStart(file string) (*node, error) {
 func quickStop(file string) error {
 	n, _, err := loadNode(file)
 	if err != nil {
+		// 入站文件已删的孤儿单元：按文件名拆类型/编号，直接拆单元、
+		// 清标记，不留一个指着已删入站的 cloudflared 在跑。
+		if kind, number, ok := splitNodeFile(file); ok {
+			quickRemove(kind, number)
+			return nil
+		}
 		return err
 	}
 	unit := quickUnitName(n.Kind, n.Number)
@@ -478,6 +489,61 @@ func quickStop(file string) error {
 	_ = refreshUserSubs()
 	quickSyncWatchdog()
 	return nil
+}
+
+// quickReloadWaitTries 是重载时等日志里出现域名的轮询次数（每次 1 秒）。
+// 单测里改小，免得真等 10 秒。
+var quickReloadWaitTries = 10
+
+// quickReload 重载一条 cf 隧道：不重启隧道进程，只重读当前日志里的域名，
+// 刷新链接与订阅。隧道没在跑、日志里还没有域名时不瞎等，直接报错让界面
+// 重新检查一次状态并显示结果（v1.5.28 卡片上的“重载”按钮）。
+// 成功返回当前域名。
+func quickReload(file string) (string, error) {
+	n, _, err := loadNode(file)
+	if err != nil {
+		return "", err
+	}
+	unit := quickUnitName(n.Kind, n.Number)
+	lp := panelPaths()
+	dom, active, exists := quickTunnelState(unit)
+	if !exists || !active {
+		return "", fmt.Errorf("cf隧道未运行，先点启动")
+	}
+	if dom == "" {
+		// 刚重启完、域名还没写进日志时短等几秒，别让用户反复点。
+		for i := 0; i < quickReloadWaitTries; i++ {
+			time.Sleep(time.Second)
+			if d := quickDomainFromLog(filepath.Join(lp.QuickDir, unit+".log")); d != "" {
+				dom = d
+				break
+			}
+		}
+	}
+	if dom == "" {
+		return "", fmt.Errorf("日志里还没有 cf隧道域名，稍后再点重载")
+	}
+	if err := quickRefreshLink(n, dom); err != nil {
+		return "", err
+	}
+	return dom, nil
+}
+
+// quickReadLogTail 读某条 cf 隧道的 cloudflared 日志尾巴（最后 n 行原样，
+// 不截断）；没有日志返回 ""。
+func quickReadLogTail(unit string, n int) string {
+	if unit == "" || strings.Contains(unit, "/") {
+		return ""
+	}
+	blob, err := os.ReadFile(filepath.Join(panelPaths().QuickDir, unit+".log"))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(blob), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // quickRemove 彻底删掉隧道单元（删入站 / 切协议时用）。
@@ -520,7 +586,7 @@ func quickRefreshUnit(unit string) int {
 		time.Sleep(time.Second)
 	}
 	if domain == "" {
-		msg := fmt.Sprintf("%s %d 秒内没等到临时隧道域名", unit, quickDomainWaitTries)
+		msg := fmt.Sprintf("%s %d 秒内没等到 cf隧道域名", unit, quickDomainWaitTries)
 		fmt.Fprintln(os.Stderr, msg)
 		quickRecordFail(unit, msg)
 		return 1
@@ -628,7 +694,7 @@ func quickRefreshLink(n *node, domain string) error {
 		link = fmt.Sprintf("trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
 			password, host, domain, domain, path, eq)
 	default:
-		return fmt.Errorf("%s 不支持临时隧道链接", n.Kind)
+		return fmt.Errorf("%s 不支持 cf隧道链接", n.Kind)
 	}
 
 	urlFile := nodeURLFile(n)
@@ -794,10 +860,10 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		return nil, err
 	}
 	if !isQuickKind(n.Kind) {
-		return nil, fmt.Errorf("只有 WS / XHTTP 类临时隧道能切换协议")
+		return nil, fmt.Errorf("只有 WS / XHTTP 类 cf隧道能切换协议")
 	}
 	if !isQuickDedicated(n) {
-		return nil, fmt.Errorf("这不是临时隧道专用入站")
+		return nil, fmt.Errorf("这不是 cf隧道专用入站")
 	}
 	if target == "" {
 		// 老按钮的默认行为：VLESS WS 与 VMess WS 互切。
@@ -808,7 +874,7 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		}
 	}
 	if !isQuickKind(target) {
-		return nil, fmt.Errorf("只能切到临时隧道支持的协议：%s", strings.Join(quickKinds, "、"))
+		return nil, fmt.Errorf("只能切到 cf隧道支持的协议：%s", strings.Join(quickKinds, "、"))
 	}
 	if target == n.Kind {
 		return nil, fmt.Errorf("已经是 %s 了", target)
@@ -959,7 +1025,7 @@ func quickUnitActive(unit string) bool {
 	return false
 }
 
-// quickInfo 是界面上的临时隧道一行。
+// quickInfo 是界面上的 cf 隧道一行。
 type quickInfo struct {
 	Unit     string `json:"unit"`
 	Kind     string `json:"kind"`
@@ -970,49 +1036,104 @@ type quickInfo struct {
 	Domain   string `json:"domain"`
 	Port     int    `json:"port"`
 	Watchdog bool   `json:"watchdog"`
+	// Orphan 是孤儿单元：单元文件还在，但对应入站文件已被删（入站删了、
+	// 单元没拆干净）。照样列出来，别静默丢掉；行尾只给停止（拆单元）与日志。
+	Orphan bool `json:"orphan,omitempty"`
 	// LastFail 是最后一次启动失败的原因（.lastfail 文件内容，第一行是时间，
 	// 第二行是原因，后面是 cloudflared 日志尾巴）；没有失败时为空。
 	LastFail string `json:"last_fail,omitempty"`
 }
 
-// listQuickTunnels 列出所有 cf-quick-* 单元。
+// listQuickTunnels 列出所有 cf 隧道。
+//
+// v1.5.28：数据源改成隧道入站，不再只扫单元文件。v1.5.27 只扫 QuickUnitDir 里
+// 的 cf-quick-*.service，切换失败后新入站的单元文件根本没建出来（quickStart
+// 没走到 quickWriteUnit），列表就是空的——卡片只认“单元文件”，不认“隧道入站”，
+// 所以用户明明有个 vless-xhttp-2，卡片却显示“还没有临时隧道”。
+// 现在以 dedicated 标记（QuickDir 里 *.dedicated，createNode 写）或
+// “只听 127.0.0.1 且有隧道单元”（老安装没标记时的回退，与 fillNodeRuntime
+// 同款判断）为准，从配置目录里找出隧道入站，逐个拼单元状态；没有单元文件
+// 的也列出来（Exists=false、已停止、还没有分配域名，行尾有启动按钮）。
+// 单元文件存在但对应入站已被删的孤儿单元也列出（Orphan=true），不要静默丢掉。
+// 只读入站文件，不跑 fillNodeRuntime（那里面调 nft，隧道启动路径上不该碰）。
 func listQuickTunnels() []quickInfo {
 	lp := panelPaths()
-	entries, err := os.ReadDir(lp.QuickUnitDir)
-	if err != nil {
-		return nil
-	}
 	watchdog := false
 	if out, err := adminExec("systemctl", "is-active", "cf-quick-watchdog.timer"); err == nil {
 		watchdog = strings.TrimSpace(out) == "active"
 	}
-	var out []quickInfo
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "cf-quick-") || !strings.HasSuffix(name, ".service") ||
-			strings.Contains(name, "watchdog") {
-			continue
+	byKey := map[string]*quickInfo{}
+	// 1) 隧道入站：扫配置目录。
+	if entries, err := os.ReadDir(lp.ConfDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !knownNodeFile(name) {
+				continue
+			}
+			kind, number, ok := splitNodeFile(name)
+			if !ok {
+				continue
+			}
+			unit := quickUnitName(kind, number)
+			dedicated := pathExists(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", kind, number)))
+			doc, err := readNodeDoc(name)
+			if err != nil {
+				continue
+			}
+			n := describeNode(name, doc)
+			if n == nil {
+				continue
+			}
+			domain, active, exists := quickTunnelState(unit)
+			if !dedicated && !(exists && n.Listen == "127.0.0.1") {
+				continue
+			}
+			key := fmt.Sprintf("%s-%d", kind, number)
+			qi := quickInfo{Unit: unit, Kind: kind, Number: number, File: name,
+				Exists: exists, Active: active, Domain: domain, Port: n.Port,
+				Watchdog: watchdog, LastFail: quickReadFail(unit)}
+			byKey[key] = &qi
 		}
-		unit := strings.TrimSuffix(name, ".service")
-		rest := strings.TrimPrefix(unit, "cf-quick-")
-		i := strings.LastIndex(rest, "-")
-		if i <= 0 {
-			continue
-		}
-		kind := rest[:i]
-		num, err := strconv.Atoi(rest[i+1:])
-		if err != nil {
-			continue
-		}
-		domain, active, exists := quickTunnelState(unit)
-		qi := quickInfo{Unit: unit, Kind: kind, Number: num,
-			File: fmt.Sprintf("%s-%d.json", kind, num), Exists: exists, Active: active,
-			Domain: domain, Watchdog: watchdog, LastFail: quickReadFail(unit)}
-		if n, _, err := loadNode(qi.File); err == nil {
-			qi.Port = n.Port
-		}
-		out = append(out, qi)
 	}
+	// 2) 孤儿单元：扫单元目录，入站文件不在的补一条（标 Orphan）。
+	if entries, err := os.ReadDir(lp.QuickUnitDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, "cf-quick-") || !strings.HasSuffix(name, ".service") ||
+				strings.Contains(name, "watchdog") {
+				continue
+			}
+			unit := strings.TrimSuffix(name, ".service")
+			rest := strings.TrimPrefix(unit, "cf-quick-")
+			i := strings.LastIndex(rest, "-")
+			if i <= 0 {
+				continue
+			}
+			kind := rest[:i]
+			num, err := strconv.Atoi(rest[i+1:])
+			if err != nil {
+				continue
+			}
+			key := fmt.Sprintf("%s-%d", kind, num)
+			if _, ok := byKey[key]; ok {
+				continue
+			}
+			domain, active, exists := quickTunnelState(unit)
+			byKey[key] = &quickInfo{Unit: unit, Kind: kind, Number: num,
+				File: fmt.Sprintf("%s-%d.json", kind, num), Exists: exists, Active: active,
+				Domain: domain, Watchdog: watchdog, LastFail: quickReadFail(unit), Orphan: true}
+		}
+	}
+	out := make([]quickInfo, 0, len(byKey))
+	for _, qi := range byKey {
+		out = append(out, *qi)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Number < out[j].Number
+	})
 	return out
 }
 

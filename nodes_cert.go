@@ -81,7 +81,7 @@ func nodeCertEligibility(n *node) (bool, string) {
 		return false, "Reality 入站不用证书文件"
 	}
 	if n.Quick {
-		return false, "临时隧道入站不支持更换证书"
+		return false, "cf隧道入站不支持更换证书"
 	}
 	if n.TLS && n.CertPath != "" {
 		return true, ""
@@ -294,7 +294,7 @@ func unbindNodeCert(file string) (*node, error) {
 		return nil, fmt.Errorf("Reality 入站不用证书文件")
 	}
 	if n.Quick {
-		return nil, fmt.Errorf("临时隧道入站不支持更换证书")
+		return nil, fmt.Errorf("cf隧道入站不支持更换证书")
 	}
 	if n.CertPath == "" && !n.TLS {
 		return nil, fmt.Errorf("该入站当前没有绑定证书")

@@ -130,15 +130,15 @@ const nodeHTML = el('#nodes').innerHTML;
 assert(nodeHTML.includes('vless-reality-1'), '节点卡片显示 tag');
 assert(nodeHTML.includes('TCP 已放行'), '节点卡片显示端口放行状态');
 assert(nodeHTML.includes('UDP 未放行'), 'hy2 未放行时标红');
-assert(el('#quicknodes').innerHTML.includes('隧道运行中'), '临时隧道标记');
+assert(el('#quicknodes').innerHTML.includes('隧道运行中'), 'cf隧道标记');
 assert(nodeHTML.includes('CDN'), 'CDN 标记');
-assert(el('#ncount').textContent.includes('2'), '节点数量统计（临时隧道不计入普通节点）');
+assert(el('#ncount').textContent.includes('2'), '节点数量统计（cf隧道不计入普通节点）');
 const qSheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[2], '{}');
-assert(qSheet.includes('临时隧道') && !qSheet.includes('修改端口') && !qSheet.includes('开启 CDN'), '临时隧道面板只放隧道相关');
+assert(qSheet.includes('cf隧道') && !qSheet.includes('临时隧道') && !qSheet.includes('修改端口') && !qSheet.includes('开启 CDN'), 'cf隧道面板只放隧道相关，改名后无“临时隧道”残留');
 const rSheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
-assert(!rSheet.includes('nQuickStart'), '普通节点面板里没有临时隧道');
-assert(el('#qcount').textContent.includes('1'), '临时隧道单独一栏');
-assert(!el('#nodes').innerHTML.includes('a.trycloudflare.com') && el('#quicknodes').innerHTML.includes('a.trycloudflare.com'), '临时隧道不混在普通节点里');
+assert(!rSheet.includes('nQuickStart'), '普通节点面板里没有 cf隧道');
+assert(el('#qcount').textContent.includes('1'), 'cf隧道单独一栏');
+assert(!el('#nodes').innerHTML.includes('a.trycloudflare.com') && el('#quicknodes').innerHTML.includes('a.trycloudflare.com'), 'cf隧道不混在普通节点里');
 
 // ---- 后端详情面板 ----
 const sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
@@ -175,30 +175,30 @@ assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
 wsNode.enc_on = true;
 assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
 
-// ---- v1.5.26：临时隧道 7 种协议 + 切换协议弹窗 + 加密按钮 + 更新弹窗改小 ----
+// ---- v1.5.26：cf隧道 7 种协议 + 切换协议弹窗 + 加密按钮 + 更新弹窗改小 ----
 // 切换协议弹窗列 7 种，当前协议标出、不可点
 const qswHtml = ctx.quickSwitchBoxHTML({ kind: 'vless-xhttp', tag: 'vless-xhttp-1' });
 for (const k of ctx.quickKinds) assert(qswHtml.includes(k), '切换协议弹窗列出 ' + k);
 assert(qswHtml.includes('data-qsw="vless-xhttp" disabled'), '切换协议弹窗里当前协议不可点');
 assert(!qswHtml.includes('data-qsw="vless-ws" disabled'), '切换协议弹窗里非当前协议可点');
-// 临时隧道面板：切换协议按钮 + VLESS 才有加密按钮
+// cf隧道面板：切换协议按钮 + VLESS 才有加密按钮
 const qVless = Object.assign({}, wsNode, { file: 'vless-xhttp-1.json', kind: 'vless-xhttp', tag: 'vless-xhttp-1', protocol: 'vless', quick: true, quick_on: true, quick_domain: 'a.trycloudflare.com', enc_on: false });
 const qVlessSheet = ctx.nodeSheetHTML(qVless, '{}');
-assert(qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('切换协议'), '临时隧道面板有切换协议按钮');
-assert(qVlessSheet.includes('nEncToggle') && qVlessSheet.includes('开启 VLESS 加密'), 'VLESS 临时隧道入站的切换协议按钮右边有开启加密按钮');
+assert(qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('切换协议'), 'cf隧道面板有切换协议按钮');
+assert(qVlessSheet.includes('nEncToggle') && qVlessSheet.includes('开启 VLESS 加密'), 'VLESS cf隧道入站的切换协议按钮右边有开启加密按钮');
 assert(!qVlessSheet.includes('切到 VMess WS') && !qVlessSheet.includes('data-qswitch'), '旧的切协议按钮已删掉');
 qVless.enc_on = true;
-assert(ctx.nodeSheetHTML(qVless, '{}').includes('关闭 VLESS 加密'), 'VLESS 临时隧道已开加密时按钮变成关闭');
+assert(ctx.nodeSheetHTML(qVless, '{}').includes('关闭 VLESS 加密'), 'VLESS cf隧道已开加密时按钮变成关闭');
 const qVmessSheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[2], '{}');
-assert(qVmessSheet.includes('nQuickSwitch'), 'VMess 临时隧道入站也有切换协议按钮');
-assert(!qVmessSheet.includes('nEncToggle'), 'VMess 临时隧道入站没有 VLESS 加密按钮');
+assert(qVmessSheet.includes('nQuickSwitch'), 'VMess cf隧道入站也有切换协议按钮');
+assert(!qVmessSheet.includes('nEncToggle'), 'VMess cf隧道入站没有 VLESS 加密按钮');
 const qTrojan = Object.assign({}, qVless, { file: 'trojan-xhttp-1.json', kind: 'trojan-xhttp', tag: 'trojan-xhttp-1', protocol: 'trojan', enc_on: false });
-assert(!ctx.nodeSheetHTML(qTrojan, '{}').includes('nEncToggle'), 'Trojan 临时隧道入站没有 VLESS 加密按钮');
+assert(!ctx.nodeSheetHTML(qTrojan, '{}').includes('nEncToggle'), 'Trojan cf隧道入站没有 VLESS 加密按钮');
 
-// v1.5.27：节点管理弹窗的临时隧道区显示最后失败原因，不只显示“未运行”
-const qFail = Object.assign({}, ctx.nodesState.nodes[2], { quick_on: false, quick_domain: '', quick_last_fail: '2026-12-06 20:11:43\n45 秒内没拿到临时隧道域名，日志：/etc/sing-box/quick/cf-quick-vmess-ws-1.log' });
+// v1.5.27：节点管理弹窗的 cf隧道区显示最后失败原因，不只显示“未运行”
+const qFail = Object.assign({}, ctx.nodesState.nodes[2], { quick_on: false, quick_domain: '', quick_last_fail: '2026-12-06 20:11:43\n45 秒内没拿到 cf隧道域名，日志：/etc/sing-box/quick/cf-quick-vmess-ws-1.log' });
 const qFailSheet = ctx.nodeSheetHTML(qFail, '{}');
-assert(qFailSheet.includes('nQuickFail') && qFailSheet.includes('45 秒内没拿到临时隧道域名'), '临时隧道启动失败时弹窗显示失败原因');
+assert(qFailSheet.includes('nQuickFail') && qFailSheet.includes('45 秒内没拿到 cf隧道域名'), 'cf隧道启动失败时弹窗显示失败原因');
 assert(!ctx.nodeSheetHTML(ctx.nodesState.nodes[2], '{}').includes('nQuickFail'), '没有失败时不显示失败原因');
 
 // ---- v1.5.22：开 CDN / 开隧道能选已保存的凭证 ----
@@ -648,26 +648,38 @@ ctx.sysState = {
 ctx.renderSystem();
 assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box 版本');
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
-// v1.5.27：系统页 sing-box 卡片下面有临时隧道卡片（种类-编号、运行/停止、
-// 域名或“还没有分配域名”、最后失败原因、启动/停止按钮、守护日志按钮）
+// v1.5.28：系统页 cf隧道卡片紧挨在 sing-box 卡片下面（不是全部服务卡之后），
+// 数据源是隧道入站：没有单元文件的也列出来；孤儿单元标“入站已删除”。
+// 每条隧道行尾：启动/停止 + 重启 + 重载 + 日志；卡片底部：更新 cloudflared + 查看守护日志。
 ctx.sysState.quick = [
   { unit: 'cf-quick-vmess-ws-1', kind: 'vmess-ws', number: 1, file: 'vmess-ws-1.json', exists: true, active: true, domain: 'a.trycloudflare.com', port: 8101, watchdog: true, last_fail: '' },
-  { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: true, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到临时隧道域名' },
+  { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: false, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到 cf隧道域名' },
+  { unit: 'cf-quick-trojan-ws-3', kind: 'trojan-ws', number: 3, file: 'trojan-ws-3.json', exists: true, active: false, domain: '', port: 8102, watchdog: true, last_fail: '', orphan: true },
 ];
 ctx.renderSystem();
-const qcHTML = el('#quickcard').innerHTML;
-assert(qcHTML.includes('临时隧道'), '系统页有临时隧道卡片');
-assert(qcHTML.includes('vmess-ws-1') && qcHTML.includes('vless-xhttp-2'), '隧道卡片列出种类-编号');
+const qcHTML = el('#services').innerHTML;
+assert(qcHTML.includes('cf隧道'), '系统页有 cf隧道卡片');
+// 卡片在 sing-box 卡片正下方、nginx 卡片上面
+assert(qcHTML.indexOf('cf隧道') > qcHTML.indexOf('sing-box') && qcHTML.indexOf('cf隧道') < qcHTML.indexOf('nginx'), 'cf隧道卡片紧挨在 sing-box 卡片下面');
+assert(qcHTML.includes('vmess-ws-1') && qcHTML.includes('vless-xhttp-2') && qcHTML.includes('trojan-ws-3'), '隧道卡片列出种类-编号');
 assert(qcHTML.includes('运行中') && qcHTML.includes('已停止'), '隧道卡片显示运行/停止标签');
 assert(qcHTML.includes('a.trycloudflare.com') && qcHTML.includes('还没有分配域名'), '隧道卡片显示域名或未分配');
-assert(qcHTML.includes('45 秒内没拿到临时隧道域名'), '隧道卡片显示最后失败原因');
+assert(qcHTML.includes('45 秒内没拿到 cf隧道域名'), '隧道卡片显示最后失败原因');
+assert(qcHTML.includes('入站已删除'), '孤儿单元标入站已删除');
+// 六个按钮都在：行尾 启动/停止/重启/重载/日志 + 底部 更新 cloudflared/查看守护日志
 assert(qcHTML.includes('data-quick="start"') && qcHTML.includes('data-quick="stop"'), '隧道卡片有启动/停止按钮');
+assert(qcHTML.includes('data-quick="restart"') && qcHTML.includes('data-quick="reload"') && qcHTML.includes('data-quick="log"'), '隧道卡片有重启/重载/日志按钮');
+assert(qcHTML.includes('data-qupdate="1"') && qcHTML.includes('更新 cloudflared'), '隧道卡片底部有更新 cloudflared 按钮');
 assert(qcHTML.includes('查看守护日志'), '隧道卡片有查看守护日志按钮');
 assert(qcHTML.includes('data-quick-file="vmess-ws-1.json"'), '隧道行带文件，点行能进管理弹窗');
-// 没有隧道时显示“还没有临时隧道”
+// 没有单元文件的隧道入站也列在卡片里，且有启动按钮
+assert(qcHTML.includes('data-quick-file="vless-xhttp-2.json"'), '没有单元文件的隧道入站也列在卡片里');
+assert(!qcHTML.includes('临时隧道'), '改名后系统页无“临时隧道”残留');
+// 没有隧道时显示“还没有 cf 隧道”，底部按钮还在
 ctx.sysState.quick = [];
 ctx.renderSystem();
-assert(el('#quickcard').innerHTML.includes('还没有临时隧道'), '没有隧道时卡片显示还没有临时隧道');
+assert(el('#services').innerHTML.includes('还没有 cf 隧道'), '没有隧道时卡片显示还没有 cf 隧道');
+assert(el('#services').innerHTML.includes('更新 cloudflared') && el('#services').innerHTML.includes('查看守护日志'), '没有隧道时卡片底部按钮还在');
 // v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
 // （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
 // 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。

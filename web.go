@@ -108,10 +108,10 @@ const indexTemplate = `<!DOCTYPE html>
     <div id="nodes"></div>
 
     <div class="bar" style="margin-top:22px">
-      <h2>CF 临时隧道</h2>
+      <h2>cf隧道</h2>
       <span class="count" id="qcount"></span>
       <span class="spacer"></span>
-      <button class="primary" id="quickNew">新建临时隧道</button>
+      <button class="primary" id="quickNew">新建 cf 隧道</button>
     </div>
     <div id="quicknodes"></div>
   </section>
@@ -178,7 +178,6 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div id="sysinfo"></div>
     <div id="services"></div>
-    <div id="quickcard"></div>
 
     <div class="bar" style="margin-top:22px">
       <h2>已放行端口</h2>

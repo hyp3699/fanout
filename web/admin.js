@@ -329,7 +329,7 @@ let tick = 0;
 function onPollTick(){
   tick++;
   const modalOpen = document.querySelector('.modal.open');
-  // 节点面板开着也要刷新：临时隧道换域名后面板里的域名和链接跟着变
+  // 节点面板开着也要刷新：cf隧道换域名后面板里的域名和链接跟着变
   if(modalOpen){
     if(modalOpen.id === 'nodesheet' && nodeCur && nodeCur.quick && tick % 3 === 0) loadNodes(true);
     return;
@@ -387,13 +387,13 @@ function nodeBadges(n){
 function renderNodes(){
   const box = $('#nodes');
   const all = nodesState.nodes || [];
-  // CF 临时隧道是专用入站，单独一栏，不和普通节点混在一起
+  // cf隧道是专用入站，单独一栏，不和普通节点混在一起
   const list = all.filter(n => !n.quick);
   const quick = all.filter(n => n.quick);
   $('#ncount').textContent = list.length + ' 个';
   $('#qcount').textContent = quick.length + ' 个';
   $('#quicknodes').innerHTML = quick.map(nodeCardHTML).join('')
-    || '<div class="empty small">还没有临时隧道。</div>';
+    || '<div class="empty small">还没有 cf 隧道。</div>';
   if(!list.length){
     box.innerHTML = '<div class="empty small">还没有入站。点右上角「添加入站」建一个。</div>';
     return;
@@ -507,7 +507,7 @@ async function deleteNodeUI(file){
   const n = (nodesState.nodes || []).find(x => x.file === file);
   const hasCDN = n && (n.cdn_domains || []).length;
   const msg = '确定删除 ' + file + '？\n配置文件、链接、端口放行会一起清掉'
-    + (n && n.quick ? '，临时隧道服务也会停掉' : '')
+    + (n && n.quick ? '，cf隧道服务也会停掉' : '')
     + (hasCDN ? '。\n该入站有 CDN（' + n.cdn_domains.join('、') + '），确定后还会问要不要删 DNS。' : '。');
   if(!(await confirmBox(msg, true))) return;
   let removeCDN = false;
@@ -561,7 +561,7 @@ async function openNodeSheet(file){
   bindNodeSheet(nodeCur);
 }
 
-// v1.5.26：临时隧道协议切换改成弹窗选 7 种协议（之前是按当前协议给一两个
+// v1.5.26：cf隧道协议切换改成弹窗选 7 种协议（之前是按当前协议给一两个
 // “切到 …”按钮，只允许 WS 互切）。XHTTP 类过真实 trycloudflare 隧道还没
 // 在服务器上验证过（本机出口 IP 被封 403，本地直连 7 种全通），切过去后请实测。
 var quickKinds = ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'vmess-xhttp', 'trojan-xhttp', 'xhttp-udp-tls'];
@@ -581,7 +581,7 @@ function openQuickSwitchBox(n){
   document.querySelectorAll('#qswbody [data-qsw]').forEach(b => {
     b.onclick = async () => {
       const target = b.dataset.qsw;
-      let tip = '把临时隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道会重启，域名会变，客户端要重新导入。';
+      let tip = '把 cf 隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道会重启，域名会变，客户端要重新导入。';
       if(target.indexOf('xhttp') >= 0) tip += '\nXHTTP 类过真实隧道尚未验证，切后请实测。';
       if(!(await confirmBox(tip))) return;
       closeModal('qswbox');
@@ -615,7 +615,7 @@ function nodeSheetHTML(n, config){
   const tcp = n.port_ok && n.port_ok.tcp, udp = n.port_ok && n.port_ok.udp;
   const isReality = n.reality;
   const isHy2 = n.kind === 'hysteria2';
-  // 临时隧道专用入站只显示隧道相关；普通节点不出现临时隧道
+  // cf隧道专用入站只显示隧道相关；普通节点不出现 cf隧道
   const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls', 'vmess-xhttp', 'trojan-xhttp'].includes(n.kind);
   const canTunnel = canCDN;
   const canEnc = !n.quick && n.protocol === 'vless';
@@ -675,7 +675,7 @@ function nodeSheetHTML(n, config){
       + (n.enc_on ? '<div class="hintline" style="margin-top:8px">VLESS 加密已开启，链接里的 encryption 带密钥；关掉会换回 encryption=none。</div>' : '')
       + '</div>') : '')
 
-    + (canQuick ? ('<div class="sec"><h3>临时隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
+    + (canQuick ? ('<div class="sec"><h3>cf隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
       // v1.5.27：最后一次启动失败的原因（比如 45 秒没拿到域名、Cloudflare 403），
       // 不要只显示“未运行”，否则不知道是配置问题还是 Cloudflare 不给开通。
@@ -685,7 +685,7 @@ function nodeSheetHTML(n, config){
       + (n.quick_on ? '<button class="danger" id="nQuickStop">停止</button>' : '')
       + '<button id="nQuickCreds">重置 UUID/路径</button>'
       + '<button id="nQuickSwitch">切换协议</button>'
-      // v1.5.26：VLESS 临时隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
+      // v1.5.26：VLESS cf隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
       // 复用 #nEncToggle 的处理（/api/nodes/enc）：开关只 reload，隧道链接跟着换 encryption。
       + (n.protocol === 'vless' ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
       + '</div></div>') : '')
@@ -785,10 +785,10 @@ function bindNodeSheet(n){
     toast(okText);
     openNodeSheet(file); loadNodes(true);
   };
-  if($('#nQuickStart')) $('#nQuickStart').onclick = () => quickCall('start', '临时隧道已启动');
+  if($('#nQuickStart')) $('#nQuickStart').onclick = () => quickCall('start', 'cf隧道已启动');
   if($('#nQuickStop')) $('#nQuickStop').onclick = async () => {
-    if(!(await confirmBox('停止临时隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
-    quickCall('stop', '临时隧道已停止');
+    if(!(await confirmBox('停止 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
+    quickCall('stop', 'cf隧道已停止');
   };
   if($('#nQuickCreds')) $('#nQuickCreds').onclick = async () => {
     if(!(await confirmBox('重置 UUID 和 WS 路径？已经连上的客户端要重新导入。'))) return;
@@ -1838,7 +1838,8 @@ function renderSystem(){
     + kv('配置文件', o.conf_count || 0) + kv('防火墙', o.firewall === 'drop' ? '开启（drop）' : '放行（accept）')
     + '</div>';
 
-  $('#services').innerHTML = (sysState.services || []).map(s => {
+  // v1.5.28：cf隧道卡片直接拼在 sing-box 服务卡片下面（不是全部服务卡之后）。
+  const svcCards = (sysState.services || []).map(s => {
     const init = s.init ? ' · ' + s.init : '';
     const en = s.enabled ? ' · 开机自启' : '';
     return '<div class="card" data-unit="' + esc(s.name) + '">'
@@ -1850,25 +1851,11 @@ function renderSystem(){
       + '<button data-svc="start">启动</button><button data-svc="stop">停止</button>'
       + '<button data-svc="restart">重启</button><button data-svc="reload">重载</button>'
       + '<button data-svc="logs">日志</button><button data-svc="update">更新</button></div></div>';
-  }).join('');
-
-  // v1.5.27：临时隧道卡片（sing-box 卡片下面）。复用 /api/system 的 quick 数据：
-  // 每条隧道一行（种类-编号、运行中/已停止、域名或“还没有分配域名”、最后失败原因），
-  // 带启动/停止按钮；点行跳到对应节点的管理弹窗；没有隧道时显示“还没有临时隧道”。
-  const q = sysState.quick || [];
-  $('#quickcard').innerHTML = '<div class="card"><div class="top"><span class="name">临时隧道</span>'
-    + (q.length ? '' : tag('', '还没有临时隧道')) + '</div>'
-    + (q.length ? '<div class="dlist" style="margin-top:9px">' + q.map(t => {
-        return '<div class="drow" data-quick-file="' + esc(t.file) + '"><span class="grow">' + esc(t.kind + '-' + t.number)
-          + ' ' + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
-          + ' <span class="dim">' + esc(t.domain || '还没有分配域名') + '</span>'
-          + (t.last_fail ? '<br><span class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</span>' : '')
-          + '</span><span class="acts" style="margin:0">'
-          + (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
-          + '</span></div>';
-      }).join('') + '</div>'
-      + '<div class="rowbtn" style="margin-top:9px"><button data-quicklog="1">查看守护日志</button></div>'
-    : '<div class="hintline">还没有临时隧道</div>') + '</div>';
+  });
+  const sbIdx = (sysState.services || []).findIndex(s => s.name === 'sing-box');
+  if(sbIdx >= 0) svcCards.splice(sbIdx + 1, 0, quickCardHTML(sysState.quick || []));
+  else svcCards.push(quickCardHTML(sysState.quick || []));
+  $('#services').innerHTML = svcCards.join('');
 
   const fw = sysState.firewall || {};
   const allowed = fw.allowed || [];
@@ -1892,30 +1879,56 @@ function renderSystem(){
   renderOplog(sysState.ops);
 }
 
+// v1.5.28：cf隧道卡片。数据源是隧道入站（/api/system 的 quick，见 listQuickTunnels）：
+// 没有单元文件的隧道入站也列出来（已停止、还没有分配域名，行尾有启动按钮）；
+// 单元文件在、入站文件没了的孤儿单元标“入站已删除”，行尾只给停止（拆单元）与日志。
+// 每条隧道行尾：启动/停止（按状态只显示一个）+ 重启 + 重载 + 日志；
+// 卡片底部：更新 cloudflared + 查看守护日志；一个隧道都没有时也显示底部按钮。
+function quickCardHTML(q){
+  const list = q || [];
+  const rows = list.map(t => {
+    const orphan = !!t.orphan;
+    const btns = orphan
+      ? '<button data-quick="stop">停止</button><button data-quick="log">日志</button>'
+      : (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
+        + '<button data-quick="restart">重启</button><button data-quick="reload">重载</button><button data-quick="log">日志</button>';
+    return '<div class="drow" data-quick-file="' + esc(t.file) + '" data-quick-unit="' + esc(t.unit) + '"' + (orphan ? ' data-quick-orphan="1"' : '') + '><span class="grow">' + esc(t.kind + '-' + t.number)
+      + ' ' + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
+      + (orphan ? ' ' + tag('bad', '入站已删除') : '')
+      + ' <span class="dim">' + esc(t.domain || '还没有分配域名') + '</span>'
+      + (t.last_fail ? '<br><span class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</span>' : '')
+      + '</span><span class="acts" style="margin:0">' + btns + '</span></div>';
+  }).join('');
+  return '<div class="card"><div class="top"><span class="name">cf隧道</span>'
+    + (list.length ? '' : tag('', '还没有 cf 隧道')) + '</div>'
+    + (list.length ? '<div class="dlist" style="margin-top:9px">' + rows + '</div>' : '<div class="hintline">还没有 cf 隧道</div>')
+    + '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新 cloudflared</button><button data-quicklog="1">查看守护日志</button></div></div>';
+}
+
 // ---- 系统页更新：fanout / sing-box / nginx ----
 // v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
 // （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
 // 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。
 // 最新版本只在点更新按钮、更新完成后才去查，不跟 15 秒轮询走，
 // 免得刷爆 GitHub API 限额（apt 的 Candidate 每次点开弹窗才刷新索引）。
-var updKind = '';   // fanout | singbox | nginx
+var updKind = '';   // fanout | singbox | nginx | cloudflared
 var updLatest = '';
 var updPoll = 0;
 
 function updTitle(kind){
-  return kind === 'fanout' ? 'fanout 面板' : kind === 'singbox' ? 'sing-box' : 'nginx';
+  return kind === 'fanout' ? 'fanout 面板' : kind === 'singbox' ? 'sing-box' : kind === 'cloudflared' ? 'cloudflared' : 'nginx';
 }
 function updCheckPath(kind){
   return kind === 'fanout' ? '/api/update/check'
-    : kind === 'singbox' ? '/api/update/singbox/check' : '/api/update/nginx/check';
+    : kind === 'singbox' ? '/api/update/singbox/check' : kind === 'cloudflared' ? '/api/update/cloudflared/check' : '/api/update/nginx/check';
 }
 function updApplyPath(kind){
   return kind === 'fanout' ? '/api/update/apply'
-    : kind === 'singbox' ? '/api/update/singbox/apply' : '/api/update/nginx/apply';
+    : kind === 'singbox' ? '/api/update/singbox/apply' : kind === 'cloudflared' ? '/api/update/cloudflared/apply' : '/api/update/nginx/apply';
 }
 function updStatusPath(kind){
   // fanout 没有状态接口：它是同步接口，响应回来时已排队重启。
-  return kind === 'singbox' ? '/api/update/singbox/status' : '/api/update/nginx/status';
+  return kind === 'singbox' ? '/api/update/singbox/status' : kind === 'cloudflared' ? '/api/update/cloudflared/status' : '/api/update/nginx/status';
 }
 function setUpdStatus(t){ const s = $('#updstatus'); if(s) s.textContent = t; }
 function renderUpdVers(cur, latest){
@@ -1958,6 +1971,7 @@ async function refreshUpdateModal(){
     // 只显示一句固定说明，不显示 Release 全文（正文很长，会撑满弹窗）。
     $('#updnote').textContent = kind === 'nginx' ? (st.notes || '来源：nginx.org mainline 源')
       : kind === 'singbox' ? '只升版本号，不换版本类型；配置原样保留'
+      : kind === 'cloudflared' ? '只升 cloudflared，正在跑的隧道会重启一次（域名会变）'
       : '服务会重启，界面会短暂断开。';
     if(st.has_update){
       updLatest = st.latest;
@@ -2076,30 +2090,47 @@ document.addEventListener('click', async e => {
   loadSystem();
 });
 
-// v1.5.27：临时隧道卡片上的启停 / 点行进管理弹窗 / 看守护日志。
+// v1.5.28：cf隧道卡片上的按钮：启动 / 停止 / 重启 / 重载 / 日志 / 更新 cloudflared /
+// 看守护日志；点行进管理弹窗（孤儿行没有入站文件，不进弹窗）。
 document.addEventListener('click', async e => {
   const logBtn = e.target.closest('[data-quicklog]');
   if(logBtn){
     const d = await api('/api/quick/watchdog-log');
-    $('#logtitle').textContent = '守护日志 · 临时隧道';
+    $('#logtitle').textContent = '守护日志 · cf隧道';
     $('#logtext').value = (d && d.log) || (d && d.error) || '（空）';
     $('#logcopy').onclick = () => copy($('#logtext').value);
     return openModal('logbox');
   }
+  const updBtn = e.target.closest('[data-qupdate]');
+  if(updBtn){
+    openUpdateModal('cloudflared');
+    return;
+  }
   const qb = e.target.closest('[data-quick]');
   if(qb){
+    const act = qb.dataset.quick;
+    if(act === 'log'){
+      const row = qb.closest('[data-quick-unit]');
+      const unit = row && row.dataset.quickUnit;
+      if(!unit) return;
+      const d = await api('/api/quick/log?unit=' + encodeURIComponent(unit));
+      $('#logtitle').textContent = '日志 · ' + unit.replace(/^cf-quick-/, '');
+      $('#logtext').value = (d && d.log) || (d && d.error) || '（空）';
+      $('#logcopy').onclick = () => copy($('#logtext').value);
+      return openModal('logbox');
+    }
     const row = qb.closest('[data-quick-file]');
     const file = row && row.dataset.quickFile;
     if(!file) return;
-    const act = qb.dataset.quick;
-    if(act === 'stop' && !(await confirmBox('停止这条临时隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
+    if(act === 'stop' && !(await confirmBox('停止这条 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
+    if(act === 'restart' && !(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;
     const d = await postJSON('/api/quick/action', {file, action: act});
-    if(d.error) return toast(d.error, true);
-    toast(act === 'start' ? '临时隧道已启动' : '临时隧道已停止');
+    if(d.error){ toast(d.error, true); return loadSystem(); }
+    toast(act === 'start' ? 'cf隧道已启动' : act === 'stop' ? 'cf隧道已停止' : act === 'restart' ? 'cf隧道已重启' : '链接已刷新');
     return loadSystem();
   }
   const row = e.target.closest('[data-quick-file]');
-  if(row && row.dataset.quickFile){
+  if(row && row.dataset.quickFile && !row.dataset.quickOrphan){
     switchTab('nodes');
     openNodeSheet(row.dataset.quickFile);
   }
@@ -2343,13 +2374,13 @@ function initAdmin(){
 
   $('#nodeNew').onclick = openNodeCreate;
   $('#quickNew').onclick = async () => {
-    if(!(await confirmBox('新建一个 CF 临时隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。'))) return;
+    if(!(await confirmBox('新建一个 cf 隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。'))) return;
     const btn = $('#quickNew');
     btn.disabled = true;
     const d = await postJSON('/api/nodes/create', {kind: 'cf-quick', quick: true});
     btn.disabled = false;
     if(d.error) return toast(d.error, true);
-    toast('临时隧道已建好');
+    toast('cf隧道已建好');
     loadNodes();
   };
   $('#ciVerify').onclick = ciVerify;

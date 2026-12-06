@@ -1262,7 +1262,7 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 		started, err := quickStart(file)
 		if err != nil {
 			// 入站已经建好，隧道没起来也要能用（用户可以稍后在面板里再启动）
-			return n, fmt.Errorf("入站已创建（%s），但临时隧道没起来：%v", n.File, err)
+			return n, fmt.Errorf("入站已创建（%s），但 cf隧道没起来：%v", n.File, err)
 		}
 		return started, nil
 	}

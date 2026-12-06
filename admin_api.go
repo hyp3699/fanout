@@ -136,9 +136,10 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/nodes/enc", handleNodeEnc)
 	mux.HandleFunc("/api/nodes/cert-options", handleNodeCertOptions)
 	mux.HandleFunc("/api/nodes/cert", handleNodeCert)
-	// 临时隧道
+	// cf隧道
 	mux.HandleFunc("/api/quick", handleQuickList)
 	mux.HandleFunc("/api/quick/action", handleQuickAction)
+	mux.HandleFunc("/api/quick/log", handleQuickLog)
 	mux.HandleFunc("/api/quick/watchdog-log", handleQuickWatchdogLog)
 	// 订阅用户
 	mux.HandleFunc("/api/subs", handleSubs)
