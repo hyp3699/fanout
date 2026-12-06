@@ -22,6 +22,23 @@ import (
 // cdnPreferredHost 是脚本里出口用的 Cloudflare 优选域名（CFIP）。
 var cdnPreferredHost = "cf.877774.xyz"
 
+// quickKinds 是临时隧道支持的全部协议（v1.5.26：从 4 种补到 7 种）。
+// 本地直连实测 7 种全通（含 3 种 VLESS 加密），见
+// ~/workspace/fanout-qt-test-1206/REPORT.md；但真实 trycloudflare 隧道
+// 在本机建不出（出口 IP 被 Cloudflare 封 403），XHTTP 类过真实隧道是否通
+// 还没验证——发布说明里不要写“过隧道能通”，等用户在服务器上实测。
+var quickKinds = []string{"vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls"}
+
+// isQuickKind 判断一种入站能不能挂临时隧道。
+func isQuickKind(kind string) bool {
+	for _, k := range quickKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // quickUnitName 与脚本 qt_name 一致。
 func quickUnitName(kind string, number int) string {
 	return fmt.Sprintf("cf-quick-%s-%d", kind, number)
@@ -262,7 +279,7 @@ func quickStart(file string) (*node, error) {
 		return nil, err
 	}
 	switch n.Kind {
-	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp":
+	case "vless-ws", "vmess-ws", "trojan-ws", "vless-xhttp", "vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls":
 	default:
 		return nil, fmt.Errorf("%s 类型的入站不支持临时隧道（只支持 WS / XHTTP 类）", n.Kind)
 	}
@@ -448,9 +465,22 @@ func quickRefreshLink(n *node, domain string) error {
 	case "trojan-ws":
 		link = fmt.Sprintf("trojan://%s@%s:443?ed=2048&eh=Sec-WebSocket-Protocol&security=tls&sni=%s&type=ws&host=%s&path=%s?ed=2048#%s",
 			password, host, domain, domain, path, eq)
-	case "vless-xhttp":
+	case "vless-xhttp", "xhttp-udp-tls":
+		// xhttp-udp-tls 的隧道形态与 vless-xhttp 相同：TLS 由 trycloudflare
+		// 边缘终结，链接里不带 alpn=h3（CDN 的 enableCDN 里两者也是同一分支）。
 		link = fmt.Sprintf("vless://%s@%s:443?%s&security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
 			uuid, host, vlessEncParam(n), domain, domain, path, eq)
+	case "vmess-xhttp":
+		vm := map[string]any{
+			"v": "2", "ps": remark, "add": host, "port": "443", "id": uuid,
+			"aid": "0", "encryption": "auto", "net": "xhttp", "type": "auto",
+			"host": domain, "path": path, "tls": "tls", "sni": domain,
+			"alpn": "", "fp": "firefox", "allowInsecure": false,
+		}
+		link = vmessLink(vm)
+	case "trojan-xhttp":
+		link = fmt.Sprintf("trojan://%s@%s:443?security=tls&sni=%s&type=xhttp&host=%s&path=%s#%s",
+			password, host, domain, domain, path, eq)
 	default:
 		return fmt.Errorf("%s 不支持临时隧道链接", n.Kind)
 	}
@@ -550,7 +580,7 @@ func quickResetCreds(file string) (string, string, error) {
 	}
 	newUUID := newUUID()
 	suffix := "-ws"
-	if n.Kind == "vless-xhttp" {
+	if strings.Contains(n.Kind, "xhttp") {
 		suffix = "-xhttp"
 	}
 	newPath := "/" + randomHex(6) + suffix
@@ -581,42 +611,61 @@ func quickResetCreds(file string) (string, string, error) {
 	return newUUID, newPath, nil
 }
 
-// quickSwitchProtocol 在 VMess WS / VLESS WS 之间切换（脚本 qt_switch_protocol）。
+// quickTargetShape 返回切换目标的入站协议与传输类型。
+// xhttp-udp-tls 本质是 VLESS + xhttp（"udp" 只体现在防火墙放行，见 REPORT.md §7），
+// 隧道形态与 vless-xhttp 相同：不配 TLS，TLS 由 trycloudflare 边缘终结。
+func quickTargetShape(target string) (proto, transport string) {
+	switch target {
+	case "vmess-ws", "vmess-xhttp":
+		proto = "vmess"
+	case "vless-ws", "vless-xhttp", "xhttp-udp-tls":
+		proto = "vless"
+	case "trojan-ws", "trojan-xhttp":
+		proto = "trojan"
+	}
+	switch target {
+	case "vmess-xhttp", "vless-xhttp", "trojan-xhttp", "xhttp-udp-tls":
+		transport = "xhttp"
+	default:
+		transport = "ws"
+	}
+	return proto, transport
+}
+
+// quickSwitchProtocol 在 7 种临时隧道协议之间切换（脚本 qt_switch_protocol）。
 //
-// 只往 WebSocket 切：CF 临时隧道会缓冲 XHTTP 的流式响应，切到 XHTTP 就不通了
-// （931981a 把这条写进了脚本），已经切成 XHTTP 的入站可以切回 WS。
+// v1.5.26 从“只切 WS”扩到 7 种互切：XHTTP 类过真实 trycloudflare 隧道是否通
+// 还没在服务器上验证过（本机出口 IP 被 Cloudflare 封了 403，本地直连 7 种
+// 全通），切过去后请在服务器上实测；发布说明里不要写“过隧道能通”。
+// 端口、路径、用户保持不变；VLESS 之间切换时 decryption 原样保留（加密跟着走），
+// 切出 VLESS 时删掉 decryption（vmess/trojan 入站没有这个字段，留着会被
+// sing-box check 以 unknown field 拒掉）。
 func quickSwitchProtocol(file, target string) (*node, error) {
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return nil, err
 	}
-	switch n.Kind {
-	case "vmess-ws", "vless-ws", "vless-xhttp":
-	default:
-		return nil, fmt.Errorf("只有 VMess WS / VLESS WS 临时隧道能切换协议")
+	if !isQuickKind(n.Kind) {
+		return nil, fmt.Errorf("只有 WS / XHTTP 类临时隧道能切换协议")
 	}
 	if !isQuickDedicated(n) {
 		return nil, fmt.Errorf("这不是临时隧道专用入站")
 	}
 	if target == "" {
+		// 老按钮的默认行为：VLESS WS 与 VMess WS 互切。
 		if n.Kind == "vless-ws" {
 			target = "vmess-ws"
 		} else {
 			target = "vless-ws"
 		}
 	}
-	var newProto string
-	switch target {
-	case "vmess-ws":
-		newProto = "vmess"
-	case "vless-ws":
-		newProto = "vless"
-	default:
-		return nil, fmt.Errorf("只能切到 VMess WS 或 VLESS WS（XHTTP 过 trycloudflare 不通）")
+	if !isQuickKind(target) {
+		return nil, fmt.Errorf("只能切到临时隧道支持的协议：%s", strings.Join(quickKinds, "、"))
 	}
 	if target == n.Kind {
 		return nil, fmt.Errorf("已经是 %s 了", target)
 	}
+	newProto, newTransport := quickTargetShape(target)
 	number := nextNodeNumber(target)
 	if number == 0 {
 		return nil, fmt.Errorf("编号用完了")
@@ -625,11 +674,19 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	users := inboundUserMaps(ib)
 	var kept []any
 	for _, u := range users {
+		// 凭据只有一个值：vless/vmess 用 uuid，trojan 用 password；源入站里
+		// 哪个字段有就取哪个，切到目标协议时按目标协议的字段名写回去
+		// （老代码一律写 uuid，切到 trojan 会被 sing-box check 以
+		// unknown field "uuid" 拒掉，入站建不出来）。
+		cred := str(u["uuid"])
+		if cred == "" {
+			cred = str(u["password"])
+		}
 		m := map[string]any{"name": u["name"]}
-		if v, ok := u["uuid"]; ok {
-			m["uuid"] = v
-		} else if v, ok := u["password"]; ok {
-			m["uuid"] = v
+		if newProto == "trojan" {
+			m["password"] = cred
+		} else {
+			m["uuid"] = cred
 		}
 		kept = append(kept, m)
 	}
@@ -643,10 +700,17 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	ib["type"] = newProto
 	ib["tag"] = fmt.Sprintf("%s-%d", target, number)
 	ib["users"] = kept
+	if newProto != "vless" {
+		delete(ib, "decryption")
+	}
 	addPlaceholderUser(ib)
-	ib["transport"] = map[string]any{
-		"type": "ws", "path": path,
-		"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol",
+	if newTransport == "xhttp" {
+		ib["transport"] = map[string]any{"type": "xhttp", "path": path}
+	} else {
+		ib["transport"] = map[string]any{
+			"type": "ws", "path": path,
+			"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol",
+		}
 	}
 
 	wasActive := n.QuickOn

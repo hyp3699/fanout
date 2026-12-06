@@ -559,14 +559,40 @@ async function openNodeSheet(file){
   bindNodeSheet(nodeCur);
 }
 
-// 临时隧道协议切换：只给 WebSocket 目标。CF 会缓冲 XHTTP 的流式响应，
-// 切过去就不通了（脚本 931981a 也是这个结论），老的 XHTTP 入站可以切回 WS。
-function switchButtons(kind){
-  const btn = (t, label) => '<button data-qswitch="' + t + '">' + label + '</button>';
-  if(kind === 'vless-ws') return btn('vmess-ws', '切到 VMess WS');
-  if(kind === 'vmess-ws') return btn('vless-ws', '切到 VLESS WS');
-  if(kind === 'vless-xhttp') return btn('vless-ws', '切回 VLESS WS') + btn('vmess-ws', '切回 VMess WS');
-  return '';
+// v1.5.26：临时隧道协议切换改成弹窗选 7 种协议（之前是按当前协议给一两个
+// “切到 …”按钮，只允许 WS 互切）。XHTTP 类过真实 trycloudflare 隧道还没
+// 在服务器上验证过（本机出口 IP 被封 403，本地直连 7 种全通），切过去后请实测。
+var quickKinds = ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'vmess-xhttp', 'trojan-xhttp', 'xhttp-udp-tls'];
+function quickSwitchBoxHTML(n){
+  return quickKinds.map(k => {
+    const cur = k === n.kind;
+    return '<button data-qsw="' + k + '"' + (cur ? ' disabled' : '')
+      + ' style="width:100%;justify-content:flex-start;margin-bottom:6px">'
+      + esc(k) + (cur ? '（当前）' : '') + '</button>';
+  }).join('')
+    + '<div class="hintline">切到 XHTTP 类协议后请在服务器上实测连通性（真实隧道尚未验证）。</div>';
+}
+function openQuickSwitchBox(n){
+  const file = n.file;
+  $('#qswtitle').textContent = '切换协议 · ' + n.tag;
+  $('#qswbody').innerHTML = quickSwitchBoxHTML(n);
+  document.querySelectorAll('#qswbody [data-qsw]').forEach(b => {
+    b.onclick = async () => {
+      const target = b.dataset.qsw;
+      let tip = '把临时隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变；隧道会重启，域名会变，客户端要重新导入。';
+      if(target.indexOf('xhttp') >= 0) tip += '\nXHTTP 类过真实隧道尚未验证，切后请实测。';
+      if(!(await confirmBox(tip))) return;
+      closeModal('qswbox');
+      quickSwitchNode(file, target);
+    };
+  });
+  openModal('qswbox');
+}
+async function quickSwitchNode(file, target){
+  const d = await postJSON('/api/quick/action', {file, action: 'switch', target});
+  if(d.error) return toast(d.error, true);
+  toast('已切到 ' + target);
+  openNodeSheet(d.node ? d.node.file : file); loadNodes(true);
 }
 
 function nodeSheetHTML(n, config){
@@ -653,7 +679,10 @@ function nodeSheetHTML(n, config){
       + '<button class="primary" id="nQuickStart">' + (n.quick_on ? '重启（换域名）' : '启动') + '</button>'
       + (n.quick_on ? '<button class="danger" id="nQuickStop">停止</button>' : '')
       + '<button id="nQuickCreds">重置 UUID/路径</button>'
-      + switchButtons(n.kind)
+      + '<button id="nQuickSwitch">切换协议</button>'
+      // v1.5.26：VLESS 临时隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
+      // 复用 #nEncToggle 的处理（/api/nodes/enc）：开关只 reload，隧道链接跟着换 encryption。
+      + (n.protocol === 'vless' ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
       + '</div></div>') : '')
 
     + '<div class="sec"><h3>链接</h3><div class="linkbox" id="nLinks">'
@@ -742,12 +771,7 @@ function bindNodeSheet(n){
       run('/api/nodes/enc', {file, action: 'on'}, 'VLESS 加密已开启');
     }
   };
-  const quickSwitch = async (target) => {
-    const d = await postJSON('/api/quick/action', {file, action: 'switch', target});
-    if(d.error) return toast(d.error, true);
-    toast('已切到 ' + target);
-    openNodeSheet(d.node ? d.node.file : file); loadNodes(true);
-  };
+  if($('#nQuickSwitch')) $('#nQuickSwitch').onclick = () => openQuickSwitchBox(n);
   const quickCall = async (action, okText) => {
     const d = await postJSON('/api/quick/action', {file, action});
     if(d.error) return toast(d.error, true);
@@ -763,14 +787,6 @@ function bindNodeSheet(n){
     if(!(await confirmBox('重置 UUID 和 WS 路径？已经连上的客户端要重新导入。'))) return;
     quickCall('reset_creds', '凭据已重置');
   };
-  document.querySelectorAll('#nodebody [data-qswitch]').forEach(b => {
-    b.onclick = async () => {
-      const target = b.dataset.qswitch;
-      if(!(await confirmBox('把临时隧道切到 ' + target + '？\n会换一个配置文件（编号 +1），端口、路径和用户不变。'
-        + '\n（CF 临时隧道只支持 WebSocket，XHTTP 会不通）'))) return;
-      quickSwitch(target);
-    };
-  });
   $('#nCopyLinks').onclick = () => copy($('#nLinks').textContent);
   $('#nShowConfig').onclick = () => {
     $('#logtitle').textContent = '入站配置 · ' + file;

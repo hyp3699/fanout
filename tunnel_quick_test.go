@@ -221,44 +221,248 @@ func TestQuickResetCreds(t *testing.T) {
 	_ = lp
 }
 
-func TestQuickSwitchProtocolOnlyToWS(t *testing.T) {
+// TestQuickSwitchProtocolSevenKinds v1.5.26：7 种临时隧道协议互切。
+// 切到 trojan 时用户字段必须是 password（写 uuid 会被 sing-box check 以
+// unknown field 拒掉）；VLESS 之间切 decryption 跟着走，切出 VLESS 时删掉。
+func TestQuickSwitchProtocolSevenKinds(t *testing.T) {
 	lp, _ := setupPanel(t)
-	// 一个 XHTTP 临时隧道入站
+	dec, _, err := generateVLESSEncKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 带加密的 VLESS XHTTP 专用入站
 	body := `{"inbounds":[{"type":"vless","tag":"vless-xhttp-1","listen":"127.0.0.1","listen_port":8101,
       "users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],
+      "decryption": "` + dec + `",
       "transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`
 	writeTestNode(t, lp, "vless-xhttp-1.json", body)
 	_ = os.MkdirAll(lp.QuickDir, 0755)
 	_ = writeFileAtomic(filepath.Join(lp.QuickDir, "vless-xhttp-1.dedicated"), nil, 0644)
 	_ = os.WriteFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"), []byte(""), 0644)
 
-	if _, err := quickSwitchProtocol("vless-xhttp-1.json", "vless-xhttp"); err == nil {
-		t.Fatal("不该允许切到 XHTTP")
-	}
-	n, err := quickSwitchProtocol("vless-xhttp-1.json", "vless-ws")
+	// 1) vless-xhttp（带加密）→ trojan-xhttp：协议与传输都变，用户变 password，decryption 删掉
+	n, err := quickSwitchProtocol("vless-xhttp-1.json", "trojan-xhttp")
 	if err != nil {
-		t.Fatalf("XHTTP 切回 VLESS WS 失败: %v", err)
+		t.Fatalf("切到 trojan-xhttp 失败: %v", err)
 	}
-	if n.Kind != "vless-ws" || n.File != "vless-ws-1.json" {
+	if n.Kind != "trojan-xhttp" || n.Protocol != "trojan" || n.Transport != "xhttp" {
 		t.Fatalf("切换结果不对: %+v", n)
 	}
 	if n.Path != "/abc-xhttp" {
-		t.Errorf("路径应该保持不变（订阅按备注匹配）: %s", n.Path)
+		t.Errorf("路径应该保持不变: %s", n.Path)
 	}
-	if n.Transport != "ws" {
-		t.Errorf("传输应该改成 ws: %s", n.Transport)
+	doc, _ := readNodeDoc(n.File)
+	ib := firstInbound(doc)
+	if _, hasDec := ib["decryption"]; hasDec {
+		t.Error("切出 VLESS 后 decryption 应该删掉")
 	}
-	// 旧文件要清掉
+	users := inboundUserMaps(ib)
+	if len(users) != 1 {
+		t.Fatalf("用户数不对: %d", len(users))
+	}
+	if _, hasUUID := users[0]["uuid"]; hasUUID {
+		t.Error("trojan 用户不该有 uuid 字段（sing-box check 会拒掉）")
+	}
+	if str(users[0]["password"]) != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("trojan 密码应该沿用原 UUID: %+v", users[0])
+	}
 	if pathExists(filepath.Join(lp.ConfDir, "vless-xhttp-1.json")) {
 		t.Error("旧配置文件没删掉")
 	}
-	// 再切回 VMess WS
-	n2, err := quickSwitchProtocol("vless-ws-1.json", "vmess-ws")
+
+	// 2) trojan-xhttp → vmess-xhttp：密码变回 uuid
+	n, err = quickSwitchProtocol(n.File, "vmess-xhttp")
 	if err != nil {
-		t.Fatalf("WS 之间切换失败: %v", err)
+		t.Fatalf("切到 vmess-xhttp 失败: %v", err)
 	}
-	if n2.Protocol != "vmess" || n2.Kind != "vmess-ws" {
-		t.Fatalf("切换结果不对: %+v", n2)
+	if n.Protocol != "vmess" || n.Transport != "xhttp" {
+		t.Fatalf("切换结果不对: %+v", n)
+	}
+	doc, _ = readNodeDoc(n.File)
+	users = inboundUserMaps(firstInbound(doc))
+	if str(users[0]["uuid"]) != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("vmess uuid 应该沿用原密码值: %+v", users[0])
+	}
+
+	// 3) vmess-xhttp → xhttp-udp-tls：本质是 VLESS + xhttp，不配 TLS
+	n, err = quickSwitchProtocol(n.File, "xhttp-udp-tls")
+	if err != nil {
+		t.Fatalf("切到 xhttp-udp-tls 失败: %v", err)
+	}
+	if n.Protocol != "vless" || n.Transport != "xhttp" {
+		t.Fatalf("切换结果不对: %+v", n)
+	}
+	doc, _ = readNodeDoc(n.File)
+	if _, hasTLS := firstInbound(doc)["tls"]; hasTLS {
+		t.Error("隧道形态的 xhttp-udp-tls 不该配 TLS（TLS 由 trycloudflare 边缘终结）")
+	}
+
+	// 4) xhttp-udp-tls → vless-ws：回到 WS，带 early-data
+	n, err = quickSwitchProtocol(n.File, "vless-ws")
+	if err != nil {
+		t.Fatalf("切回 vless-ws 失败: %v", err)
+	}
+	doc, _ = readNodeDoc(n.File)
+	tr := obj(firstInbound(doc)["transport"])
+	if str(tr["type"]) != "ws" || num(tr["max_early_data"]) != 2048 {
+		t.Errorf("WS 传输应该带 early-data: %+v", tr)
+	}
+
+	// 5) vless-ws（带加密）→ vless-xhttp：decryption 跟着走
+	dec2, _, err := generateVLESSEncKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ = readNodeDoc(n.File)
+	firstInbound(doc)["decryption"] = dec2
+	if err := saveNodeDoc(n.File, doc); err != nil {
+		t.Fatal(err)
+	}
+	n, err = quickSwitchProtocol(n.File, "vless-xhttp")
+	if err != nil {
+		t.Fatalf("VLESS 之间切换失败: %v", err)
+	}
+	doc, _ = readNodeDoc(n.File)
+	if str(firstInbound(doc)["decryption"]) != dec2 {
+		t.Error("VLESS 之间切换，decryption 应该原样保留")
+	}
+	if !n.EncOn {
+		t.Error("切换后的节点应该识别为已开 enc")
+	}
+
+	// 6) 同种拒绝、非法目标拒绝
+	if _, err := quickSwitchProtocol(n.File, "vless-xhttp"); err == nil {
+		t.Error("切到同一种应该拒绝")
+	}
+	if _, err := quickSwitchProtocol(n.File, "trojan-tcp"); err == nil {
+		t.Error("切到临时隧道不支持的协议应该拒绝")
+	}
+	if _, err := quickSwitchProtocol(n.File, ""); err != nil {
+		// 空目标走老默认：VLESS WS 与 VMess WS 互切
+		t.Errorf("空目标应该按老默认互切: %v", err)
+	}
+}
+
+// TestQuickRefreshLinkNewXhttpKinds v1.5.26：新增的 3 种隧道链接格式
+// 直接搬 CDN 的 enableCDN（链接格式与 REPORT.md 里实测通过的格式一致）。
+func TestQuickRefreshLinkNewXhttpKinds(t *testing.T) {
+	lp, _ := setupPanel(t)
+	dec, enc, err := generateVLESSEncKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		kind, file, body, want string
+	}{
+		{"vmess-xhttp", "vmess-xhttp-1.json",
+			`{"inbounds":[{"type":"vmess","tag":"vmess-xhttp-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`,
+			"vmess://"},
+		{"trojan-xhttp", "trojan-xhttp-1.json",
+			`{"inbounds":[{"type":"trojan","tag":"trojan-xhttp-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","password":"trojan-pass-1"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`,
+			"trojan://trojan-pass-1@" + cdnPreferredHost + ":443?security=tls&sni=xyz.trycloudflare.com&type=xhttp&host=xyz.trycloudflare.com&path=/abc-xhttp"},
+		{"xhttp-udp-tls", "xhttp-udp-tls-1.json",
+			`{"inbounds":[{"type":"vless","tag":"xhttp-udp-tls-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"decryption":"` + dec + `","transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`,
+			"vless://11111111-2222-3333-4444-555555555555@" + cdnPreferredHost + ":443?encryption=" + enc + "&security=tls&sni=xyz.trycloudflare.com&type=xhttp&host=xyz.trycloudflare.com&path=/abc-xhttp"},
+	}
+	for _, c := range cases {
+		writeTestNode(t, lp, c.file, c.body)
+		_ = os.WriteFile(filepath.Join(lp.URLDir, strings.TrimSuffix(c.file, ".json")+".txt"), []byte(""), 0644)
+		n, _, err := loadNode(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := quickRefreshLink(n, "xyz.trycloudflare.com"); err != nil {
+			t.Fatalf("%s 刷新链接失败: %v", c.kind, err)
+		}
+		blob, _ := os.ReadFile(filepath.Join(lp.URLDir, strings.TrimSuffix(c.file, ".json")+".txt"))
+		line := firstLinkLine(string(blob))
+		if c.kind == "vmess-xhttp" {
+			vm, ok := decodeVmess(line)
+			if !ok {
+				t.Fatalf("vmess 链接解不开: %s", line)
+			}
+			if str(vm["net"]) != "xhttp" || str(vm["sni"]) != "xyz.trycloudflare.com" || str(vm["path"]) != "/abc-xhttp" {
+				t.Fatalf("vmess-xhttp 隧道链接不对: %+v", vm)
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, c.want) {
+			t.Fatalf("%s 隧道链接不对:\n得到: %s\n想要前缀: %s", c.kind, line, c.want)
+		}
+		if c.kind == "xhttp-udp-tls" && strings.Contains(line, "encryption=none") {
+			t.Errorf("开了 enc，隧道链接里不应该有 encryption=none: %s", line)
+		}
+	}
+}
+
+// TestQuickStartAcceptsSevenKinds quickStart 白名单扩到 7 种：
+// 7 种都通过类型检查（走到 systemd 检查才失败，本机没有 systemd）；
+// 非 WS/XHTTP 类在类型检查就被拒。
+func TestQuickStartAcceptsSevenKinds(t *testing.T) {
+	lp, _ := setupPanel(t)
+	if systemdAvailable() {
+		t.Skip("本机有 systemd，跳过（会真去启动隧道）")
+	}
+	for _, kind := range quickKinds {
+		file := kind + "-1.json"
+		writeTestNode(t, lp, file, `{"inbounds":[{"type":"vless","tag":"`+kind+`-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
+		_, err := quickStart(file)
+		if err == nil || strings.Contains(err.Error(), "不支持临时隧道") {
+			t.Errorf("%s 应该通过类型检查: %v", kind, err)
+		}
+	}
+	writeTestNode(t, lp, "trojan-tcp-1.json", `{"inbounds":[{"type":"trojan","tag":"trojan-tcp-1","listen":"::","listen_port":8101,"users":[{"name":"u1","password":"x"}]}]}`)
+	if _, err := quickStart("trojan-tcp-1.json"); err == nil || !strings.Contains(err.Error(), "不支持临时隧道") {
+		t.Errorf("trojan-tcp 应该在类型检查被拒: %v", err)
+	}
+}
+
+// TestQuickResetCredsAllXhttpKinds 重置凭据时，4 种 xhttp 入站的路径后缀都是 -xhttp。
+func TestQuickResetCredsAllXhttpKinds(t *testing.T) {
+	lp, _ := setupPanel(t)
+	for _, kind := range []string{"vmess-xhttp", "trojan-xhttp", "xhttp-udp-tls"} {
+		proto := "vmess"
+		if strings.HasPrefix(kind, "trojan") {
+			proto = "trojan"
+		} else if kind == "xhttp-udp-tls" {
+			proto = "vless"
+		}
+		user := `{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}`
+		if proto == "trojan" {
+			user = `{"name":"u1","password":"trojan-pass-1"}`
+		}
+		body := `{"inbounds":[{"type":"` + proto + `","tag":"` + kind + `-1","listen":"127.0.0.1","listen_port":8101,"users":[` + user + `],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`
+		writeTestNode(t, lp, kind+"-1.json", body)
+		_, path, err := quickResetCreds(kind + "-1.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(path, "-xhttp") {
+			t.Errorf("%s 重置后的路径后缀应该是 -xhttp: %s", kind, path)
+		}
+	}
+}
+
+// TestNodeEncToggleUpdatesQuickLink VLESS 临时隧道入站开加密后，
+// 隧道链接里的 encryption 要跟着换成新密钥（只 reload，不动隧道进程）。
+func TestNodeEncToggleUpdatesQuickLink(t *testing.T) {
+	lp, _ := setupPanel(t)
+	writeTestNode(t, lp, "vless-xhttp-1.json", `{"inbounds":[{"type":"vless","tag":"vless-xhttp-1","listen":"127.0.0.1","listen_port":8101,"users":[{"name":"u1","uuid":"11111111-2222-3333-4444-555555555555"}],"transport":{"type":"xhttp","path":"/abc-xhttp"}}]}`)
+	_ = os.WriteFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"),
+		[]byte("vless://11111111-2222-3333-4444-555555555555@cf.877774.xyz:443?encryption=none&security=tls&sni=abc-def.trycloudflare.com&type=xhttp&host=abc-def.trycloudflare.com&path=/abc-xhttp#%F0%9F%87%AF%E4%B8%B4%E6%97%B6%E9%9A%A7%E9%81%93\n"), 0644)
+	if err := setNodeEnc("vless-xhttp-1.json", true); err != nil {
+		t.Fatalf("开加密失败: %v", err)
+	}
+	blob, _ := os.ReadFile(filepath.Join(lp.URLDir, "vless-xhttp-1.txt"))
+	text := string(blob)
+	if strings.Contains(text, "encryption=none") {
+		t.Errorf("开加密后隧道链接里不应该还有 encryption=none: %s", text)
+	}
+	if !strings.Contains(text, "encryption=mlkem768x25519plus.native.1rtt.") {
+		t.Errorf("开加密后隧道链接应该带新密钥: %s", text)
+	}
+	if !strings.Contains(text, "sni=abc-def.trycloudflare.com") {
+		t.Errorf("开加密不该动隧道域名: %s", text)
 	}
 }
 

@@ -175,6 +175,26 @@ assert(el('#tunbody').innerHTML.includes('nTunZone'), '隧道弹窗能打开');
 wsNode.enc_on = true;
 assert(ctx.nodeSheetHTML(wsNode, '{}').includes('关闭 VLESS 加密'), '已开加密时按钮变成关闭');
 
+// ---- v1.5.26：临时隧道 7 种协议 + 切换协议弹窗 + 加密按钮 + 更新弹窗改小 ----
+// 切换协议弹窗列 7 种，当前协议标出、不可点
+const qswHtml = ctx.quickSwitchBoxHTML({ kind: 'vless-xhttp', tag: 'vless-xhttp-1' });
+for (const k of ctx.quickKinds) assert(qswHtml.includes(k), '切换协议弹窗列出 ' + k);
+assert(qswHtml.includes('data-qsw="vless-xhttp" disabled'), '切换协议弹窗里当前协议不可点');
+assert(!qswHtml.includes('data-qsw="vless-ws" disabled'), '切换协议弹窗里非当前协议可点');
+// 临时隧道面板：切换协议按钮 + VLESS 才有加密按钮
+const qVless = Object.assign({}, wsNode, { file: 'vless-xhttp-1.json', kind: 'vless-xhttp', tag: 'vless-xhttp-1', protocol: 'vless', quick: true, quick_on: true, quick_domain: 'a.trycloudflare.com', enc_on: false });
+const qVlessSheet = ctx.nodeSheetHTML(qVless, '{}');
+assert(qVlessSheet.includes('nQuickSwitch') && qVlessSheet.includes('切换协议'), '临时隧道面板有切换协议按钮');
+assert(qVlessSheet.includes('nEncToggle') && qVlessSheet.includes('开启 VLESS 加密'), 'VLESS 临时隧道入站的切换协议按钮右边有开启加密按钮');
+assert(!qVlessSheet.includes('切到 VMess WS') && !qVlessSheet.includes('data-qswitch'), '旧的切协议按钮已删掉');
+qVless.enc_on = true;
+assert(ctx.nodeSheetHTML(qVless, '{}').includes('关闭 VLESS 加密'), 'VLESS 临时隧道已开加密时按钮变成关闭');
+const qVmessSheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[2], '{}');
+assert(qVmessSheet.includes('nQuickSwitch'), 'VMess 临时隧道入站也有切换协议按钮');
+assert(!qVmessSheet.includes('nEncToggle'), 'VMess 临时隧道入站没有 VLESS 加密按钮');
+const qTrojan = Object.assign({}, qVless, { file: 'trojan-xhttp-1.json', kind: 'trojan-xhttp', tag: 'trojan-xhttp-1', protocol: 'trojan', enc_on: false });
+assert(!ctx.nodeSheetHTML(qTrojan, '{}').includes('nEncToggle'), 'Trojan 临时隧道入站没有 VLESS 加密按钮');
+
 // ---- v1.5.22：开 CDN / 开隧道能选已保存的凭证 ----
 const cdnCreds = { creds: [
   { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
@@ -844,6 +864,24 @@ assert(adminCss.includes('#logbox.modal'), '链接/配置弹窗在手机端恢�
   const m = adminCss.slice(adminCss.indexOf('#logbox.modal'));
   assert(m.slice(0, m.indexOf('}')).includes('justify-content:center'), '链接/配置弹窗 modal 水平+垂直居中');
 }
+// ---- v1.5.26：三个更新弹窗改小居中，只动 updbox ----
+// 跟 v1.5.20 的 confirmbox 同款豁免：手机上不再铺满整屏，恢复居中、高度由内容定
+assert(adminCss.includes('#updbox.modal'), '更新弹窗在手机端恢复居中（modal 居中规则）');
+{
+  const m = adminCss.slice(adminCss.indexOf('#updbox.modal'));
+  assert(m.slice(0, m.indexOf('}')).includes('align-items:center'), '更新弹窗 modal 水平+垂直居中');
+}
+assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉伸');
+{
+  const b = adminCss.slice(adminCss.indexOf('#updbox .sheet .body'));
+  assert(b.slice(0, b.indexOf('}')).includes('flex:none'), '更新弹窗 body 不 flex 拉伸，框高由内容决定');
+}
+{
+  const s = adminCss.slice(adminCss.indexOf('#updbox .sheet{'));
+  assert(s.slice(0, s.indexOf('}')).includes('height:auto'), '更新弹窗高度由内容定，不再铺满');
+}
+// 只豁免了 updbox：手机端豁免的弹窗只有 confirmbox、logbox、updbox 三个，其他弹窗没动
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 3, '手机端豁免的弹窗只有 confirmbox、logbox、updbox 三个');
 // 下拉菜单不再限高 320px：11 个协议一次显示完，不用滑动
 {
   const menuRule = css.slice(css.indexOf('#dselMenu'));
