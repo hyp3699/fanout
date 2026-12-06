@@ -321,7 +321,7 @@ function loadPane(name){
   if(name === 'nodes') loadNodes();
   if(name === 'subs') loadSubs();
   if(name === 'infra') loadInfra();
-  if(name === 'system'){ loadSystem(); loadUpdateStatus(); }
+  if(name === 'system'){ loadSystem(); }
 }
 
 // 轮询里顺手刷新当前标签页，但别把用户正在填的表单冲掉
@@ -1826,7 +1826,7 @@ function renderSystem(){
       + '<div class="acts">'
       + '<button data-svc="start">启动</button><button data-svc="stop">停止</button>'
       + '<button data-svc="restart">重启</button><button data-svc="reload">重载</button>'
-      + '<button data-svc="logs">日志</button></div></div>';
+      + '<button data-svc="logs">日志</button><button data-svc="update">更新</button></div></div>';
   }).join('');
 
   const fw = sysState.firewall || {};
@@ -1851,109 +1851,143 @@ function renderSystem(){
   renderOplog(sysState.ops);
 }
 
-// ---- 系统页更新：fanout 面板 + sing-box ----
-// 最新版本只在打开系统页、点“检查更新”、更新完成后才问 GitHub，
-// 不跟 15 秒一轮的 loadSystem 轮询走，免得刷爆 GitHub API 限额。
-var sysUpdateState = null; // {fanout: {...}|{error}, singbox: {...}|{error}}
-let sysUpdPoll = 0;
+// ---- 系统页更新：fanout / sing-box / nginx ----
+// v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
+// （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
+// 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。
+// 最新版本只在点更新按钮、更新完成后才去查，不跟 15 秒轮询走，
+// 免得刷爆 GitHub API 限额（apt 的 Candidate 每次点开弹窗才刷新索引）。
+var updKind = '';   // fanout | singbox | nginx
+var updLatest = '';
+var updPoll = 0;
 
-async function loadUpdateStatus(){
-  const box = $('#sysupdates');
-  if(box && !sysUpdateState) box.innerHTML = '<div class="hintline">正在检查更新…</div>';
-  const [fo, sb] = await Promise.all([
-    api('/api/update/check').catch(e => ({error: String(e && e.message || e)})),
-    api('/api/update/singbox/check').catch(e => ({error: String(e && e.message || e)})),
-  ]);
-  sysUpdateState = {fanout: fo, singbox: sb};
-  renderUpdateStatus();
+function updTitle(kind){
+  return kind === 'fanout' ? 'fanout 面板' : kind === 'singbox' ? 'sing-box' : 'nginx';
+}
+function updCheckPath(kind){
+  return kind === 'fanout' ? '/api/update/check'
+    : kind === 'singbox' ? '/api/update/singbox/check' : '/api/update/nginx/check';
+}
+function updApplyPath(kind){
+  return kind === 'fanout' ? '/api/update/apply'
+    : kind === 'singbox' ? '/api/update/singbox/apply' : '/api/update/nginx/apply';
+}
+function updStatusPath(kind){
+  // fanout 没有状态接口：它是同步接口，响应回来时已排队重启。
+  return kind === 'singbox' ? '/api/update/singbox/status' : '/api/update/nginx/status';
+}
+function setUpdStatus(t){ const s = $('#updstatus'); if(s) s.textContent = t; }
+function renderUpdVers(cur, latest){
+  $('#updvers').innerHTML = kv('当前版本', cur || '—') + kv('最新版本', latest || '—');
 }
 
-function updCardHTML(kind, title, cur, st, note){
-  const latest = st && st.latest ? st.latest : '';
-  const has = !!(st && st.has_update);
-  const err = st && st.error ? st.error : '';
-  let line = '';
-  if(err) line = '<div class="hintline bad">' + esc(err) + '</div>';
-  else if(has) line = '<div class="hintline">有新版本 ' + esc(latest) + (note ? ' · ' + esc(note) : '') + '</div>';
-  else if(latest) line = '<div class="hintline">已是最新（' + esc(latest) + '）</div>';
-  else line = '<div class="hintline">没查到最新版本</div>';
-  return '<div class="card"><div class="top"><span class="name">' + esc(title) + '</span>'
-    + '<span class="dim">当前 ' + esc(cur || '—') + '</span></div>'
-    + line
-    + '<div class="acts"><button data-upd="' + kind + '" ' + (has ? '' : 'disabled') + '>'
-    + (has ? '更新到 ' + esc(latest) : '已是最新') + '</button></div>'
-    + '<div class="hintline" id="updStatus-' + kind + '"></div></div>';
+async function openUpdateModal(kind){
+  updKind = kind;
+  updLatest = '';
+  $('#updtitle').textContent = '更新 · ' + updTitle(kind);
+  renderUpdVers('', '');
+  $('#updnote').textContent = '';
+  setUpdStatus('正在检查更新…');
+  const go = $('#updGo');
+  go.hidden = true; go.disabled = false; go.textContent = '更新';
+  openModal('updbox');
+  // 进行中的作业先显示阶段，不重新查版本
+  if(kind !== 'fanout'){
+    try{
+      const s = await api(updStatusPath(kind));
+      if(s && !s.done && s.stage && s.stage !== '没有进行中的更新'){
+        renderUpdVers('', s.latest || '');
+        setUpdStatus(s.stage + (s.detail ? '（' + s.detail + '）' : ''));
+        startUpdPoll(kind);
+        return;
+      }
+    }catch(e){}
+  }
+  await refreshUpdateModal();
 }
 
-function renderUpdateStatus(){
-  const box = $('#sysupdates');
-  if(!box || !sysUpdateState) return;
-  const o = (sysState && sysState.overview) || {};
-  const fo = sysUpdateState.fanout || {};
-  const sb = sysUpdateState.singbox || {};
-  box.innerHTML = updCardHTML('fanout', 'fanout 面板', o.version || fo.current || '', fo)
-    + updCardHTML('singbox', 'sing-box（-xhttp-limiter 版）', o.singbox_version || sb.current || '', sb, '只升版本号，不换版本类型');
+// 查最新版本并填进弹窗：有新版亮起“更新到 X”，已是最新就不给更新按钮。
+async function refreshUpdateModal(){
+  const kind = updKind;
+  if(!kind) return;
+  try{
+    const st = await api(updCheckPath(kind));
+    renderUpdVers(st.current || '', st.latest || '');
+    if(st.error){ setUpdStatus(st.error); return; }
+    // 只显示一句固定说明，不显示 Release 全文（正文很长，会撑满弹窗）。
+    $('#updnote').textContent = kind === 'nginx' ? (st.notes || '来源：nginx.org mainline 源')
+      : kind === 'singbox' ? '只升版本号，不换版本类型；配置原样保留'
+      : '服务会重启，界面会短暂断开。';
+    if(st.has_update){
+      updLatest = st.latest;
+      const go = $('#updGo');
+      go.hidden = false; go.disabled = false;
+      go.textContent = '更新到 ' + st.latest;
+      setUpdStatus('有新版本');
+    } else {
+      $('#updGo').hidden = true;
+      setUpdStatus(st.latest ? '已是最新（' + st.latest + '）' : '已是最新');
+    }
+  }catch(e){
+    setUpdStatus('检查更新失败：' + (e && e.message || e));
+  }
 }
 
-// 系统页更新按钮：事件委托，卡片是 renderUpdateStatus 反复重绘的。
-document.addEventListener('click', async e => {
-  const btn = e.target.closest('[data-upd]');
-  if(!btn || btn.disabled) return;
-  const kind = btn.dataset.upd;
-  const st = sysUpdateState && sysUpdateState[kind === 'fanout' ? 'fanout' : 'singbox'];
-  const latest = st && st.latest;
-  if(!latest) return;
-  const name = kind === 'fanout' ? 'fanout 面板' : 'sing-box';
-  if(!(await confirmBox('更新 ' + name + ' 到 ' + latest + '？'
-    + (kind === 'fanout' ? '服务会重启，界面会短暂断开。' : '配置原样保留，重启后同一份配置继续跑，节点会断一下。')))) return;
-  const statusEl = () => $('#updStatus-' + kind);
-  const setStatus = t => { const s = statusEl(); if(s) s.textContent = t; };
-  btn.disabled = true;
+function startUpdPoll(kind){
+  if(updPoll) clearInterval(updPoll);
+  updPoll = setInterval(async () => {
+    let s;
+    try{ s = await api(updStatusPath(kind)); }catch(err){ return; }
+    if(!s) return;
+    setUpdStatus(s.done
+      ? (s.error ? '更新失败：' + s.error : '已更新到 ' + (s.latest || updLatest) + '，新版本已生效。')
+      : (s.stage || '更新中…') + (s.detail ? '（' + s.detail + '）' : ''));
+    if(s.done){
+      clearInterval(updPoll); updPoll = 0;
+      $('#updGo').disabled = false;
+      loadSystem();
+      if(!s.error) refreshUpdateModal();
+    }
+  }, 1000);
+}
+
+$('#updGo').onclick = async () => {
+  const kind = updKind, latest = updLatest;
+  if(!kind || !latest) return;
+  const go = $('#updGo');
+  go.disabled = true;
   if(kind === 'fanout'){
     // 复用设置页同款同步接口：后端下载替换后排队重启，响应先回来。
-    setStatus('正在下载新版本…');
+    setUpdStatus('正在下载新版本…');
     try{
       const r = await api('/api/update/apply', {method: 'POST'});
       if(r.restarting){
-        setStatus('已下载新版本，服务正在重启，几秒后刷新页面即可。');
+        setUpdStatus('已下载新版本，服务正在重启，几秒后刷新页面即可。');
         toast('更新中，服务重启后刷新页面');
         setTimeout(() => location.reload(), 6000);
       } else {
-        setStatus(r.message || '已是最新版');
-        btn.disabled = false;
+        setUpdStatus(r.message || '已是最新版');
+        go.disabled = false;
       }
     }catch(err){
-      setStatus('更新失败：' + (err && err.message || err));
-      btn.disabled = false;
+      setUpdStatus('更新失败：' + (err && err.message || err));
+      go.disabled = false;
     }
     return;
   }
-  // sing-box：后台作业，前端轮询看阶段。
-  setStatus('正在启动更新…');
+  // sing-box / nginx：后台作业，前端轮询看阶段。
+  setUpdStatus('正在启动更新…');
   try{
-    const r = await api('/api/update/singbox/apply', {method: 'POST'});
+    const r = await api(updApplyPath(kind), {method: 'POST'});
     if(r.error) throw new Error(r.error);
-    if(!r.started){ setStatus(r.message || '已是最新版'); btn.disabled = false; return; }
+    if(!r.started){ setUpdStatus(r.message || '已是最新版'); go.disabled = false; return; }
   }catch(err){
-    setStatus('更新失败：' + (err && err.message || err));
-    btn.disabled = false;
+    setUpdStatus('更新失败：' + (err && err.message || err));
+    go.disabled = false;
     return;
   }
-  if(sysUpdPoll) clearInterval(sysUpdPoll);
-  sysUpdPoll = setInterval(async () => {
-    let s;
-    try{ s = await api('/api/update/singbox/status'); }catch(err){ return; }
-    if(!s) return;
-    setStatus(s.done
-      ? (s.error ? '更新失败：' + s.error : '已更新到 ' + (s.latest || latest) + '，新版本已生效。')
-      : (s.stage || '更新中…') + (s.detail ? '（' + s.detail + '）' : ''));
-    if(s.done){
-      clearInterval(sysUpdPoll); sysUpdPoll = 0;
-      btn.disabled = false;
-      loadUpdateStatus(); loadSystem();
-    }
-  }, 1000);
-});
+  startUpdPoll(kind);
+};
 
 function kv(label, value){
   return '<div class="kvitem"><b>' + esc(String(value)) + '</b><span>' + esc(label) + '</span></div>';
@@ -1981,6 +2015,11 @@ document.addEventListener('click', async e => {
   const card = btn.closest('[data-unit]');
   const unit = card.dataset.unit;
   const act = btn.dataset.svc;
+  if(act === 'update'){
+    // v1.5.25：更新按钮在各自的服务卡片里，点开弹窗看当前版与最新版。
+    openUpdateModal(unit === 'fanout' ? 'fanout' : unit === 'nginx' ? 'nginx' : 'singbox');
+    return;
+  }
   if(act === 'logs'){
     const d = await api('/api/system/logs?unit=' + encodeURIComponent(unit) + '&lines=160');
     $('#logtitle').textContent = '日志 · ' + unit;
@@ -2330,7 +2369,6 @@ function initAdmin(){
   $('#ncGoBind').onclick = submitNodeCertBind;
 
   $('#sysRefresh').onclick = () => loadSystem();
-  $('#updRefresh').onclick = () => loadUpdateStatus();
   $('#fwSync').onclick = openFwAllow;
   $('#opRefresh').onclick = loadOplog;
   $('#logclose').onclick = () => closeModal('logbox');

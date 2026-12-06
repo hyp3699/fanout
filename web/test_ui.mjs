@@ -57,6 +57,8 @@ const localStorage = {
 };
 const responses = {};
 const fetch = async (url) => ({
+  ok: true,
+  status: 200,
   json: async () => (responses[url] || { error: '没有这个接口：' + url }),
 });
 
@@ -608,7 +610,9 @@ assert(el('#cfbox').innerHTML.includes('Token abcd'), 'CF 凭证提示（脱敏�
 // ---- 系统 ----
 ctx.sysState = {
   overview: { version: 'v1.3.0', singbox_version: '1.14.4', public_ip: '203.0.113.9', hostname: 'vps', node_count: 2, user_count: 1, conf_count: 5, firewall: 'drop' },
-  services: [{ name: 'sing-box', label: 'sing-box', installed: true, active: true, enabled: true, init: 'systemd', uptime: '1天 02小时', pid: '123' }],
+  services: [{ name: 'sing-box', label: 'sing-box', installed: true, active: true, enabled: true, init: 'systemd', uptime: '1天 02小时', pid: '123' },
+    { name: 'nginx', label: 'nginx', installed: true, active: true, enabled: true, init: 'systemd', uptime: '1天 02小时', pid: '456' },
+    { name: 'fanout', label: 'fanout 面板', installed: true, active: true, enabled: true, init: 'systemd', uptime: '1天 02小时', pid: '789' }],
   firewall: { available: true, policy: 'drop', inbounds: [{ tag: 'vless-reality-1', port: 23456, tcp: true, udp: false, need: ['tcp'] }, { tag: 'hysteria2-1', port: 23457, tcp: false, udp: false, need: ['udp'] }],
     allowed: [{ port: 23456, tcp: true, udp: false, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'none', detail: '' }, process: 'sing-box' },
       { port: 23457, tcp: false, udp: true, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'cdn', detail: 'Cloudflare' }, process: 'sing-box' }],
@@ -618,27 +622,45 @@ ctx.sysState = {
 ctx.renderSystem();
 assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box 版本');
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
-// v1.5.24：系统页更新区——fanout 与 sing-box 各一张卡，有新版才亮更新按钮
-ctx.sysUpdateState = {
-  fanout: { current: 'v1.5.23', latest: 'v1.5.24', has_update: true, notes: '', url: '' },
-  singbox: { current: 'v1.14.7', latest: 'v1.14.7-xhttp-limiter', has_update: false, notes: '', url: '' },
-};
-ctx.renderUpdateStatus();
-const updHTML = el('#sysupdates').innerHTML;
-assert(updHTML.includes('fanout 面板'), '系统页有 fanout 面板更新卡');
-assert(updHTML.includes('sing-box'), '系统页有 sing-box 更新卡');
-assert(updHTML.includes('更新到 v1.5.24'), '有新版时 fanout 更新按钮亮起');
-assert(updHTML.includes('已是最新'), '已是最新时 sing-box 按钮置灰显示已是最新');
-assert(updHTML.includes('-xhttp-limiter'), 'sing-box 更新卡注明是 -xhttp-limiter 版');
-assert(updHTML.includes('data-upd="fanout"') && updHTML.includes('data-upd="singbox"'), '两张更新卡都有更新按钮');
-// fanout 已是最新、sing-box 有新版时反过来
-ctx.sysUpdateState = {
-  fanout: { current: 'v1.5.24', latest: 'v1.5.24', has_update: false, notes: '', url: '' },
-  singbox: { current: 'v1.14.7', latest: 'v1.14.8-xhttp-limiter', has_update: true, notes: '', url: '' },
-};
-ctx.renderUpdateStatus();
-assert(el('#sysupdates').innerHTML.includes('更新到 v1.14.8-xhttp-limiter'), '有新版时 sing-box 更新按钮亮起');
-assert(!el('#sysupdates').innerHTML.includes('更新到 v1.5.24'), '已是最新时 fanout 不显示更新按钮');
+// v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
+// （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
+// 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。
+const svcHTML = el('#services').innerHTML;
+assert((svcHTML.match(/data-svc="update"/g) || []).length === 3, '三张服务卡（sing-box / nginx / fanout）各有一个更新按钮');
+assert(svcHTML.includes('data-svc="start"') && svcHTML.includes('data-svc="logs"'), '服务卡片仍有启动与日志按钮');
+assert(typeof ctx.renderUpdateStatus === 'undefined' && typeof ctx.loadUpdateStatus === 'undefined', '单独更新栏已删除（无 renderUpdateStatus / loadUpdateStatus）');
+// nginx 有新版：弹窗显示当前版与最新版，更新按钮亮起
+responses['api/update/nginx/status'] = { done: true, stage: '没有进行中的更新' };
+responses['api/update/nginx/check'] = { current: '1.22.1', latest: '1.27.4-1~bookworm', has_update: true, notes: '来源：nginx.org mainline 源（与脚本同款）', url: '' };
+await ctx.openUpdateModal('nginx');
+assert(el('#updtitle').textContent.includes('nginx'), '更新弹窗标题是 nginx');
+assert(el('#updvers').innerHTML.includes('1.22.1') && el('#updvers').innerHTML.includes('1.27.4-1~bookworm'), 'nginx 弹窗显示当前版与最新版');
+assert(el('#updnote').textContent.includes('mainline'), 'nginx 弹窗注明来源是 mainline 源');
+assert(!el('#updGo').hidden && el('#updGo').textContent.includes('更新到 1.27.4-1~bookworm'), 'nginx 有新版时弹窗里有更新按钮');
+assert(el('#updstatus').textContent.includes('有新版本'), 'nginx 有新版时弹窗显示有新版本');
+// nginx 已是最新：不给更新按钮
+responses['api/update/nginx/check'] = { current: '1.27.4', latest: '1.27.4-1~bookworm', has_update: false, notes: '来源：nginx.org mainline 源（与脚本同款）', url: '' };
+await ctx.openUpdateModal('nginx');
+assert(el('#updGo').hidden, 'nginx 已是最新时弹窗不给更新按钮');
+assert(el('#updstatus').textContent.includes('已是最新'), 'nginx 已是最新时弹窗显示已是最新');
+// fanout 有新版
+responses['api/update/check'] = { current: 'v1.5.24', latest: 'v1.5.25', has_update: true, notes: '', url: '' };
+await ctx.openUpdateModal('fanout');
+assert(el('#updvers').innerHTML.includes('v1.5.24') && el('#updvers').innerHTML.includes('v1.5.25'), 'fanout 弹窗显示当前版与最新版');
+assert(!el('#updGo').hidden && el('#updGo').textContent.includes('更新到 v1.5.25'), 'fanout 有新版时弹窗里有更新按钮');
+// sing-box 有新版
+responses['api/update/singbox/status'] = { done: true, stage: '没有进行中的更新' };
+responses['api/update/singbox/check'] = { current: 'v1.14.7', latest: 'v1.14.8-xhttp-limiter', has_update: true, notes: '', url: '' };
+await ctx.openUpdateModal('singbox');
+assert(el('#updvers').innerHTML.includes('v1.14.7') && el('#updvers').innerHTML.includes('v1.14.8-xhttp-limiter'), 'sing-box 弹窗显示当前版与最新版');
+assert(!el('#updGo').hidden && el('#updGo').textContent.includes('更新到 v1.14.8-xhttp-limiter'), 'sing-box 有新版时弹窗里有更新按钮');
+assert(el('#updnote').textContent.includes('只升版本号'), 'sing-box 弹窗注明只升版本号');
+// 点更新按钮走后台作业：先显示“正在启动更新…”
+responses['api/update/nginx/apply'] = { ok: true, started: true, latest: '1.27.4-1~bookworm' };
+responses['api/update/nginx/check'] = { current: '1.22.1', latest: '1.27.4-1~bookworm', has_update: true, notes: '', url: '' };
+await ctx.openUpdateModal('nginx');
+await el('#updGo')._onclick();
+assert(el('#updstatus').textContent.includes('正在启动更新'), '点更新后弹窗显示正在启动更新');
 assert(el('#firewall').innerHTML.includes('已放行端口'), '防火墙卡片改名已放行端口');
 assert(el('#firewall').innerHTML.includes(':23456') && el('#firewall').innerHTML.includes('管理'), '已放行端口列出端口与管理按钮');
 assert(el('#firewall').innerHTML.includes('仅 CDN'), '已放行端口显示 CDN 限制');

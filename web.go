@@ -180,14 +180,6 @@ const indexTemplate = `<!DOCTYPE html>
     <div id="services"></div>
 
     <div class="bar" style="margin-top:22px">
-      <h2>更新</h2>
-      <span class="count">网页上更新，不用进 SSH</span>
-      <span class="spacer"></span>
-      <button id="updRefresh">检查更新</button>
-    </div>
-    <div id="sysupdates"></div>
-
-    <div class="bar" style="margin-top:22px">
       <h2>已放行端口</h2>
       <span class="count" id="fwcount"></span>
       <span class="spacer"></span>
@@ -899,6 +891,28 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button id="pfCancel">取消</button>
       <button class="primary" id="pfOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="updbox">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="updtitle">更新</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="updbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="kvgrid" id="updvers"></div>
+      <div class="hintline" id="updnote" style="margin-top:10px"></div>
+      <div class="hintline" id="updstatus" style="margin-top:6px"></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="updbox">关闭</button>
+      <button class="primary" id="updGo" hidden>更新</button>
     </div>
   </div>
 </div>

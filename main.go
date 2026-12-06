@@ -228,6 +228,9 @@ func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
 	mux.HandleFunc("/api/update/singbox/check", apiSingboxUpdateCheck)
 	mux.HandleFunc("/api/update/singbox/apply", apiSingboxUpdateApply)
 	mux.HandleFunc("/api/update/singbox/status", apiSingboxUpdateStatus)
+	mux.HandleFunc("/api/update/nginx/check", apiNginxUpdateCheck)
+	mux.HandleFunc("/api/update/nginx/apply", apiNginxUpdateApply)
+	mux.HandleFunc("/api/update/nginx/status", apiNginxUpdateStatus)
 }
 
 // initPanelCore 只做「面板自己能打开」所必需的三件事：访问口令、访问路径、Web 设置。
@@ -598,6 +601,49 @@ func apiSingboxUpdateApply(w http.ResponseWriter, r *http.Request) {
 // apiSingboxUpdateStatus 返回 sing-box 更新作业的当前阶段与结果。
 func apiSingboxUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if j := updateJobStatus("sing-box"); j != nil {
+		writeJSON(w, http.StatusOK, j)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"done": false, "stage": "没有进行中的更新"})
+}
+
+// apiNginxUpdateCheck 问 apt 里 nginx 的最新候选版本（nginx.org mainline 源，
+// 与 sing-box-08.sh 的 nginx 更新同款），回报当前/最新版本。
+func apiNginxUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	st, err := checkNginxUpdate()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "检查更新失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// apiNginxUpdateApply 后台启动 nginx 更新作业，立即返回；
+// 前端轮询 /api/update/nginx/status 看阶段与结果。
+func apiNginxUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "用 POST"})
+		return
+	}
+	st, err := checkNginxUpdate()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "检查更新失败: " + err.Error()})
+		return
+	}
+	if !st.HasUpdate {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": false, "message": "已经是最新版"})
+		return
+	}
+	if _, err := startUpdateJob("nginx", st.Latest, applyNginxUpdate); err != nil {
+		writeJSON(w, http.StatusOK, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true, "latest": st.Latest})
+}
+
+// apiNginxUpdateStatus 返回 nginx 更新作业的当前阶段与结果。
+func apiNginxUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if j := updateJobStatus("nginx"); j != nil {
 		writeJSON(w, http.StatusOK, j)
 		return
 	}
