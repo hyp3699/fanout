@@ -233,6 +233,17 @@ func readNodeDoc(file string) (map[string]any, error) {
 	return doc, nil
 }
 
+// userDisplayName 取用户在面板里的名字：配置里的 name，没有就回落到
+// username。socks5 / naive 的用户结构没有 name 字段，登录账号就是
+// username，显示名、限速键、轮换/删除匹配都用它（限速的 auth_user
+// 匹配的也是登录账号，去掉 name 后限速反而能真正生效）。
+func userDisplayName(m map[string]any) string {
+	if s := str(m["name"]); s != "" {
+		return s
+	}
+	return str(m["username"])
+}
+
 // describeNode 把入站 JSON 摊平成界面用的结构。
 func describeNode(file string, doc map[string]any) *node {
 	ib := firstInbound(doc)
@@ -253,7 +264,7 @@ func describeNode(file string, doc map[string]any) *node {
 	}
 	for _, u := range inboundUserMaps(ib) {
 		nu := nodeUser{
-			Name:     str(u["name"]),
+			Name:     userDisplayName(u),
 			UUID:     str(u["uuid"]),
 			Password: str(u["password"]),
 			Username: str(u["username"]),
@@ -331,6 +342,9 @@ func fillNodeRuntime(nodes []*node) {
 	lp := panelPaths()
 	chain := nftChain("inet filter script_input")
 	corrected := false
+	// configMigrated：有入站配置被迁移过（Snell psk / socks5-naive name），
+	// 循环结束要 reload 一次 sing-box 让新配置生效。
+	configMigrated := false
 	for _, n := range nodes {
 		if n.Port > 0 {
 			n.PortOK["tcp"] = nftPortOpen(chain, n.Port, "tcp")
@@ -398,12 +412,81 @@ func fillNodeRuntime(nodes []*node) {
 				corrected = true
 			}
 		}
+		// Snell 配置迁移（v1.5.23）：老入站的 ib["psk"] 还是标准 base64，
+		// 链接却是 base64url，sing-box 把 psk 当原样字符串做密钥，
+		// 两边不一致就全连不上。把配置里的 psk 也转成 base64url，
+		// 与链接保持同一个字符串；只在真改了的时候写回（一次迁移）。
+		if n.Kind == "snell" && n.Psk != "" {
+			if urlPSK := snellLinkPSK(n.Psk); urlPSK != n.Psk {
+				if doc, err := readNodeDoc(n.File); err == nil {
+					if ib := firstInbound(doc); ib != nil {
+						ib["psk"] = urlPSK
+						if err := saveNodeDoc(n.File, doc); err == nil {
+							n.Psk = urlPSK
+							if len(n.Users) > 0 {
+								n.Users[0].Password = urlPSK
+							}
+							configMigrated = true
+						}
+					}
+				}
+			}
+		}
+		// socks5 / naive 配置迁移（v1.5.23）：sing-box 这两种入站的用户结构
+		// 只有 username + password，没有 name 字段，配置里带 name 会导致
+		// check 报 unknown field "name"，入站建不出来。 strip 掉 name；
+		// 占位用户（name "tttttt"）：socks5 空 users 能起，直接删；
+		// naive 空 users 起不来（missing users），换成无 name 的占位用户
+		//（username "tttttt"，isPlaceholderUser 同款判断）。
+		if (n.Protocol == "socks" || n.Protocol == "naive") && n.File != "" {
+			if doc, err := readNodeDoc(n.File); err == nil {
+				if ib := firstInbound(doc); ib != nil {
+					if users, ok := ib["users"].([]any); ok {
+						var cleaned []any
+						changed := false
+						for _, u := range users {
+							m := obj(u)
+							if m == nil {
+								cleaned = append(cleaned, u)
+								continue
+							}
+							if str(m["name"]) == placeholderUser {
+								changed = true
+								if n.Protocol == "naive" {
+									pw := str(m["password"])
+									if pw == "" {
+										pw = randomAPIKey(24)
+									}
+									cleaned = append(cleaned, map[string]any{"username": placeholderUser, "password": pw})
+								}
+								continue
+							}
+							if _, hasName := m["name"]; hasName {
+								delete(m, "name")
+								changed = true
+							}
+							cleaned = append(cleaned, m)
+						}
+						if changed {
+							ib["users"] = cleaned
+							if err := saveNodeDoc(n.File, doc); err == nil {
+								configMigrated = true
+							}
+						}
+					}
+				}
+			}
+		}
 		n.Links = links
 	}
 	// 有链接被纠正了路径，订阅文件也跟着重建一次。
 	if corrected {
 		_ = rebuildSubFile()
 		_ = refreshUserSubs()
+	}
+	// 有入站配置被迁移过，reload 一次 sing-box 让新配置生效（只 reload 不重启）。
+	if configMigrated {
+		_ = applySingboxReload()
 	}
 }
 
@@ -416,6 +499,20 @@ func firstInbound(doc map[string]any) map[string]any {
 		return nil
 	}
 	return obj(inbounds[0])
+}
+
+// cloneMap 深拷贝一份 map（JSON 来回一次）：dry-run 时在副本上试操作，
+// 不动原件。
+func cloneMap(m map[string]any) map[string]any {
+	blob, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(blob, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func inboundUserMaps(ib map[string]any) []map[string]any {
@@ -720,7 +817,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	case "socks5":
 		su := randomAPIKey(15)
 		user = nodeUser{Name: userName, Username: su, Password: password}
-		ib["users"] = []any{map[string]any{"name": userName, "username": su, "password": password}}
+		// v1.5.23：socks 用户结构只有 username + password，没有 name 字段，
+		// 写了会被 sing-box check 以 unknown field "name" 拒绝，入站建不出来。
+		ib["users"] = []any{map[string]any{"username": su, "password": password}}
 	case "vless-xhttp":
 		path := "/" + randomHex(6) + "-xhttp"
 		ib["users"] = []any{userMap(user)}
@@ -748,7 +847,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	case "naiveproxy":
 		nuser := randomAPIKey(16)
 		user = nodeUser{Name: userName, Username: nuser, Password: nuser}
-		ib["users"] = []any{map[string]any{"name": userName, "username": nuser, "password": nuser}}
+		// v1.5.23：naive 用户结构只有 username + password，没有 name 字段，
+		// 写了会被 sing-box check 以 unknown field "name" 拒绝，入站建不出来。
+		ib["users"] = []any{map[string]any{"username": nuser, "password": nuser}}
 		ib["tls"] = map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
 	case "vmess-ws", "vless-ws":
 		path := "/" + randomHex(6) + "-ws"
@@ -839,7 +940,10 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		if _, err := rand.Read(pskBytes); err != nil {
 			return nil, user, err
 		}
-		psk := base64.StdEncoding.EncodeToString(pskBytes)
+		// v1.5.23：psk 全程用 base64url（与链接一致）。v1.5.21 只改了链接，
+		// 配置里还是标准 base64，sing-box 把 psk 当原样字符串做密钥，
+		// 两边不一致就报 cipher: message authentication failed，全连不上。
+		psk := base64.RawURLEncoding.EncodeToString(pskBytes)
 		user = nodeUser{Name: userName, Password: psk}
 		ib["version"] = 6
 		ib["psk"] = psk
@@ -929,12 +1033,18 @@ func buildStreamInbound(ib map[string]any, spec nodeCreateSpec, user *nodeUser, 
 const placeholderUser = "tttttt"
 
 func isPlaceholderUser(m map[string]any) bool {
-	return str(m["name"]) == placeholderUser
+	// name "tttttt" 是老式占位用户；naive 的用户结构没有 name 字段，
+	// 占位用户改用 username "tttttt" 标识（见 addPlaceholderUser）。
+	return str(m["name"]) == placeholderUser || str(m["username"]) == placeholderUser
 }
 
 // addPlaceholderUser 照第一个用户的字段形状补一个占位用户，凭据全部新生成。
 func addPlaceholderUser(ib map[string]any) {
-	if ib == nil || str(ib["type"]) == "shadowsocks" {
+	// v1.5.23：socks 空 users 能起（实测 check 通过），不用占位用户，
+	// 与 shadowsocks 同款处理；naive 空 users 起不来（missing users），
+	// 仍要占位用户，但 naive 的用户结构没有 name 字段，占位用户只写
+	// username "tttttt" + password，不写 name。
+	if ib == nil || str(ib["type"]) == "shadowsocks" || str(ib["type"]) == "socks" {
 		return
 	}
 	users, _ := ib["users"].([]any)
@@ -950,16 +1060,25 @@ func addPlaceholderUser(ib map[string]any) {
 	if first == nil {
 		return
 	}
-	p := map[string]any{"name": placeholderUser}
+	p := map[string]any{}
+	if str(ib["type"]) == "naive" {
+		p["username"] = placeholderUser
+	} else {
+		p["name"] = placeholderUser
+	}
 	for k, v := range first {
 		switch k {
 		case "name":
+			// 占位用户的 name 已在上面定好（naive 没有 name 字段，不复制）。
 		case "uuid":
 			p[k] = newUUID()
 		case "password":
 			p[k] = randomAPIKey(24)
 		case "username":
-			p[k] = "t" + randomHex(6)
+			// naive 占位用户的 username 就是 "tttttt"，不随机；其余协议随机。
+			if str(ib["type"]) != "naive" {
+				p[k] = "t" + randomHex(6)
+			}
 		default:
 			p[k] = v
 		}
@@ -1109,7 +1228,10 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 
 // ---- 生成链接 ----
 
-// snellLinkPSK 把入站顶层 psk（标准 base64）转成链接里用的 base64url 形式。
+// snellLinkPSK 把 psk 转成链接里用的 base64url 形式。
+// v1.5.23 起入站配置里的 psk 本身就是 base64url，这里是恒等；
+// 老入站（v1.5.21/22 建的，配置里是标准 base64）仍会转一次，
+// 迁移完成前链接与配置可能暂时不一致，见 fillNodeRuntime。
 // 标准 base64 的 +、/、= 在 URI userinfo 里会打断解析：Throne 把第一个 / 之前
 // 当成 host，既找不到 server_port 也找不到 psk，导入失败。
 // 解不出来（已是 base64url 或手改的陌生值）就原样返回，不破坏现有链接。

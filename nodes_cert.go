@@ -334,6 +334,14 @@ func unbindNodeCert(file string) (*node, error) {
 // （CDN / 隧道行原样保留）→ 重建订阅 → 重载 sing-box（只 reload 不重启，
 // 与 v1.5.6 一致）。重载失败不算致命：原因写进 Remark 带回去。
 func finishNodeCertChange(oldNode *node, file string) (*node, error) {
+	return rebuildNodeLinkFile(oldNode, file)
+}
+
+// rebuildNodeLinkFile 重建一个入站的链接文件：直连链接按当前用户重建，
+// CDN / 隧道行原样保留；然后重建订阅、重载 sing-box。
+// 换证书、换凭据都要走这里：只做文本替换会漏掉口令早已不同步的老行
+// （比如 SS 轮换前链接里的口令比配置里还旧一轮，按旧口令比对不上）。
+func rebuildNodeLinkFile(oldNode *node, file string) (*node, error) {
 	n, _, err := loadNode(file)
 	if err != nil {
 		return nil, err

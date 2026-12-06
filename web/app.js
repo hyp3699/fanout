@@ -347,7 +347,7 @@ async function poll(){
 let regions = [], region = '', regionsLoaded = false;
 
 // 打开时挪到 body 最后：后开的弹窗永远叠在前一个上面（比如节点面板里点限速/流量）
-function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.add('open'); if(typeof syncDselAll === 'function') syncDselAll(m); }
+function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.add('open'); if(typeof dselSyncAll === 'function') dselSyncAll(m); }
 function closeModal(id){ $('#' + id).classList.remove('open'); }
 
 document.addEventListener('click', e => {
@@ -361,6 +361,9 @@ document.addEventListener('keydown', e => {
   // 确认弹窗开着时 Esc = 取消确认，不动底下的弹窗（cfDone 在 admin.js 里）。
   const cb = document.getElementById('confirmbox');
   if(cb && cb.classList.contains('open') && typeof cfDone === 'function'){ cfDone(false); return; }
+  // 输入弹窗开着时 Esc = 取消输入（pfDone 在 admin.js 里）。
+  const pb = document.getElementById('promptbox');
+  if(pb && pb.classList.contains('open') && typeof pfDone === 'function'){ pfDone(null); return; }
   document.querySelectorAll('.modal.open').forEach(m => m.classList.remove('open'));
 });
 document.querySelectorAll('.modal').forEach(m => {
@@ -647,7 +650,12 @@ function openRule(id, exitHost){
   openModal('rulebox');
 }
 
-$('#rsadd').onclick = () => { $('#rsets').insertAdjacentHTML('beforeend', rsRow('', '')); };
+$('#rsadd').onclick = () => {
+  $('#rsets').insertAdjacentHTML('beforeend', rsRow('', ''));
+  // v1.5.23：新插的行里有 .rsfmt select，不能只靠 MutationObserver 异步补——
+  // 这里同步增强，点开就是深色 dsel 菜单，不留原生下拉出现的窗口。
+  if(typeof dselSyncAll === 'function') dselSyncAll($('#rsets'));
+};
 
 $('#rsave').onclick = async e => {
   const all = $('#rall').checked;

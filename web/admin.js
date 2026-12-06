@@ -124,6 +124,27 @@ function cfDone(val){
   if(cfResolve){ const r = cfResolve; cfResolve = null; r(val); }
 }
 
+// 输入弹窗（v1.5.23）：最后一处原生 window.prompt（改凭证名）换成面板自己的
+// 深色弹窗，做法与 confirmBox 相同：复用 .modal/.sheet；确定返回输入框的值，
+// 取消返回 null；没有弹窗 DOM 时回退原生 prompt。
+let pfResolve = null;
+function promptBox(text, defVal){
+  const box = $('#promptbox');
+  const txt = $('#pfText');
+  const input = $('#pfInput');
+  if(!box || !txt || !input) return Promise.resolve(window.prompt(text, defVal));
+  txt.textContent = text;
+  input.value = defVal || '';
+  openModal('promptbox');
+  // 打开后聚焦并全选，方便直接改名字（手机上弹键盘）。
+  setTimeout(() => { try{ input.focus(); input.select(); }catch(e){} }, 50);
+  return new Promise(res => { pfResolve = res; });
+}
+function pfDone(val){
+  closeModal('promptbox');
+  if(pfResolve){ const r = pfResolve; pfResolve = null; r(val); }
+}
+
 // ---- 深色下拉（v1.5.19）：原生 <select> 的弹出列表在手机浏览器上是白底，
 // color-scheme: dark 在部分浏览器上不生效。改成面板自己的深色下拉：
 // 原生 select 藏起来（值与 change 事件逻辑全部保留），按钮 + 深色菜单取而代之。
@@ -240,9 +261,10 @@ function dselEnhance(sel){
 }
 // 面板里所有原生 select 都换成深色下拉（含之后动态加进来的：
 // 节点面板重建、隧道向导等都会往 DOM 里插 select）。
+// 注意顺序：先挂 MutationObserver 再同步增强——同步增强万一在某个 select
+// 上抛错，observer 也已经挂上，后加的 select 仍能被异步补上。
 function dselEnhanceAll(){
   if(typeof document === 'undefined') return;
-  dselSyncAll(document);
   if(typeof MutationObserver !== 'undefined' && document.body){
     const ob = new MutationObserver(function(muts){
       for(const m of muts){
@@ -255,6 +277,7 @@ function dselEnhanceAll(){
     });
     ob.observe(document.body, {childList: true, subtree: true});
   }
+  dselSyncAll(document);
 }
 // 点菜单外面、滚屏、改尺寸都收起菜单（Esc 在 app.js 的 keydown 里处理）。
 if(typeof document !== 'undefined' && document.addEventListener){
@@ -488,14 +511,13 @@ async function deleteNodeUI(file){
 
 // ---- 节点详情面板 ----
 
-async function ensureZones(){
-  if((infraState.zones || []).length) return;
-  try{
-    const cf = await api('/api/cf');
-    infraState.cf = cf;
-    infraState.zones = cf.zones || [];
-  }catch(e){}
-}
+// v1.5.23：管理弹窗先开后填。以前点“管理”要串行等 4 个请求全走完才开弹窗，
+// 其中 ensureZones → /api/cf 有凭证时串行调最多 4 次 Cloudflare API
+// （实测每次往返约 0.2–0.5 秒，4 次约 1–3 秒），所以点一下要等 3 秒。
+// 现在立刻开弹窗显示加载态，detail 与 users 并行发，证书选项等 detail
+// 回来再发（它依赖 nodeCur.cert_eligible），回来一项填一项；
+// CF 域名不再这里拉，只在点开 CDN/隧道且有凭证时才拉（见 loadZoneSelectOnOpen）。
+var nodeSheetSeq = 0;
 
 async function refreshNodeCertOpts(file){
   nodeCertOpts = null;
@@ -505,19 +527,29 @@ async function refreshNodeCertOpts(file){
 }
 
 async function openNodeSheet(file){
-  await ensureZones();
-  if(typeof users !== 'undefined' && !(users && (users.users || []).length)){
-    try{ users = await api('/api/users'); }catch(e){}
-  }
-  const d = await api('/api/nodes/detail?file=' + encodeURIComponent(file));
-  if(d.error) return toast(d.error, true);
+  const my = ++nodeSheetSeq;
+  $('#nodetitle').textContent = '加载中…';
+  $('#nodebody').innerHTML = '<div class="hintline">正在读取节点信息…</div>';
+  openModal('nodesheet');
+  const usersP = (typeof users !== 'undefined' && !(users && (users.users || []).length))
+    ? api('/api/users').then(d => { users = d; }).catch(() => {})
+    : Promise.resolve();
+  let d;
+  try{ d = await api('/api/nodes/detail?file=' + encodeURIComponent(file)); }
+  catch(e){ d = {error: String((e && e.message) || e)}; }
+  if(my !== nodeSheetSeq) return; // 已切到别的节点，不覆盖
+  if(d.error){ closeModal('nodesheet'); return toast(d.error, true); }
   nodeCur = d.node;
   nodeCur.obfs_password = d.obfs_password || '';
-  await refreshNodeCertOpts(file);
+  await Promise.all([usersP, refreshNodeCertOpts(file)]);
+  if(my !== nodeSheetSeq) return;
   $('#nodetitle').textContent = nodeCur.tag;
   $('#nodebody').innerHTML = nodeSheetHTML(nodeCur, d.config || '');
+  // v1.5.23：面板是先开后填，innerHTML 在 openModal 之后写，里面的 select
+  // （如 Reality 的 #nSNI）不能只靠 MutationObserver 异步补——这里同步增强，
+  // 点开就是深色 dsel 菜单，不留原生下拉出现的窗口。
+  dselSyncAll($('#nodebody'));
   bindNodeSheet(nodeCur);
-  openModal('nodesheet');
 }
 
 // 临时隧道协议切换：只给 WebSocket 目标。CF 会缓冲 XHTTP 的流式响应，
@@ -638,6 +670,7 @@ function bindNodeSheet(n){
       nodeCur.obfs_password = fresh.obfs_password || '';
       await refreshNodeCertOpts(file);
       $('#nodebody').innerHTML = nodeSheetHTML(nodeCur, fresh.config || '');
+      dselSyncAll($('#nodebody')); // 同 openNodeSheet：重建后面板里可能有新 select，同步增强
       bindNodeSheet(nodeCur);
     }
     loadNodes(true);
@@ -790,7 +823,7 @@ function bindCDNBox(n){
   });
   if($('#nCDNLoad')) $('#nCDNLoad').onclick = () => cfCredLoadZones('nCDN', ['#nCDNZone']);
   if($('#nCDNCred')) $('#nCDNCred').onchange = () => cfCredLoadZones('nCDN', ['#nCDNZone'], true);
-  fillZoneSelect('#nCDNZone');
+  loadZoneSelectOnOpen('nCDN', '#nCDNZone');
   if($('#nCDNOn')) $('#nCDNOn').onclick = async () => {
     const zone = $('#nCDNZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
@@ -829,7 +862,7 @@ function bindTunBox(n){
   const file = n.file;
   if($('#nTunLoad')) $('#nTunLoad').onclick = () => cfCredLoadZones('nTun', ['#nTunZone']);
   if($('#nTunCred')) $('#nTunCred').onchange = () => cfCredLoadZones('nTun', ['#nTunZone'], true);
-  fillZoneSelect('#nTunZone');
+  loadZoneSelectOnOpen('nTun', '#nTunZone');
   if($('#nTunOn')) $('#nTunOn').onclick = async () => {
     const zone = $('#nTunZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
@@ -1024,9 +1057,14 @@ async function openSubAdd(){
   $('#saName').value = '';
   $('#saUUID').value = '';
   const nodes = (nodesState.nodes || []);
+  // v1.5.23：Snell 只有一个共享密钥、加不了用户，默认不勾选且禁用
+  //（后端 dry-run 也会整体拒绝，但前端先拦住，免得用户白填一通）。
   $('#saFiles').innerHTML = nodes.length
-    ? nodes.map(n => '<label><input type="checkbox" value="' + esc(n.file) + '" checked> '
-      + esc(n.tag) + ' <span class="dim">:' + n.port + '</span></label>').join('')
+    ? nodes.map(n => n.kind === 'snell'
+      ? '<label class="dim"><input type="checkbox" value="' + esc(n.file) + '" disabled> '
+        + esc(n.tag) + ' <span class="dim">:' + n.port + '（Snell 不支持加用户）</span></label>'
+      : '<label><input type="checkbox" value="' + esc(n.file) + '" checked> '
+        + esc(n.tag) + ' <span class="dim">:' + n.port + '</span></label>').join('')
     : '<div class="hintline">还没有入站，先添加一个</div>';
   const go = $('#saGo'); go.disabled = false; go.textContent = '创建';
   $('#saSite').hidden = true;
@@ -1326,7 +1364,7 @@ function credDisplayName(id){
   return cur ? cur.name : id;
 }
 async function renameCred(id){
-  const name = window.prompt('给凭证改个名字', credDisplayName(id));
+  const name = await promptBox('给凭证改个名字', credDisplayName(id));
   if(name === null) return;
   const d = await postJSON('/api/cf/creds', {action: 'rename', id, name: (name || '').trim()});
   if(d.error) return toast(d.error, true);
@@ -1714,6 +1752,15 @@ function fillZoneSelect(sel){
   el.innerHTML = zones.map(z => '<option value="' + esc(z.name) + '">' + esc(z.name) + '</option>').join('');
 }
 
+// v1.5.23：域名只在点开 CDN/隧道且有凭证时才拉。以前点“管理”就通过
+// ensureZones 预拉 /api/cf（有凭证时 4 次 CF 往返，点一下等 3 秒），
+// 现在挪到这里：有已保存凭证就用它调 /api/cf/zones 拉一次；
+// 没凭证不发请求，直接显示提示（fillZoneSelect 的行为不变）。
+function loadZoneSelectOnOpen(prefix, sel){
+  if(cfSavedCredVal(prefix)){ cfCredLoadZones(prefix, [sel], true); return; }
+  fillZoneSelect(sel);
+}
+
 // ================= 系统 =================
 
 var sysState = null;
@@ -1911,6 +1958,9 @@ function openFwManage(port){
   const cur = fwIPModeText(p);
   const curIP = p.tcp ? (p.tcp_ip || {}) : (p.udp_ip || {});
   const closeBtns = [];
+  // v1.5.23：TCP 和 UDP 都放行时再给一个“关闭放行”按钮，点一次同时关两个；
+  // 只开一个协议时保持原来的单个按钮，不多余显示。后端 close 已支持 proto 'both'。
+  if(p.tcp && p.udp) closeBtns.push('<button class="danger" id="fwmCloseBoth">关闭放行</button>');
   if(p.tcp) closeBtns.push('<button class="danger" id="fwmCloseTCP">关闭 TCP</button>');
   if(p.udp) closeBtns.push('<button class="danger" id="fwmCloseUDP">关闭 UDP</button>');
   $('#fwmtitle').textContent = '管理端口 ' + port;
@@ -1932,8 +1982,18 @@ function openFwManage(port){
   };
   if($('#fwmCloseTCP')) $('#fwmCloseTCP').onclick = () => closeOne('tcp');
   if($('#fwmCloseUDP')) $('#fwmCloseUDP').onclick = () => closeOne('udp');
+  if($('#fwmCloseBoth')) $('#fwmCloseBoth').onclick = async () => {
+    if(!(await confirmBox('关闭端口 ' + port + ' 的 TCP 和 UDP 放行？'))) return;
+    const d = await postJSON('/api/firewall', {action: 'close', port, proto: 'both'});
+    if(d.error) return toast(d.error, true);
+    toast('已关闭 ' + port + '/TCP+UDP');
+    closeModal('fwmanage');
+    loadSystem();
+  };
   $('#fwmSave').onclick = async () => {
     const f = fwReadIPModeForm('fwm');
+    // v1.5.23：选“特定 IP”却一个 IP 都不填等于放行全网，前端先拦住。
+    if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
     const d = await postJSON('/api/firewall', {action: 'setip', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
     if(d.error) return toast(d.error, true);
     toast('已保存端口 ' + port + ' 的 IP 限制');
@@ -1972,6 +2032,9 @@ function renderFwAllow(d){
     + '<div class="row2"><label class="field"><span>端口</span><input id="fwaPort" type="number" min="1" max="65535" placeholder="例如 443"></label></div>'
     + fwAllowFormHTML('fwa', 'both', 'none', '', ['cloudflare', 'gcore', 'aws'])
     + '<div class="rowbtn"><button class="primary" id="fwaGo">确认放行</button></div></div>';
+  // v1.5.23：放行弹窗是先开后填，里面的协议/IP 模式两个 select 不能只靠
+  // MutationObserver 异步补——这里同步增强，点开就是深色 dsel 菜单。
+  dselSyncAll($('#fwabody'));
   fwBindIPModeForm('fwa');
   fwSetCDNWarn('fwa', cdn);
   document.querySelectorAll('#fwabody [data-fwallow]').forEach(b => {
@@ -1992,6 +2055,8 @@ function renderFwAllow(d){
     const port = parseInt((($('#fwaPort').value || '') + '').trim(), 10);
     if(!port || port < 1 || port > 65535) return toast('端口无效（1-65535）', true);
     const f = fwReadIPModeForm('fwa');
+    // v1.5.23：选“特定 IP”却一个 IP 都不填等于放行全网，前端先拦住。
+    if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
     const r = await postJSON('/api/firewall', {action: 'allow', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
     if(r.error) return toast(r.error, true);
     toast('已放行端口 ' + port);
@@ -2019,6 +2084,12 @@ function initAdmin(){
   if(cfOk) cfOk.onclick = () => cfDone(true);
   if(cfCancel) cfCancel.onclick = () => cfDone(false);
   if(cfBox) cfBox.onclick = e => { if(e.target === cfBox) cfDone(false); };
+  // 输入弹窗的按钮：确定返回输入值 / 取消返回 null；点遮罩也算取消；回车 = 确定。
+  const pfOk = $('#pfOk'), pfCancel = $('#pfCancel'), pfBox = $('#promptbox'), pfInput = $('#pfInput');
+  if(pfOk) pfOk.onclick = () => pfDone(pfInput ? pfInput.value : '');
+  if(pfCancel) pfCancel.onclick = () => pfDone(null);
+  if(pfBox) pfBox.onclick = e => { if(e.target === pfBox) pfDone(null); };
+  if(pfInput) pfInput.addEventListener('keydown', e => { if(e.key === 'Enter') pfDone(pfInput.value); });
   // 顶部标签
   let saved = 'tunnels';
   try{ saved = localStorage.getItem('fanout-tab') || 'tunnels'; }catch(e){}

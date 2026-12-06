@@ -226,7 +226,12 @@ func TestBuildInboundDocMatchesScriptLayout(t *testing.T) {
 		if len(users) != 1 {
 			t.Errorf("%s 应该有 1 个用户，实际 %d", kind, len(users))
 		}
-		if str(users[0]["name"]) != user.Name {
+		// socks5 / naive 的用户结构没有 name 字段，显示名就是 username（登录账号）。
+		wantName := user.Name
+		if kind == "socks5" || kind == "naiveproxy" {
+			wantName = user.Username
+		}
+		if userDisplayName(users[0]) != wantName {
 			t.Errorf("%s 用户名字不一致", kind)
 		}
 		// 每种协议都得有能用的凭据

@@ -146,7 +146,9 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 		if _, err := rand.Read(pskBytes); err != nil {
 			return "", err
 		}
-		newVal := base64.StdEncoding.EncodeToString(pskBytes)
+		// v1.5.23：新 psk 用 base64url，与入站配置、链接保持同一个字符串
+		// （sing-box 把 psk 当原样字符串做密钥，两边不一致就连不上）。
+		newVal := base64.RawURLEncoding.EncodeToString(pskBytes)
 		ib["psk"] = newVal
 		if err := saveNodeDoc(file, doc); err != nil {
 			return "", err
@@ -167,7 +169,7 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 	}
 	target := -1
 	for i, u := range users {
-		if userName == "" || str(u["name"]) == userName {
+		if userName == "" || userDisplayName(u) == userName {
 			target = i
 			break
 		}
@@ -201,8 +203,24 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 		return "", fmt.Errorf("新值长度要在 4-128 之间")
 	}
 	u[field] = newVal
+	// v1.5.23：SS / ShadowTLS 顶层 password 与 users[] 各一份，轮换要一起改。
+	// 之前只改 users[]，顶层残留旧口令；users[] 存在时 sing-box 忽略顶层口令，
+	// 旧口令连不上、新口令又不在链接里，用户两头落空。
+	if t := str(ib["type"]); t == "shadowsocks" || t == "shadowtls" {
+		ib["password"] = newVal
+	}
 	if err := saveNodeDoc(file, doc); err != nil {
 		return "", err
+	}
+	// v1.5.23：SS / ShadowTLS 轮换后全文重建链接文件（不用文本替换）：
+	// 老版本轮换后链接里还是更旧的口令，文本替换按旧口令比对不上；
+	// 重建按当前 users[] 重新生成，一定对得上；CDN / 隧道行原样保留
+	//（这两类协议本来也没有 CDN / 隧道行）。
+	if t := str(ib["type"]); t == "shadowsocks" || t == "shadowtls" {
+		if _, err := rebuildNodeLinkFile(n, file); err != nil {
+			return "", err
+		}
+		return newVal, nil
 	}
 	// 链接文件里把旧值替换成新值（与脚本一致，只动身份部分）
 	urlFile := nodeURLFile(n)
@@ -253,6 +271,22 @@ func rewriteCredInText(text, old, newVal string, user map[string]any) string {
 			} else if strings.HasPrefix(line, "snell://"+snellLinkPSK(old)+"@") {
 				line = strings.Replace(line, "snell://"+snellLinkPSK(old)+"@", "snell://"+snellLinkPSK(newVal)+"@", 1)
 			}
+		} else if strings.HasPrefix(line, "ss://") {
+			// v1.5.23：ss 链接的 userinfo 是 base64(method:密码)，解出来
+			// 比对旧密码，对得上才换成新密码再编回去。
+			rest := line[len("ss://"):]
+			if at := strings.Index(rest, "@"); at > 0 {
+				if raw, err := decodeSSUserinfo(rest[:at]); err == nil {
+					if i := strings.Index(raw, ":"); i >= 0 && raw[i+1:] == old {
+						if pw, ok := ssUserinfoPassword(rest[:at], newVal); ok {
+							line = "ss://" + pw + rest[at:]
+						}
+					}
+				}
+			}
+		} else if strings.HasPrefix(line, "shadowtls://"+old+"@") {
+			// v1.5.23：ShadowTLS 链接的 userinfo 就是明文密码，直接换。
+			line = strings.Replace(line, "shadowtls://"+old+"@", "shadowtls://"+newVal+"@", 1)
 		} else {
 			for _, scheme := range []string{"vless", "hysteria2", "anytls", "trojan", "socks", "hy2"} {
 				if strings.HasPrefix(line, scheme+"://"+old+"@") {

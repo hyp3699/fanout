@@ -13,7 +13,10 @@ import (
 // v1.5.21：Snell 链接的 psk 是标准 base64（含 +、/、=），直接拼进 URI userinfo
 // 会打断解析——Throne 把第一个 / 之前当成 host，既找不到 server_port 也找
 // 不到 psk，导入失败（用户 2026-12-05 21:57 截图）。
-// 修法：链接里的 psk 改用 base64url；服务端配置里的 psk 字段不动。
+// 修法：链接里的 psk 改用 base64url。
+// v1.5.23 补充：只改链接不够——sing-box 把 psk 当原样字符串做密钥，
+// 配置里还是标准 base64 时两边不一致，全连不上（cipher 认证失败）。
+// 所以配置里的 psk 也改成 base64url，与链接保持同一个字符串。
 
 // 用户截图里的 psk（标准 base64，32 字节，含 /、+、=）。
 const snellReportedPSK = "CrtgWWFXtnvMK/SkDNzg4s/YykTI+hgskV/Ubvcqiqc="

@@ -879,6 +879,20 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="promptbox">
+  <div class="sheet">
+    <div class="body">
+      <div id="pfText" style="white-space:pre-wrap"></div>
+      <input id="pfInput" type="text" spellcheck="false">
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="pfCancel">取消</button>
+      <button class="primary" id="pfOk">确定</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>{{JS}}</script>

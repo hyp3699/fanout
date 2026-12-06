@@ -718,6 +718,12 @@ func validateIPMode(ipMode string, customIPs, cdn []string) error {
 	switch ipMode {
 	case "", ipModeNone, ipModeIPv4, ipModeIPv6:
 	case ipModeCustom:
+		// v1.5.23：custom 模式 IP 列表为空时直接报错。之前空列表直接通过，
+		// buildAllowSpecs 会退化成不带 saddr 子句的规则，等于放行全网，
+		// 界面上明明选了“特定 IP”却实际不限制。
+		if len(customIPs) == 0 {
+			return fmt.Errorf("“特定 IP”模式请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”")
+		}
 		for _, ip := range customIPs {
 			if !validIPOrCIDR(ip) {
 				return fmt.Errorf("IP/CIDR 无效: %s", ip)

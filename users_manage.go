@@ -239,6 +239,22 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 	}
 
 	// 与脚本一样：先按第一个用户做模板复制，没有模板就按协议拼
+	// v1.5.23：先在副本上试加一遍——任一入站加不了人（比如 Snell 没有
+	// users 数组），整体拒绝，一个都不写；否则循环里逐个保存、Snell
+	// 报错即返，前面入站会留下孤儿用户。
+	for _, t := range targets {
+		ib := firstInbound(t.doc)
+		if ib == nil {
+			continue
+		}
+		clone := cloneMap(ib)
+		if clone == nil {
+			return nil, fmt.Errorf("%s: 配置复制失败", t.file)
+		}
+		if err := addUserToInbound(clone, name, uuid); err != nil {
+			return nil, fmt.Errorf("%s: %w", t.file, err)
+		}
+	}
 	created := 0
 	for _, t := range targets {
 		ib := firstInbound(t.doc)
@@ -328,7 +344,7 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 		if o == nil {
 			continue
 		}
-		if str(o["name"]) == name {
+		if userDisplayName(o) == name {
 			return fmt.Errorf("用户 %s 已经在里面了", name)
 		}
 	}
@@ -345,7 +361,11 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 			newUser[k] = v
 		}
 	}
-	newUser["name"] = name
+	// v1.5.23：socks / naive 的用户结构没有 name 字段，写了会被 sing-box
+	// check 拒绝；显示名就是 username，不写 name。
+	if proto != "socks" && proto != "naive" {
+		newUser["name"] = name
+	}
 	if _, ok := newUser["username"]; ok {
 		newUser["username"] = name
 	}
@@ -390,7 +410,7 @@ func userLineFor(doc map[string]any, name, uuid string) string {
 		return ""
 	}
 	for _, u := range inboundUserMaps(ib) {
-		if str(u["name"]) != name {
+		if userDisplayName(u) != name {
 			continue
 		}
 		switch str(ib["type"]) {
@@ -552,7 +572,7 @@ func deleteSubscriber(name string, preserveData bool) error {
 			var kept []any
 			for _, u := range users {
 				o := obj(u)
-				if o != nil && str(o["name"]) == name {
+				if o != nil && userDisplayName(o) == name {
 					changed = true
 					continue
 				}

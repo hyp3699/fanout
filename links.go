@@ -207,8 +207,25 @@ func applyUserCred(src, userLine, uuid string) string {
 	case "ss":
 		// ss 链接的 userinfo 是 base64(method:密码)：解出来换上新密码再编回去；
 		// 解不出来（老式整段 base64 的链接）就原样返回。
-		if pw, ok := ssUserinfoPassword(sp.Userinfo, up.Userinfo); ok {
-			return replaceUserinfo(src, "ss", pw)
+		// v1.5.23：userLine 也可能是 ss 链接（订阅刷新时传的是用户旧链接），
+		// 它的 userinfo 同样是 base64(method:密码)，要先解出明文密码再传；
+		// 之前直接把 base64 串当明文密码传，导致双重 base64，每次刷新都写坏
+		// SS 用户订阅行的口令。userLineFor 传来的 hysteria2:// 伪链接里
+		// userinfo 本来就是明文密码，直接用。
+		pw := up.Userinfo
+		if up.Scheme == "ss" {
+			raw, err := decodeSSUserinfo(up.Userinfo)
+			if err != nil {
+				return src
+			}
+			i := strings.Index(raw, ":")
+			if i < 0 {
+				return src
+			}
+			pw = raw[i+1:]
+		}
+		if npw, ok := ssUserinfoPassword(sp.Userinfo, pw); ok {
+			return replaceUserinfo(src, "ss", npw)
 		}
 		return src
 	case "shadowtls":

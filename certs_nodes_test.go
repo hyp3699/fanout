@@ -281,8 +281,10 @@ func wsNode(tls bool, lp panelLayout) string {
 }
 
 func socks5Node() string {
+	// v1.5.23：socks 用户结构没有 name 字段（写了会被 sing-box check 拒绝），
+	// 夹具用新格式；老格式的迁移另见 TestV1523Socks5NaiveOldConfigHealedOnLoad。
 	return `{"inbounds":[{"type":"socks","tag":"socks-1","listen":"::","listen_port":23459,
-      "users":[{"name":"socks1","username":"su1234567890123","password":"pw12345678901234567890"}]}]}`
+      "users":[{"username":"su1234567890123","password":"pw12345678901234567890"}]}]}`
 }
 
 func readConf(t *testing.T, lp panelLayout, file string) map[string]any {

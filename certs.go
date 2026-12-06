@@ -669,6 +669,19 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 	if newItem == nil {
 		return nil, log.String(), credName, fmt.Errorf("续期后读不到证书文件")
 	}
+	// v1.5.23：续期后证书文件变了（自签每次都是全新密钥对，指纹必变），
+	// 用到这张证书的入站链接里还带着旧指纹，必须重建链接与订阅，
+	// 否则 hy2 / tuic / anytls 客户端按旧指纹校验会全掉线。
+	// acme / Origin CA 同款处理（指纹没变时重建结果与原来相同）。
+	if nodes, err := listNodes(); err == nil {
+		for _, n := range nodes {
+			if n.CertPath != "" && n.CertPath == newItem.CertPath {
+				if _, err := finishNodeCertChange(n, n.File); err != nil {
+					log.WriteString("注意：" + n.File + " 链接重建失败（" + err.Error() + "），请手动点该入站的“添加证书”重建\n")
+				}
+			}
+		}
+	}
 	return newItem, log.String(), credName, nil
 }
 

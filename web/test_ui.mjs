@@ -29,6 +29,7 @@ class El {
   querySelectorAll() { return []; }
   closest() { return null; }
   appendChild(c) { this.children.push(c); }
+  insertAdjacentHTML(pos, html) { this._html += String(html); }
   addEventListener() {}
 }
 
@@ -710,7 +711,11 @@ assert(css.includes('.dsel-btn'), '下拉按钮有独立样式');
   const btnRule = css.slice(css.indexOf('.dsel-btn{'));
   assert(btnRule.slice(0, btnRule.indexOf('}')).includes('background:#0e1116'), '下拉按钮黑底');
 }
-assert(fs.readFileSync('web/app.js', 'utf8').includes('syncDselAll'), '打开弹窗时同步下拉按钮文案');
+// v1.5.23：打开弹窗时同步增强下拉——以前 openModal 调的是不存在的 syncDselAll
+//（函数真名是 dselSyncAll），typeof 守卫让它静默跳过，弹窗里的 select 全靠
+// MutationObserver 异步补；现在调真名，名字写错就直接抛错，不再静默漏掉。
+assert(typeof ctx.dselSyncAll === 'function', 'dselSyncAll 真实存在（打开弹窗时同步增强下拉）');
+assert(fs.readFileSync('web/app.js', 'utf8').includes('dselSyncAll(m)'), 'openModal 调 dselSyncAll 同步增强弹窗里的 select');
 // v1.5.19：删除入站的确认框 compact 版更小；链接/详情弹窗（logbox）改小
 assert(css.includes('#confirmbox.compact .sheet'), '删除确认框有 compact 小尺寸样式');
 {
@@ -920,3 +925,153 @@ ctx.fetch = async (url, opts) => {
 await ctx.refreshNodeList();
 assert(el('#toast').textContent.includes('拉取失败'), '刷新失败时错误原样显示');
 ctx.fetch = realFetch2;
+
+// ---- v1.5.23：管理弹窗先开后填 + CF 域名只在点开 CDN/隧道且有凭证时才拉 ----
+// detail 故意挂起不回：弹窗必须立刻出现（加载态），全程不调 /api/cf；
+// detail 回来后才填内容。
+responses['api/users'] = { users: [], traffic_ready: false, speed_ready: true };
+let v1523CfCalls = 0;
+let v1523DetailRelease = null;
+const realFetchV1523 = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/cf' || url === 'api/cf/zones') v1523CfCalls++;
+  if (typeof url === 'string' && url.startsWith('api/nodes/detail')) {
+    await new Promise(res => { v1523DetailRelease = res; });
+    return { ok: true, status: 200, json: async () => ({ node: Object.assign({}, wsNode, { users: [], cert_eligible: false, port_ok: { tcp: true, udp: false } }), config: '{}' }) };
+  }
+  const r = await realFetchV1523(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+const sheetP = ctx.openNodeSheet('vless-ws-1.json');
+assert(el('#nodesheet').classList.contains('open'), '点“管理”后弹窗立刻出现，不等请求回来');
+assert(el('#nodebody').innerHTML.includes('正在读取节点信息'), '弹窗先显示加载态');
+assert(v1523CfCalls === 0, '点“管理”不调 /api/cf（不再预拉 CF 域名）');
+v1523DetailRelease();
+await sheetP;
+assert(el('#nodebody').innerHTML.includes('基本信息'), 'detail 回来后弹窗填上节点内容');
+assert(v1523CfCalls === 0, '整个打开过程都不调 /api/cf');
+ctx.fetch = realFetchV1523;
+
+// 点开 CDN：有凭证时调一次 /api/cf/zones 拉域名；没凭证不发请求、显示提示。
+responses['api/cf/creds'] = cdnCreds;
+responses['api/cf/zones'] = { zones: [{ name: 'example.com' }, { name: 'example.org' }] };
+let v1523ZoneCalls = [];
+const realFetchZones = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/cf/zones' && opts && opts.body) v1523ZoneCalls.push(JSON.parse(opts.body));
+  const r = await realFetchZones(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+el('#nCDNCred').value = 'aaaabbbbccccdddd';
+el('#nCDNTok').value = ''; el('#nCDNMail').value = ''; el('#nCDNKey').value = '';
+await ctx.openCDNBox(wsNode);
+assert(v1523ZoneCalls.length === 1 && v1523ZoneCalls[0].cred_id === 'aaaabbbbccccdddd', '点开 CDN 且有凭证时用该凭证拉一次域名');
+assert(el('#nCDNZone').innerHTML.includes('example.com'), '点开 CDN 后域名下拉填上拉到的域名');
+el('#nTunCred').value = 'aaaabbbbccccdddd';
+el('#nTunTok').value = ''; el('#nTunMail').value = ''; el('#nTunKey').value = '';
+await ctx.openTunBox(wsNode);
+assert(v1523ZoneCalls.length === 2 && v1523ZoneCalls[1].cred_id === 'aaaabbbbccccdddd', '点开隧道且有凭证时也拉一次域名');
+v1523ZoneCalls = [];
+ctx.infraState.zones = [];
+el('#nCDNCred').value = '';
+el('#nCDNTok').value = ''; el('#nCDNMail').value = ''; el('#nCDNKey').value = '';
+await ctx.openCDNBox(wsNode);
+assert(v1523ZoneCalls.length === 0, '点开 CDN 且无凭证时不发任何 CF 请求');
+assert(el('#nCDNZone').innerHTML.includes('没有拉到域名，先配置 Cloudflare 凭证'), '无凭证时域名下拉显示提示而不是空');
+ctx.fetch = realFetchZones;
+
+// ---- v1.5.23：端口管理“关闭放行”按钮，一次关 TCP+UDP ----
+// 两者都放行时有按钮
+ctx.sysState.firewall.allowed = [{ port: 23456, tcp: true, udp: true, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'none', detail: '' }, process: 'sing-box' }];
+ctx.openFwManage(23456);
+assert(el('#fwmbody').innerHTML.includes('id="fwmCloseBoth"'), 'TCP 和 UDP 都放行时有关闭放行按钮');
+assert(el('#fwmbody').innerHTML.includes('关闭 TCP') && el('#fwmbody').innerHTML.includes('关闭 UDP'), '两者都放行时原来的单个按钮还在');
+// 只开一个协议时没有“关闭放行”按钮
+ctx.sysState.firewall.allowed = [{ port: 23457, tcp: true, udp: false, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'none', detail: '' }, process: 'sing-box' }];
+ctx.openFwManage(23457);
+assert(!el('#fwmbody').innerHTML.includes('id="fwmCloseBoth"'), '只放行一个协议时没有关闭放行按钮');
+// 点“关闭放行”：一次发 proto both，关完刷新列表
+ctx.sysState.firewall.allowed = [{ port: 23456, tcp: true, udp: true, tcp_ip: { mode: 'none', detail: '' }, udp_ip: { mode: 'none', detail: '' }, process: 'sing-box' }];
+ctx.openFwManage(23456);
+let v1523FwBodies = [];
+const realFetchFw = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/firewall' && opts && opts.body) v1523FwBodies.push(opts.body);
+  const r = await realFetchFw(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+const closeBothP = el('#fwmCloseBoth').onclick();
+ctx.cfDone(true);
+await closeBothP;
+assert(v1523FwBodies.length === 1 && JSON.parse(v1523FwBodies[0]).action === 'close' && JSON.parse(v1523FwBodies[0]).proto === 'both' && JSON.parse(v1523FwBodies[0]).port === 23456, '点关闭放行一次发 close/both，关掉 TCP 和 UDP');
+ctx.fetch = realFetchFw;
+
+// ---- v1.5.23：改凭证名用面板自己的深色输入弹窗，不再弹原生 prompt ----
+// 源码里原生 prompt 只剩 promptBox 的回退分支一处，confirm 同理
+assert((adminSrc.match(/window\.prompt\(/g) || []).length === 1, '原生 prompt 只剩 promptBox 的回退分支一处');
+assert((adminSrc.match(/window\.confirm\(/g) || []).length === 1, '原生 confirm 只剩 confirmBox 的回退分支一处');
+// 打开输入弹窗：文案不变、默认填当前名字、是面板自己的弹窗（#promptbox 加上 open）
+ctx.infraState.cfCreds = cdnCreds;
+const renameP = ctx.promptBox('给凭证改个名字', '816');
+assert(el('#promptbox').classList.contains('open'), '改名弹面板自己的输入弹窗');
+assert(el('#pfText').textContent === '给凭证改个名字', '输入弹窗文案不变');
+assert(el('#pfInput').value === '816', '输入框默认填当前名字');
+// 确定：返回输入框的值
+el('#pfInput').value = '新名字';
+el('#pfOk').onclick();
+assert((await renameP) === '新名字', '点确定返回输入的名字');
+// 取消：返回 null
+const cancelP = ctx.promptBox('给凭证改个名字', '816');
+el('#pfCancel').onclick();
+assert((await cancelP) === null, '点取消返回 null');
+// renameCred：确定改名发 rename 请求，取消不发请求
+let renameBodies = [];
+const realFetchRename = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/cf/creds' && opts && opts.body) renameBodies.push(opts.body);
+  const r = await realFetchRename(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+responses['api/cf/creds'] = { ok: true };
+responses['api/nginx/status'] = { status: {} };
+responses['api/nginx/sites'] = { sites: [] };
+responses['api/certs'] = { certs: [] };
+responses['api/cf'] = { configured: false };
+el('#pfInput').value = '改名后';
+const rcP = ctx.renameCred('aaaabbbbccccdddd');
+el('#pfInput').value = '改名后';
+el('#pfOk').onclick();
+await rcP;
+assert(renameBodies.length === 1 && JSON.parse(renameBodies[0]).action === 'rename' && JSON.parse(renameBodies[0]).name === '改名后', '确定改名发 rename 请求');
+const rcP2 = ctx.renameCred('aaaabbbbccccdddd');
+el('#pfCancel').onclick();
+await rcP2;
+assert(renameBodies.length === 1, '取消改名不发请求');
+ctx.fetch = realFetchRename;
+await new Promise(r => setTimeout(r, 10));
+
+// ---- v1.5.23：原生下拉扫尾——同步增强，不只靠 observer ----
+// 桩里 querySelectorAll 返回 []，这里断言“同步增强被调用、根节点对”；
+// 真实 DOM 里的增强效果由 jsdom 审计（~/workspace/fanout-dsel-test/audit.cjs）覆盖。
+let dselSyncRoots = [];
+const realDselSyncAll = ctx.dselSyncAll;
+ctx.dselSyncAll = (root) => { dselSyncRoots.push(root && root.id); return realDselSyncAll(root); };
+// openModal 本身同步增强弹窗里的 select（以前调的是不存在的 syncDselAll，静默跳过）
+dselSyncRoots = [];
+ctx.openModal('nodesheet');
+assert(dselSyncRoots.includes('nodesheet'), 'openModal 时同步增强弹窗里的 select');
+// 节点面板填完后同步增强 nodebody
+responses['api/nodes/detail?file=vless-ws-1.json'] = { node: Object.assign({}, wsNode, { users: [], cert_eligible: false }), config: '{}' };
+dselSyncRoots = [];
+await ctx.openNodeSheet('vless-ws-1.json');
+assert(dselSyncRoots.includes('nodebody'), '节点面板填完后同步增强 nodebody 里的 select');
+// 点“添加条件”后同步增强新插行的 select
+dselSyncRoots = [];
+el('#rsadd').onclick();
+assert(dselSyncRoots.includes('rsets'), '点“添加条件”后同步增强新插行的 select');
+// 放行弹窗填完后同步增强 fwabody
+responses['api/firewall'] = { listening: [{ port: 8443, tcp: true, udp: true, tag: '', source: 'ss', process: 'sing-box' }], ss_ok: true, cdn: { ready: true, total: 100, sets: {} }, firewall: { available: true, policy: 'accept', allowed: [], cdn: { ready: true, total: 100, sets: {} } } };
+dselSyncRoots = [];
+await ctx.openFwAllow();
+assert(dselSyncRoots.includes('fwabody'), '放行弹窗填完后同步增强 fwabody 里的 select');
+ctx.dselSyncAll = realDselSyncAll;

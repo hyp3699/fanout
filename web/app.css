@@ -95,6 +95,9 @@ main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
 #certrenew .sheet .body{overflow:auto}
 /* 确认弹窗：居中小对话框（v1.5.18，原生 confirm 在手机浅色模式下是白底，改用面板自己的深色弹窗） */
 #confirmbox .sheet{width:min(420px,calc(100vw - 48px));margin:auto}
+/* 输入弹窗：与确认弹窗同款尺寸（v1.5.23，最后一处原生 window.prompt 改成面板自己的深色弹窗） */
+#promptbox .sheet{width:min(420px,calc(100vw - 48px));margin:auto}
+#promptbox .body input{width:100%;margin-top:10px}
 /* v1.5.19：删除入站的确认框再小一号 */
 #confirmbox.compact .sheet{width:min(340px,calc(100vw - 64px))}
 #confirmbox.compact .sheet .body{padding:10px 12px}

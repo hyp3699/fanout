@@ -83,9 +83,10 @@ func TestV1518BuildSnell(t *testing.T) {
 			t.Errorf("Snell version 应为 6，实际 %v", ib["version"])
 		}
 		psk := str(ib["psk"])
-		raw, err := base64.StdEncoding.DecodeString(psk)
+		// v1.5.23：psk 全程用 base64url（与链接同一个字符串）。
+		raw, err := base64.RawURLEncoding.DecodeString(psk)
 		if err != nil || len(raw) != 32 {
-			t.Errorf("Snell psk 应为 base64 32 字节，实际 %q (err=%v)", psk, err)
+			t.Errorf("Snell psk 应为 base64url 32 字节，实际 %q (err=%v)", psk, err)
 		}
 		if str(ib["mode"]) != mode {
 			t.Errorf("Snell mode 应为 %q，实际 %q", mode, str(ib["mode"]))
@@ -179,8 +180,13 @@ func TestV1518SnellLinksAndRotate(t *testing.T) {
 	if newVal == user.Password {
 		t.Error("轮换后 psk 应变")
 	}
-	if raw, err := base64.StdEncoding.DecodeString(newVal); err != nil || len(raw) != 32 {
-		t.Errorf("轮换后的 psk 应为 base64 32 字节，实际 %q", newVal)
+	// v1.5.23：轮换后的 psk 是 base64url（与配置、链接同一个字符串），
+	// 不再是标准 base64；解出来应为同一批 32 字节。
+	if raw, err := base64.RawURLEncoding.DecodeString(newVal); err != nil || len(raw) != 32 {
+		t.Errorf("轮换后的 psk 应为 base64url 32 字节，实际 %q", newVal)
+	}
+	if strings.ContainsAny(newVal, "+/=") {
+		t.Errorf("轮换后的 psk 不应含 URI 保留字符: %q", newVal)
 	}
 	linkBlob, _ := os.ReadFile(filepath.Join(lp.URLDir, "snell-1.txt"))
 	if !strings.Contains(string(linkBlob), "snell://"+snellLinkPSK(newVal)+"@") {

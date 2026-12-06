@@ -239,6 +239,24 @@ func TestClosePortProto(t *testing.T) {
 	}
 }
 
+// v1.5.23：端口管理“关闭放行”按钮一次关 TCP+UDP（proto both）。
+func TestClosePortProtoBoth(t *testing.T) {
+	chain := "\t\ttcp dport 8443 accept comment \"ScriptManaged\"\n" +
+		"\t\tudp dport 8443 accept comment \"ScriptManaged\"\n"
+	chainA := "\t\ttcp dport 8443 accept comment \"ScriptManaged\" # handle 7\n" +
+		"\t\tudp dport 8443 accept comment \"ScriptManaged\" # handle 8\n"
+	_, fake := setupFwTest(t, chain, chainA)
+	if err := closePortProto(8443, "both"); err != nil {
+		t.Fatalf("关闭 TCP+UDP 失败: %v", err)
+	}
+	if !fake.has("nft delete rule inet filter script_input handle 7") {
+		t.Error("both 应该删掉 TCP 规则 handle 7")
+	}
+	if !fake.has("nft delete rule inet filter script_input handle 8") {
+		t.Error("both 应该删掉 UDP 规则 handle 8")
+	}
+}
+
 func TestAllowPortIPInvalidInput(t *testing.T) {
 	_, fake := setupFwTest(t, "", "")
 	if err := allowPortIP(0, "both", "none", nil, nil); err == nil {
