@@ -178,6 +178,7 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div id="sysinfo"></div>
     <div id="services"></div>
+    <div id="quickcard"></div>
 
     <div class="bar" style="margin-top:22px">
       <h2>已放行端口</h2>

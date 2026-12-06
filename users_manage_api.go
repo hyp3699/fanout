@@ -135,6 +135,7 @@ func handleSystem(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"overview":  systemOverviewInfo(),
 		"services":  serviceStates(),
+		"quick":     listQuickTunnels(),
 		"outbounds": foreignOutbounds(),
 		"firewall":  firewallSnapshot(),
 		"basepath":  currentBasePath(),

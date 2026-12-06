@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -432,6 +434,25 @@ func handleQuickList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"quick": listQuickTunnels()})
+}
+
+// handleQuickWatchdogLog 读临时隧道守护日志（watchdog.log，最后 200 行）。
+// 面板里要能看到 watchdog 每次拉起隧道的原因，否则“自动恢复”了用户也不知道。
+func handleQuickWatchdogLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
+		return
+	}
+	blob, err := os.ReadFile(filepath.Join(panelPaths().QuickDir, "watchdog.log"))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"log": ""})
+		return
+	}
+	lines := strings.Split(strings.TrimRight(string(blob), "\n"), "\n")
+	if len(lines) > 200 {
+		lines = lines[len(lines)-200:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"log": strings.Join(lines, "\n")})
 }
 
 // handleQuickAction 临时隧道的启停 / 换域名 / 重置凭据 / 切协议。

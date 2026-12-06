@@ -147,6 +147,10 @@ func main() {
 			log.Printf("正在恢复上次的 %d 条隧道", n)
 		}
 
+		// 临时隧道守护：面板重启后把定时器与想跑（.want）的隧道接回来。
+		// 手动停掉的没有 .want 标记，不会被复活。
+		quickSyncWatchdog()
+
 		mgr.WatchHealth()
 	}()
 

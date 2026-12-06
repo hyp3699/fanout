@@ -356,8 +356,10 @@ async function loadNodes(quiet){
       // 面板开着时只更新标题上的状态，别重建表单
       const n = (d.nodes || []).find(x => x.file === nodeCur.file);
       if(n) nodeCur = Object.assign(nodeCur, {quick_on: n.quick_on, quick_domain: n.quick_domain,
+        quick_last_fail: n.quick_last_fail,
         port_ok: n.port_ok, cdn_domains: n.cdn_domains, links: n.links, hop_on: n.hop_on, obfs_on: n.obfs_on});
       if(n && $('#nQuickDom')) $('#nQuickDom').textContent = n.quick_domain || '还没有分配域名';
+      if(n && $('#nQuickFail')) $('#nQuickFail').textContent = n.quick_last_fail || '';
       if(n && $('#nLinks')) $('#nLinks').textContent = (n.links || []).join('\n') || '（还没有链接文件）';
     }
   }catch(e){ if(!quiet) toast('读取节点失败', true); }
@@ -675,6 +677,9 @@ function nodeSheetHTML(n, config){
 
     + (canQuick ? ('<div class="sec"><h3>临时隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
+      // v1.5.27：最后一次启动失败的原因（比如 45 秒没拿到域名、Cloudflare 403），
+      // 不要只显示“未运行”，否则不知道是配置问题还是 Cloudflare 不给开通。
+      + (n.quick_last_fail ? '<div class="errline" id="nQuickFail" style="white-space:pre-wrap">' + esc(n.quick_last_fail) + '</div>' : '')
       + '<div class="rowbtn" style="margin-top:9px">'
       + '<button class="primary" id="nQuickStart">' + (n.quick_on ? '重启（换域名）' : '启动') + '</button>'
       + (n.quick_on ? '<button class="danger" id="nQuickStop">停止</button>' : '')
@@ -774,7 +779,9 @@ function bindNodeSheet(n){
   if($('#nQuickSwitch')) $('#nQuickSwitch').onclick = () => openQuickSwitchBox(n);
   const quickCall = async (action, okText) => {
     const d = await postJSON('/api/quick/action', {file, action});
-    if(d.error) return toast(d.error, true);
+    // 失败也要重开弹窗：失败原因（.lastfail）写在节点数据里，重开才能看到，
+    // 只弹 toast 的话用户不知道到底为什么失败。
+    if(d.error){ toast(d.error, true); openNodeSheet(file); loadNodes(true); return; }
     toast(okText);
     openNodeSheet(file); loadNodes(true);
   };
@@ -1845,6 +1852,24 @@ function renderSystem(){
       + '<button data-svc="logs">日志</button><button data-svc="update">更新</button></div></div>';
   }).join('');
 
+  // v1.5.27：临时隧道卡片（sing-box 卡片下面）。复用 /api/system 的 quick 数据：
+  // 每条隧道一行（种类-编号、运行中/已停止、域名或“还没有分配域名”、最后失败原因），
+  // 带启动/停止按钮；点行跳到对应节点的管理弹窗；没有隧道时显示“还没有临时隧道”。
+  const q = sysState.quick || [];
+  $('#quickcard').innerHTML = '<div class="card"><div class="top"><span class="name">临时隧道</span>'
+    + (q.length ? '' : tag('', '还没有临时隧道')) + '</div>'
+    + (q.length ? '<div class="dlist" style="margin-top:9px">' + q.map(t => {
+        return '<div class="drow" data-quick-file="' + esc(t.file) + '"><span class="grow">' + esc(t.kind + '-' + t.number)
+          + ' ' + (t.active ? tag('ok', '运行中') : tag('', '已停止'))
+          + ' <span class="dim">' + esc(t.domain || '还没有分配域名') + '</span>'
+          + (t.last_fail ? '<br><span class="errline" style="white-space:pre-wrap">' + esc(t.last_fail) + '</span>' : '')
+          + '</span><span class="acts" style="margin:0">'
+          + (t.active ? '<button data-quick="stop">停止</button>' : '<button data-quick="start">启动</button>')
+          + '</span></div>';
+      }).join('') + '</div>'
+      + '<div class="rowbtn" style="margin-top:9px"><button data-quicklog="1">查看守护日志</button></div>'
+    : '<div class="hintline">还没有临时隧道</div>') + '</div>';
+
   const fw = sysState.firewall || {};
   const allowed = fw.allowed || [];
   $('#fwcount').textContent = allowed.length + ' 个端口';
@@ -2049,6 +2074,35 @@ document.addEventListener('click', async e => {
   if(d.error) return toast(d.error, true);
   toast(unit + ' ' + act + ' 完成');
   loadSystem();
+});
+
+// v1.5.27：临时隧道卡片上的启停 / 点行进管理弹窗 / 看守护日志。
+document.addEventListener('click', async e => {
+  const logBtn = e.target.closest('[data-quicklog]');
+  if(logBtn){
+    const d = await api('/api/quick/watchdog-log');
+    $('#logtitle').textContent = '守护日志 · 临时隧道';
+    $('#logtext').value = (d && d.log) || (d && d.error) || '（空）';
+    $('#logcopy').onclick = () => copy($('#logtext').value);
+    return openModal('logbox');
+  }
+  const qb = e.target.closest('[data-quick]');
+  if(qb){
+    const row = qb.closest('[data-quick-file]');
+    const file = row && row.dataset.quickFile;
+    if(!file) return;
+    const act = qb.dataset.quick;
+    if(act === 'stop' && !(await confirmBox('停止这条临时隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
+    const d = await postJSON('/api/quick/action', {file, action: act});
+    if(d.error) return toast(d.error, true);
+    toast(act === 'start' ? '临时隧道已启动' : '临时隧道已停止');
+    return loadSystem();
+  }
+  const row = e.target.closest('[data-quick-file]');
+  if(row && row.dataset.quickFile){
+    switchTab('nodes');
+    openNodeSheet(row.dataset.quickFile);
+  }
 });
 
 async function syncFirewall(){

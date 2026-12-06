@@ -147,10 +147,16 @@ func quickWriteUnit(n *node) error {
 	name := quickUnitName(n.Kind, n.Number)
 	// ExecStartPost 让 fanout 自己按日志里的新域名刷新链接（以前是 . sb.sh 里的
 	// qt_refresh_url）。不再依赖仓库/机器上的任何外部脚本，装到哪都能自洽。
+	// v1.5.27：cloudflared 的输出全走 stderr，致命错误（比如开通被 403）
+	// 只打在 stderr、--logfile 里没有；把 stdout/stderr 都追加进同一份日志，
+	// 失败原因才能在面板里看到。StartLimitIntervalSec=0 关掉启动限速：
+	// cloudflared 开通失败时 1 秒多就退出，默认 10 秒 5 次的限速会让单元
+	// 进 failed 状态、Restart=always 再也不拉起。
 	unit := fmt.Sprintf(`[Unit]
 Description=Cloudflare Quick Tunnel for %s-%d
 After=network-online.target sing-box.service
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -158,6 +164,8 @@ Environment=HOME=%s
 ExecStartPre=/bin/sh -c ': > %s/%s.log'
 ExecStart=%s tunnel --no-autoupdate --edge-ip-version auto --protocol http2 --logfile %s/%s.log --url %s://localhost:%d%s
 ExecStartPost=-%s -refresh-quick %s
+StandardOutput=append:%s/%s.log
+StandardError=append:%s/%s.log
 TimeoutStartSec=90
 Restart=always
 RestartSec=5
@@ -166,7 +174,7 @@ RestartSec=5
 WantedBy=multi-user.target
 `, n.Kind, n.Number, lp.QuickDir, lp.QuickDir, name,
 		lp.QuickBin, lp.QuickDir, name, scheme, n.Port, extra,
-		fanoutSelfPath(), name)
+		fanoutSelfPath(), name, lp.QuickDir, name, lp.QuickDir, name)
 	path := filepath.Join(lp.QuickUnitDir, name+".service")
 	if err := writeFileAtomic(path, []byte(unit), 0644); err != nil {
 		return err
@@ -176,11 +184,15 @@ WantedBy=multi-user.target
 }
 
 // quickSyncWatchdog 有启用的隧道就开守护定时器，全部停掉就关（脚本 qt_sync_watchdog）。
+// v1.5.27：除了已启用的单元，.want 标记也算“想要隧道”——quickStart 在 enable
+// 之前失败时，单元从没启用过，旧逻辑下 watchdog 根本不会管，隧道就一直停着。
+// 这里顺带把没在跑的 .want 隧道拉起来（enable + restart，不等域名）；
+// 手动停掉的没有 .want 标记，不会被复活。
 func quickSyncWatchdog() {
 	lp := panelPaths()
 	entries, err := os.ReadDir(lp.QuickUnitDir)
 	if err != nil {
-		return
+		entries = nil
 	}
 	any := false
 	for _, e := range entries {
@@ -190,10 +202,22 @@ func quickSyncWatchdog() {
 			continue
 		}
 		unit := strings.TrimSuffix(name, ".service")
-		if out, err := adminExec("systemctl", "is-enabled", unit); err == nil &&
-			strings.TrimSpace(out) == "enabled" {
+		if quickUnitEnabled(unit) {
 			any = true
 			break
+		}
+	}
+	// .want 标记：想要隧道但还没跑起来的，拉一把。
+	if wants, err := filepath.Glob(filepath.Join(lp.QuickDir, "cf-quick-*.want")); err == nil {
+		for _, w := range wants {
+			unit := strings.TrimSuffix(filepath.Base(w), ".want")
+			any = true
+			if !quickUnitEnabled(unit) {
+				_, _ = adminExec("systemctl", "enable", unit)
+			}
+			if out, err := adminExec("systemctl", "is-active", unit); err != nil || strings.TrimSpace(out) != "active" {
+				_, _ = adminExec("systemctl", "restart", unit)
+			}
 		}
 	}
 	if any {
@@ -213,6 +237,17 @@ func quickInstallWatchdog() {
 	script := fmt.Sprintf(`#!/bin/bash
 # CF 临时隧道守护：只检查"已启用"的隧道，手动停止的不会被拉起
 QT_DIR="%s"
+# .want 标记：想要隧道但还没跑起来的（比如 quickStart 在 enable 之前失败），拉起来。
+# 手动停掉的没有这个标记，不会复活。
+for want in "${QT_DIR}"/cf-quick-*.want; do
+    [ -f "$want" ] || continue
+    name=$(basename "$want" .want)
+    [ "$name" = "cf-quick-watchdog" ] && continue
+    if ! systemctl is-active --quiet "$name"; then
+        echo "$(date '+%%F %%T') ${name} 想运行但未在跑，拉起" >> "${QT_DIR}/watchdog.log"
+        systemctl enable --now "$name" 2>/dev/null; systemctl restart --no-block "$name"
+    fi
+done
 for unit in /etc/systemd/system/cf-quick-*.service; do
     [ -f "$unit" ] || continue
     name=$(basename "$unit" .service)
@@ -266,6 +301,97 @@ WantedBy=timers.target
 	_, _ = adminExec("systemctl", "daemon-reload")
 }
 
+// quickStartWait 是 quickStart 等 cloudflared 分配域名的最长等待（默认 45 秒）。
+// 做成变量方便单测改小；生产不要改。
+var quickStartWait = 45 * time.Second
+
+// quickUnitEnabled 查一个隧道单元是不是开机自启（is-enabled）。
+// 切换协议时用它判断“这条隧道是不是应该在跑”：手动停掉的（quickStop 会
+// disable）不自动拉起；只看 is-active 会误判——进程刚崩、正在 auto-restart
+// 或 systemd 还没拉起来时 is-active 都不是 active，切换就会悄悄丢隧道
+// （v1.5.26 的 bug：wasActive 取 n.QuickOn，用户切到 vless-xhttp 后隧道
+// 直接没了，界面还报切换成功）。
+func quickUnitEnabled(unit string) bool {
+	if unit == "" || strings.Contains(unit, "/") {
+		return false
+	}
+	out, err := adminExec("systemctl", "is-enabled", unit)
+	return err == nil && strings.TrimSpace(out) == "enabled"
+}
+
+// quickWantFile 是“这条隧道应该在跑”的意愿标记。quickStart 写、quickStop /
+// quickRemove 删。watchdog 只认这个标记（+ 已启用的单元）来拉起隧道，
+// 手动停掉的没有标记，不会被复活。
+func quickWantFile(unit string) string {
+	return filepath.Join(panelPaths().QuickDir, unit+".want")
+}
+
+// quickFailFile 存某条隧道最后一次启动失败的原因（quickStart /
+// quickRefreshUnit 写，界面读；成功或手动停止时清掉）。
+func quickFailFile(unit string) string {
+	return filepath.Join(panelPaths().QuickDir, unit+".lastfail")
+}
+
+// quickLogTail 取 cloudflared 日志最后 n 行（空行去掉，每行截到 200 字）。
+// 失败原因要原样展示：cloudflared 拿不到域名时，真正的错误（比如 403）
+// 只打在 stderr 里，--logfile 里只有 "Requesting new quick Tunnel..."
+// 这一行，单看日志文件根本不知道为什么失败。
+func quickLogTail(unit string, n int) []string {
+	blob, err := os.ReadFile(filepath.Join(panelPaths().QuickDir, unit+".log"))
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, l := range strings.Split(string(blob), "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if len(l) > 200 {
+			l = l[:200] + "…"
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return lines
+}
+
+// quickRecordFail 把一次启动失败的原因写进 .lastfail（界面上的“最后失败原因”）。
+func quickRecordFail(unit, reason string) {
+	if unit == "" {
+		return
+	}
+	var b strings.Builder
+	b.WriteString(time.Now().Format("2006-01-02 15:04:05") + "\n")
+	b.WriteString(reason + "\n")
+	if tail := quickLogTail(unit, 5); len(tail) > 0 {
+		b.WriteString("cloudflared 日志：\n" + strings.Join(tail, "\n") + "\n")
+	}
+	_ = writeFileAtomic(quickFailFile(unit), []byte(b.String()), 0644)
+}
+
+// quickReadFail 读某条隧道的最后失败原因，没有返回 ""。
+func quickReadFail(unit string) string {
+	if unit == "" {
+		return ""
+	}
+	blob, err := os.ReadFile(quickFailFile(unit))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(blob))
+}
+
+// quickClearFail 清掉某条隧道的失败记录（隧道起来了，或用户手动停了）。
+func quickClearFail(unit string) {
+	if unit == "" {
+		return
+	}
+	_ = os.Remove(quickFailFile(unit))
+}
+
 // quickStart 启动（或重启）临时隧道，等 Cloudflare 分配域名后把链接更新。
 // systemdAvailable 判断是不是 systemd 系统。做成变量方便单测假装有 systemd。
 var systemdAvailable = func() bool {
@@ -286,22 +412,29 @@ func quickStart(file string) (*node, error) {
 	if !systemdAvailable() {
 		return nil, fmt.Errorf("临时隧道目前只支持 systemd 系统")
 	}
+	unit := quickUnitName(n.Kind, n.Number)
 	if err := quickInstallCloudflared(); err != nil {
+		quickRecordFail(unit, err.Error())
 		return nil, err
 	}
 	if err := quickWriteUnit(n); err != nil {
+		quickRecordFail(unit, err.Error())
 		return nil, err
 	}
-	unit := quickUnitName(n.Kind, n.Number)
+	// 先写意愿标记再 enable：enable 之前失败（比如 systemctl 出问题），
+	// watchdog 也能凭这个标记把隧道拉起来，而不是永远停着。
+	_ = writeFileAtomic(quickWantFile(unit), nil, 0644)
 	_, _ = adminExec("systemctl", "enable", unit)
 	if out, err := adminExec("systemctl", "restart", unit); err != nil {
-		return nil, fmt.Errorf("启动临时隧道失败：%s", trimOut(out))
+		err = fmt.Errorf("启动临时隧道失败：%s", trimOut(out))
+		quickRecordFail(unit, err.Error())
+		return nil, err
 	}
 	quickSyncWatchdog()
 
 	lp := panelPaths()
 	domain := ""
-	deadline := time.Now().Add(45 * time.Second)
+	deadline := time.Now().Add(quickStartWait)
 	for time.Now().Before(deadline) {
 		domain = quickDomainFromLog(filepath.Join(lp.QuickDir, unit+".log"))
 		if domain != "" {
@@ -310,9 +443,14 @@ func quickStart(file string) (*node, error) {
 		time.Sleep(time.Second)
 	}
 	if domain == "" {
-		return nil, fmt.Errorf("45 秒内没拿到临时隧道域名，日志：%s", filepath.Join(lp.QuickDir, unit+".log"))
+		err := fmt.Errorf("%d 秒内没拿到临时隧道域名，日志：%s", int(quickStartWait.Seconds()), filepath.Join(lp.QuickDir, unit+".log"))
+		// 失败也要保持启用状态：单元已 enable、.want 标记还在，watchdog
+		// 会接手重试，不会一直停着。
+		quickRecordFail(unit, err.Error())
+		return nil, err
 	}
 	if err := quickRefreshLink(n, domain); err != nil {
+		quickRecordFail(unit, err.Error())
 		return nil, err
 	}
 	n.QuickDomain, n.QuickOn = domain, true
@@ -320,6 +458,8 @@ func quickStart(file string) (*node, error) {
 }
 
 // quickStop 停止隧道：进程退出、取消自启，链接从订阅里暂时拿掉。
+// 手动停止会删掉 .want 标记，watchdog 不会把它复活；失败记录也清掉，
+// 免得下次打开还挂着一条过期的失败原因。
 func quickStop(file string) error {
 	n, _, err := loadNode(file)
 	if err != nil {
@@ -327,6 +467,8 @@ func quickStop(file string) error {
 	}
 	unit := quickUnitName(n.Kind, n.Number)
 	_, _ = adminExec("systemctl", "disable", "--now", unit)
+	_ = os.Remove(quickWantFile(unit))
+	quickClearFail(unit)
 	lp := panelPaths()
 	_ = os.Remove(filepath.Join(lp.QuickDir, unit+".fail"))
 	if err := stripQuickLinks(n); err != nil {
@@ -346,6 +488,8 @@ func quickRemove(kind string, number int) {
 	_ = os.Remove(filepath.Join(lp.QuickUnitDir, unit+".service"))
 	_ = os.Remove(filepath.Join(lp.QuickDir, unit+".log"))
 	_ = os.Remove(filepath.Join(lp.QuickDir, unit+".fail"))
+	_ = os.Remove(quickWantFile(unit))
+	_ = os.Remove(quickFailFile(unit))
 	_ = os.Remove(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", kind, number)))
 	_, _ = adminExec("systemctl", "daemon-reload")
 }
@@ -376,7 +520,9 @@ func quickRefreshUnit(unit string) int {
 		time.Sleep(time.Second)
 	}
 	if domain == "" {
-		fmt.Fprintf(os.Stderr, "%s 40 秒内没等到临时隧道域名\n", unit)
+		msg := fmt.Sprintf("%s %d 秒内没等到临时隧道域名", unit, quickDomainWaitTries)
+		fmt.Fprintln(os.Stderr, msg)
+		quickRecordFail(unit, msg)
 		return 1
 	}
 
@@ -496,6 +642,8 @@ func quickRefreshLink(n *node, domain string) error {
 	if err := writeFileAtomic(urlFile, []byte(body), 0644); err != nil {
 		return err
 	}
+	// 隧道链接写出来了，说明隧道是活的，失败记录清掉。
+	quickClearFail(quickUnitName(n.Kind, n.Number))
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
 	return nil
@@ -713,13 +861,63 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		}
 	}
 
-	wasActive := n.QuickOn
-	quickRemove(n.Kind, n.Number)
+	// 这条隧道是不是“应该在跑”：以 systemctl is-enabled 为准（用户手动停掉
+	// 的会 disable，不拉起）；再补一个 is-active——手动 systemctl start 起
+	// 来的隧道没 enable 但确实在跑，也要拉起。不要用 n.QuickOn：它来自
+	// detectService 的 live 探测，没 systemd 的机器上恒为 false，切换报
+	// “成功”却根本没拉新隧道（v1.5.26 的 bug，用户切到 vless-xhttp 后
+	// 隧道直接没了，界面还显示切换成功）。
+	oldUnit := quickUnitName(n.Kind, n.Number)
+	wasActive := quickUnitEnabled(oldUnit) || quickUnitActive(oldUnit)
+
+	// 先保存新入站：saveNodeDoc 内部先落盘再跑 sing-box check，不过就回滚
+	// 删掉新文件——check 不过时旧隧道原样不动，根本走不到下面的 quickRemove。
 	lp := panelPaths()
 	newFile := fmt.Sprintf("%s-%d.json", target, number)
 	if err := saveNodeDoc(newFile, doc); err != nil {
 		return nil, err
 	}
+	// 快照旧隧道：入站文件、链接文件、单元文件、dedicated 标记、域名。
+	// 后面任何一步失败都按这个快照恢复，不能让用户从“一条能用的隧道”
+	// 变成“什么都没有”（v1.5.26：先 quickRemove 再建新，失败就只剩死入站）。
+	oldConf, _ := os.ReadFile(filepath.Join(lp.ConfDir, file))
+	oldURL, _ := os.ReadFile(nodeURLFile(n))
+	oldUnitBlob, _ := os.ReadFile(filepath.Join(lp.QuickUnitDir, oldUnit+".service"))
+	_, oldDedicatedErr := os.Stat(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", n.Kind, n.Number)))
+	oldDedicated := oldDedicatedErr == nil
+	rollback := func(switchErr error) (*node, error) {
+		quickRemove(target, number)
+		_ = os.Remove(filepath.Join(lp.ConfDir, newFile))
+		if oldConf != nil {
+			_ = writeFileAtomic(filepath.Join(lp.ConfDir, file), oldConf, 0600)
+		}
+		if oldURL != nil {
+			_ = writeFileAtomic(nodeURLFile(n), oldURL, 0644)
+		} else {
+			_ = os.Remove(nodeURLFile(n))
+		}
+		if oldUnitBlob != nil {
+			_ = writeFileAtomic(filepath.Join(lp.QuickUnitDir, oldUnit+".service"), oldUnitBlob, 0644)
+		}
+		if oldDedicated {
+			_ = writeFileAtomic(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", n.Kind, n.Number)), nil, 0644)
+		}
+		_, _ = adminExec("systemctl", "daemon-reload")
+		_ = rebuildSubFile()
+		_ = refreshUserSubs()
+		_ = applySingboxReload()
+		if wasActive {
+			// 旧隧道重拉：可能也失败（比如 Cloudflare 不给这台机器开通），
+			// 但单元已 enable、.want 标记还在，watchdog 会继续重试——
+			// 用户手里仍有一条能恢复的隧道，而不是一个死入站。
+			if _, err := quickStart(file); err != nil {
+				return nil, fmt.Errorf("切换失败（%v），已恢复旧隧道 %s，但重新拉起旧隧道失败：%v（watchdog 会继续重试）", switchErr, file, err)
+			}
+		}
+		return nil, fmt.Errorf("切换失败（%v），已恢复旧隧道 %s", switchErr, file)
+	}
+
+	quickRemove(n.Kind, n.Number)
 	_ = os.Remove(filepath.Join(lp.ConfDir, file))
 	_ = os.Remove(nodeURLFile(n))
 	_ = os.MkdirAll(lp.QuickDir, 0755)
@@ -727,16 +925,38 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 	_ = writeFileAtomic(filepath.Join(lp.URLDir, fmt.Sprintf("%s-%d.txt", target, number)), nil, 0644)
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
-	_ = applySingboxReload()
+	if err := applySingboxReload(); err != nil {
+		return rollback(fmt.Errorf("重载 sing-box 失败：%v", err))
+	}
 
 	fresh, _, err := loadNode(newFile)
 	if err != nil {
-		return nil, err
+		return rollback(fmt.Errorf("读新入站失败：%v", err))
 	}
 	if wasActive {
-		return quickStart(newFile)
+		if nn, err := quickStart(newFile); err != nil {
+			return rollback(err)
+		} else {
+			return nn, nil
+		}
 	}
 	return fresh, nil
+}
+
+// quickUnitActive 查一个隧道单元现在是不是在跑（is-active 为 active / activating）。
+func quickUnitActive(unit string) bool {
+	if unit == "" || strings.Contains(unit, "/") {
+		return false
+	}
+	out, err := adminExec("systemctl", "is-active", unit)
+	if err != nil {
+		return false
+	}
+	switch strings.TrimSpace(out) {
+	case "active", "activating":
+		return true
+	}
+	return false
 }
 
 // quickInfo 是界面上的临时隧道一行。
@@ -750,6 +970,9 @@ type quickInfo struct {
 	Domain   string `json:"domain"`
 	Port     int    `json:"port"`
 	Watchdog bool   `json:"watchdog"`
+	// LastFail 是最后一次启动失败的原因（.lastfail 文件内容，第一行是时间，
+	// 第二行是原因，后面是 cloudflared 日志尾巴）；没有失败时为空。
+	LastFail string `json:"last_fail,omitempty"`
 }
 
 // listQuickTunnels 列出所有 cf-quick-* 单元。
@@ -784,7 +1007,7 @@ func listQuickTunnels() []quickInfo {
 		domain, active, exists := quickTunnelState(unit)
 		qi := quickInfo{Unit: unit, Kind: kind, Number: num,
 			File: fmt.Sprintf("%s-%d.json", kind, num), Exists: exists, Active: active,
-			Domain: domain, Watchdog: watchdog}
+			Domain: domain, Watchdog: watchdog, LastFail: quickReadFail(unit)}
 		if n, _, err := loadNode(qi.File); err == nil {
 			qi.Port = n.Port
 		}

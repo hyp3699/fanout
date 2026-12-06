@@ -195,6 +195,12 @@ assert(!qVmessSheet.includes('nEncToggle'), 'VMess 临时隧道入站没有 VLES
 const qTrojan = Object.assign({}, qVless, { file: 'trojan-xhttp-1.json', kind: 'trojan-xhttp', tag: 'trojan-xhttp-1', protocol: 'trojan', enc_on: false });
 assert(!ctx.nodeSheetHTML(qTrojan, '{}').includes('nEncToggle'), 'Trojan 临时隧道入站没有 VLESS 加密按钮');
 
+// v1.5.27：节点管理弹窗的临时隧道区显示最后失败原因，不只显示“未运行”
+const qFail = Object.assign({}, ctx.nodesState.nodes[2], { quick_on: false, quick_domain: '', quick_last_fail: '2026-12-06 20:11:43\n45 秒内没拿到临时隧道域名，日志：/etc/sing-box/quick/cf-quick-vmess-ws-1.log' });
+const qFailSheet = ctx.nodeSheetHTML(qFail, '{}');
+assert(qFailSheet.includes('nQuickFail') && qFailSheet.includes('45 秒内没拿到临时隧道域名'), '临时隧道启动失败时弹窗显示失败原因');
+assert(!ctx.nodeSheetHTML(ctx.nodesState.nodes[2], '{}').includes('nQuickFail'), '没有失败时不显示失败原因');
+
 // ---- v1.5.22：开 CDN / 开隧道能选已保存的凭证 ----
 const cdnCreds = { creds: [
   { id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' },
@@ -642,6 +648,26 @@ ctx.sysState = {
 ctx.renderSystem();
 assert(el('#sysinfo').innerHTML.includes('1.14.4'), '系统信息显示 sing-box 版本');
 assert(el('#services').innerHTML.includes('运行 1天 02小时'), '服务运行时长');
+// v1.5.27：系统页 sing-box 卡片下面有临时隧道卡片（种类-编号、运行/停止、
+// 域名或“还没有分配域名”、最后失败原因、启动/停止按钮、守护日志按钮）
+ctx.sysState.quick = [
+  { unit: 'cf-quick-vmess-ws-1', kind: 'vmess-ws', number: 1, file: 'vmess-ws-1.json', exists: true, active: true, domain: 'a.trycloudflare.com', port: 8101, watchdog: true, last_fail: '' },
+  { unit: 'cf-quick-vless-xhttp-2', kind: 'vless-xhttp', number: 2, file: 'vless-xhttp-2.json', exists: true, active: false, domain: '', port: 8101, watchdog: true, last_fail: '2026-12-06 20:11:43\n45 秒内没拿到临时隧道域名' },
+];
+ctx.renderSystem();
+const qcHTML = el('#quickcard').innerHTML;
+assert(qcHTML.includes('临时隧道'), '系统页有临时隧道卡片');
+assert(qcHTML.includes('vmess-ws-1') && qcHTML.includes('vless-xhttp-2'), '隧道卡片列出种类-编号');
+assert(qcHTML.includes('运行中') && qcHTML.includes('已停止'), '隧道卡片显示运行/停止标签');
+assert(qcHTML.includes('a.trycloudflare.com') && qcHTML.includes('还没有分配域名'), '隧道卡片显示域名或未分配');
+assert(qcHTML.includes('45 秒内没拿到临时隧道域名'), '隧道卡片显示最后失败原因');
+assert(qcHTML.includes('data-quick="start"') && qcHTML.includes('data-quick="stop"'), '隧道卡片有启动/停止按钮');
+assert(qcHTML.includes('查看守护日志'), '隧道卡片有查看守护日志按钮');
+assert(qcHTML.includes('data-quick-file="vmess-ws-1.json"'), '隧道行带文件，点行能进管理弹窗');
+// 没有隧道时显示“还没有临时隧道”
+ctx.sysState.quick = [];
+ctx.renderSystem();
+assert(el('#quickcard').innerHTML.includes('还没有临时隧道'), '没有隧道时卡片显示还没有临时隧道');
 // v1.5.25：更新不要单独卡片，“更新”按钮放在各自的服务卡片里
 // （启动 / 停止 / 重启 / 重载 / 日志 / 更新）；点按钮弹深色弹窗，
 // 里面显示当前版本与最新版本，有新版才可更新，已是最新就不给更新按钮。

@@ -63,16 +63,17 @@ type node struct {
 	CertEligible bool   `json:"cert_eligible"` // 能不能换证书
 
 	// 运行态，读取时现查
-	Quick       bool            `json:"quick"`        // 临时隧道专用入站
-	QuickUnit   string          `json:"quick_unit"`   // cf-quick-… 服务名
-	QuickOn     bool            `json:"quick_on"`     // 隧道进程是否在跑
-	QuickDomain string          `json:"quick_domain"` // 当前 trycloudflare 域名
-	CDNDomains  []string        `json:"cdn_domains"`  // 链接里带 _cdn 的域名
-	PortOK      map[string]bool `json:"port_ok"`      // tcp/udp 是否已放行
-	HopOn       bool            `json:"hop_on"`
-	ObfsOn      bool            `json:"obfs_on"`
-	Remark      string          `json:"remark,omitempty"`
-	Links       []string        `json:"links,omitempty"`
+	Quick         bool            `json:"quick"`           // 临时隧道专用入站
+	QuickUnit     string          `json:"quick_unit"`      // cf-quick-… 服务名
+	QuickOn       bool            `json:"quick_on"`        // 隧道进程是否在跑
+	QuickDomain   string          `json:"quick_domain"`    // 当前 trycloudflare 域名
+	QuickLastFail string          `json:"quick_last_fail"` // 最后一次启动失败的原因（.lastfail）；没有为空
+	CDNDomains    []string        `json:"cdn_domains"`     // 链接里带 _cdn 的域名
+	PortOK        map[string]bool `json:"port_ok"`         // tcp/udp 是否已放行
+	HopOn         bool            `json:"hop_on"`
+	ObfsOn        bool            `json:"obfs_on"`
+	Remark        string          `json:"remark,omitempty"`
+	Links         []string        `json:"links,omitempty"`
 }
 
 // nodeRemarkEmoji 是链接备注前的国旗。取不到国家时用地球，
@@ -359,6 +360,22 @@ func fillNodeRuntime(nodes []*node) {
 		if pathExists(filepath.Join(lp.QuickDir, fmt.Sprintf("%s-%d.dedicated", n.Kind, n.Number))) ||
 			(exists && n.Listen == "127.0.0.1") {
 			n.Quick = true
+		}
+		if n.Quick {
+			n.QuickLastFail = quickReadFail(unit)
+			// 临时隧道端口默认不放行（v1.5.27）：隧道入站只听 127.0.0.1，
+			// cloudflared 连本机，防火墙端口用不上。老版本建入站时放行过
+			// 的，这里自愈关掉（只关这条隧道自己的端口，不动别的入站）；
+			// xhttp-udp-tls 的 TCP+UDP 两个都关。普通入站不动。
+			if n.Port > 0 {
+				for _, proto := range []string{"tcp", "udp"} {
+					if n.PortOK[proto] {
+						if _, err := deletePortProtoRules(n.Port, proto); err == nil {
+							n.PortOK[proto] = false
+						}
+					}
+				}
+			}
 		}
 		n.CDNDomains = nodeCDNDomains(n)
 		fillNodeCertFields(n)
@@ -1198,19 +1215,23 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 		}
 	}
 
-	// 与脚本一致：TCP 一律放行，UDP 类协议放 UDP；xhttp-udp-tls / naive 两个都放
+	// 与脚本一致：TCP 一律放行，UDP 类协议放 UDP；xhttp-udp-tls / naive 两个都放。
+	// 临时隧道端口默认不放行（v1.5.27）：隧道入站只听 127.0.0.1，
+	// cloudflared 连本机，防火墙端口用不上。
 	protos := kindNetProtos(spec.Kind)
-	for _, proto := range protos {
-		if err := allowPort(port, proto); err != nil {
-			cleanup()
-			return nil, fmt.Errorf("放行端口失败: %w", err)
+	if !spec.Quick {
+		for _, proto := range protos {
+			if err := allowPort(port, proto); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("放行端口失败: %w", err)
+			}
 		}
 	}
 
 	n := describeNode(file, doc)
 	fillNodeCertFields(n)
-	n.PortOK["tcp"] = contains(protos, "tcp")
-	n.PortOK["udp"] = contains(protos, "udp")
+	n.PortOK["tcp"] = !spec.Quick && contains(protos, "tcp")
+	n.PortOK["udp"] = !spec.Quick && contains(protos, "udp")
 
 	links := buildNodeLinks(n, user, nil)
 	if spec.Quick {

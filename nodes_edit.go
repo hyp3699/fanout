@@ -103,9 +103,12 @@ func setNodePort(file string, newPort int) (*node, error) {
 	if err := saveNodeDoc(file, doc); err != nil {
 		return nil, err
 	}
-	protos := kindNetProtos(n.Kind)
-	for _, p := range protos {
-		_ = allowPort(newPort, p)
+	// 临时隧道端口默认不放行（v1.5.27）：改端口也不放行新端口。
+	if !n.Quick {
+		protos := kindNetProtos(n.Kind)
+		for _, p := range protos {
+			_ = allowPort(newPort, p)
+		}
 	}
 	old := n.Port
 	if old > 0 && old != 443 {

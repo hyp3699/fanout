@@ -247,6 +247,10 @@ func syncFirewall() (int, error) {
 	done := 0
 	var firstErr error
 	for _, n := range nodes {
+		// 临时隧道端口默认不放行（v1.5.27）：一键「全部放行」也不给隧道入站放行。
+		if n.Quick {
+			continue
+		}
 		if n.Port <= 0 {
 			continue
 		}
