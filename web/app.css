@@ -106,9 +106,11 @@ main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
 #logbox .sheet .body{overflow:auto}
 #logbox textarea{min-height:180px}
 /* v1.5.35：CF 管理的子弹窗（添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则）：
-   居中小对话框，四周留边、内容内部滚动；域名管理弹窗宽一点，装得下解析记录列表。 */
-#cfmtunnew .sheet,#cfmdnsform .sheet,#cfmornew .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh;margin:auto}
-#cfmdnsdetail .sheet{width:min(680px,calc(100vw - 48px));max-height:86vh;margin:auto}
+   居中小对话框，四周留边、内容内部滚动；域名管理弹窗宽一点，装得下解析记录列表。
+   v1.5.36：隧道的“管理”也改成弹窗——#cfmtundetail 同域名管理弹窗（宽一点，装路由列表），
+   #cfmtunroute 同表单类弹窗。 */
+#cfmtunnew .sheet,#cfmtunroute .sheet,#cfmdnsform .sheet,#cfmornew .sheet{width:min(480px,calc(100vw - 48px));max-height:72vh;margin:auto}
+#cfmdnsdetail .sheet,#cfmtundetail .sheet{width:min(680px,calc(100vw - 48px));max-height:86vh;margin:auto}
 /* 深色下拉（v1.5.19）：替代原生 select，弹出列表深色，不再出白底。
    原生 select 藏起来（.dsel-hidden），按钮 + 菜单取而代之；菜单挂在 body 上
    （position:fixed），免得被弹窗的 overflow 裁掉。 */

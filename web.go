@@ -568,7 +568,9 @@ const indexTemplate = `<!DOCTYPE html>
 </div>
 
 <!-- v1.5.35：CF 管理的子弹窗（都在 #cfmanage 之上再弹一层，openModal 会把后开的挪到 body 最后叠在上面）。
-     添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则原来是页面内嵌表单，现全部改成深色弹窗。 -->
+     添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则原来是页面内嵌表单，现全部改成深色弹窗。
+     v1.5.36：隧道的“管理”也改成弹窗（#cfmtundetail 管路由与删隧道，#cfmtunroute 填添加路由表单），
+     原来是隧道行下面直接展开详情。 -->
 <div class="modal" id="cfmtunnew">
   <div class="sheet">
     <div class="head">
@@ -585,6 +587,51 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button data-close="cfmtunnew">取消</button>
       <button class="primary" id="cfmTunNewSubmit">添加隧道</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfmtundetail">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="cfmTunDetailTitle">隧道</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmtundetail" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="cfmTunDetailBody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cfmtundetail">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfmtunroute">
+  <div class="sheet">
+    <div class="head">
+      <h2>添加路由</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmtunroute" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div id="cfmRouteDomainPick">
+      <div class="row2"><label class="field"><span>域名</span><select id="cfmRouteZone"></select></label>
+      <label class="field"><span>主机前缀（留空用根域名）</span><input id="cfmRouteSub" type="text" placeholder="node" autocapitalize="off" spellcheck="false"></label></div></div>
+      <div id="cfmRouteDomainManual" hidden>
+      <label class="field"><span>完整域名</span><input id="cfmRouteHost" type="text" placeholder="node.example.com" autocapitalize="off" spellcheck="false"></label></div>
+      <div class="rowbtn"><button id="cfmRouteManual">手动输入完整域名</button></div>
+      <div class="row2"><label class="field"><span>路径（留空用 /）</span><input id="cfmRoutePath" type="text" placeholder="/" autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>回源端口</span><input id="cfmRoutePort" type="number" inputmode="numeric" placeholder="8080"></label></div>
+      <div class="row2"><label class="field"><span>回源协议</span><select id="cfmRouteHTTPS"><option value="http">http</option><option value="https">https（入站自带 TLS）</option></select></label><span></span></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cfmtunroute">取消</button>
+      <button class="primary" id="cfmRouteAddSubmit">添加路由</button>
     </div>
   </div>
 </div>

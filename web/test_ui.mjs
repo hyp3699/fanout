@@ -1001,13 +1001,15 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // ---- v1.5.35：CF 管理的四个子弹窗也豁免手机全屏抽屉 ----
 // 添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则：四个 id 共用一条合并的居中规则，
 // 表单类弹窗 body 不拉伸、高度由内容定；域名管理弹窗 body 保持内部滚动。
-assert(adminCss.includes('#cfmtunnew.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（四 id 共用一条规则）');
+// v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
+// 加入同一组豁免；六个 id 共用一条合并的居中规则。
+assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
 assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 4, '手机端豁免的弹窗是 confirmbox、logbox、updbox 与 CF 子弹窗组');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
 }
-assert(adminCss.includes('#cfmdnsdetail .sheet{height:auto;max-height:86vh'), '域名管理弹窗高度上限 86vh，记录多时内部滚动');
+assert(adminCss.includes('#cfmdnsdetail .sheet,#cfmtundetail .sheet{height:auto;max-height:86vh'), '域名管理与隧道管理弹窗高度上限 86vh，记录多时内部滚动');
 // 下拉菜单不再限高 320px：11 个协议一次显示完，不用滑动
 {
   const menuRule = css.slice(css.indexOf('#dselMenu'));
@@ -1458,28 +1460,39 @@ await el('#cfmTunNewSubmit').onclick();
 await flush(20);
 assert(el('#toast').textContent.includes('新隧道'), '添加隧道成功提示带隧道名');
 assert(!el('#cfmtunnew').classList.contains('open'), '添加隧道成功后弹窗关闭');
-// 展开一条隧道：路由列表 + 添加路由表单（域名下拉）。
+// v1.5.36：点隧道“管理”弹隧道管理窗口（原来是页面内展开详情）；
+// 窗口里是路由列表 + 添加路由 / 删除隧道按钮，添加路由再弹一个窗口。
+assert(webGo.includes('id="cfmtundetail"'), '有隧道管理弹窗 #cfmtundetail');
+assert(webGo.includes('id="cfmtunroute"'), '有添加路由弹窗 #cfmtunroute');
 responses['api/cf/manage/tunnel-ingress'] = { routes: [
   { hostname: 'a.example.com', path: '/', service: 'http://127.0.0.1:8080', port: 8080, https: false },
 ] };
-await ctx.cfmToggleTun('tun-1');
+await ctx.cfmOpenTunDetail('tun-1');
 await flush(20);
-assert(el('#cfmTunList').innerHTML.includes('添加路由'), '展开隧道后有添加路由表单');
-assert(el('#cfmTunRoutes-tun-1').innerHTML.includes('a.example.com'), '展开隧道后列出路由域名');
-assert(el('#cfmTunRoutes-tun-1').innerHTML.includes('127.0.0.1:8080'), '路由列出回源地址');
-assert(el('#cfmTunList').innerHTML.includes('id="cfmRouteZone-tun-1"'), '添加路由有域名下拉');
-assert(el('#cfmTunList').innerHTML.includes('<option>example.com</option>'), '添加路由域名下拉列出当前凭证的域名');
-assert(el('#cfmTunList').innerHTML.includes('手动输入完整域名'), '添加路由有手动输入切换');
+assert(el('#cfmtundetail').classList.contains('open'), '点隧道管理弹出隧道管理窗口');
+assert(el('#cfmTunDetailTitle').textContent === '主隧道', '隧道管理窗口标题是隧道名');
+assert(!el('#cfmTunList').innerHTML.includes('添加路由'), '隧道列表页不再内嵌展开的路由详情');
+assert(el('#cfmTunDetailRoutes').innerHTML.includes('a.example.com'), '隧道管理窗口列出路由域名');
+assert(el('#cfmTunDetailRoutes').innerHTML.includes('127.0.0.1:8080'), '路由列出回源地址');
+assert(el('#cfmTunDetailBody').innerHTML.includes('添加路由'), '隧道管理窗口有添加路由按钮');
+assert(el('#cfmTunDetailBody').innerHTML.includes('删除隧道'), '隧道管理窗口有删除隧道按钮');
+// 点添加路由：再弹一个添加路由窗口，域名下拉列出当前凭证的域名。
+el('#cfmTunRouteOpen').onclick();
+assert(el('#cfmtunroute').classList.contains('open'), '点添加路由弹出添加路由窗口');
+assert(el('#cfmRouteZone').innerHTML.includes('<option>example.com</option>'), '添加路由域名下拉列出当前凭证的域名');
+assert(el('#cfmRouteManual').textContent.includes('手动输入完整域名'), '添加路由有手动输入切换');
 // 用下拉选域名添加路由：选 example.com + 前缀 node → node.example.com。
 responses['api/cf/manage/tunnel-route'] = { hostname: 'node.example.com', path: '/', port: 8080 };
-el('#cfmRouteDomainManual-tun-1').hidden = true;
-el('#cfmRouteDomainPick-tun-1').hidden = false;
-el('#cfmRouteZone-tun-1').value = 'example.com';
-el('#cfmRouteSub-tun-1').value = 'node';
-el('#cfmRoutePort-tun-1').value = '8080';
-await el('#cfmRouteAdd-tun-1').onclick();
+el('#cfmRouteDomainManual').hidden = true;
+el('#cfmRouteDomainPick').hidden = false;
+el('#cfmRouteZone').value = 'example.com';
+el('#cfmRouteSub').value = 'node';
+el('#cfmRoutePort').value = '8080';
+await el('#cfmRouteAddSubmit').onclick();
 await flush(20);
 assert(el('#toast').textContent.includes('node.example.com'), '下拉选域名添加路由成功提示带完整域名');
+assert(!el('#cfmtunroute').classList.contains('open'), '添加路由成功后添加路由窗口关闭');
+assert(el('#cfmtundetail').classList.contains('open'), '添加路由成功后隧道管理窗口还开着');
 // 删除路由（确认框点确定）。
 responses['api/cf/manage/tunnel-route-delete'] = {};
 const delRouteP = ctx.cfmDeleteTunRoute('tun-1', 'a.example.com', '/');
@@ -1487,13 +1500,14 @@ ctx.cfDone(true);
 await delRouteP;
 await flush(20);
 assert(el('#toast').textContent.includes('路由已删除'), '删除路由成功提示');
-// 删除隧道（确认框点确定，写清会同时删路由与 DNS）。
+// 删除隧道（确认框点确定，写清会同时删路由与 DNS；管理窗口跟着关掉）。
 responses['api/cf/manage/tunnel-delete'] = {};
 const delTunP = ctx.cfmDeleteTunnel('tun-1', '主隧道');
 ctx.cfDone(true);
 await delTunP;
 await flush(20);
 assert(el('#toast').textContent.includes('Tunnel 已删除'), '删除隧道成功提示');
+assert(!el('#cfmtundetail').classList.contains('open'), '删除隧道成功后隧道管理窗口关闭');
 // 切凭证后隧道列表按新凭证重拉。
 responses['api/cf/manage/tunnels'] = { tunnels: [
   { id: 'tun-2', name: '备用隧道', status: 'down', connections: [], hostnames: [] },

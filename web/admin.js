@@ -972,7 +972,7 @@ function bindTunBox(n){
 // 切换凭证后当前页按新凭证重拉。
 let cfmTunnels = [];
 let cfmPage = 'home'; // home | tunnels | dns | origin
-let cfmExpandedTun = ''; // 隧道管理页里展开的隧道 id
+let cfmTunDetailId = ''; // 隧道管理弹窗里正在管理的隧道 id（v1.5.36：原来是页面内展开）
 let cfmZoneNames = []; // 当前凭证下的域名（路由加域名下拉 / DNS 域名列表共用）
 let cfmZonesPromise = null;
 let cfmDNSZone = ''; // DNS 管理页里点进的域名
@@ -1050,8 +1050,10 @@ function bindCFManage(){
   const cred = $('#cfmCred');
   if(cred) cred.onchange = () => {
     // 切凭证后当前页按新凭证重拉（子页里没有单独的凭证选择器）。
+    // 隧道管理弹窗关掉，免得还显示旧凭证的隧道与路由。
     cfmZonesPromise = null; cfmZoneNames = [];
-    cfmExpandedTun = ''; cfmDNSZone = ''; cfmDNSRecords = []; cfmDNSEditID = '';
+    cfmTunDetailId = ''; cfmDNSZone = ''; cfmDNSRecords = []; cfmDNSEditID = '';
+    closeModal('cfmtundetail'); closeModal('cfmtunroute');
     if(cfmPage === 'tunnels') cfmLoadTunnels();
     else if(cfmPage === 'dns' || cfmPage === 'origin') cfmShowPage(cfmPage);
   };
@@ -1083,6 +1085,12 @@ function bindTunPage(){
   };
   const submit = $('#cfmTunNewSubmit');
   if(submit) submit.onclick = cfmCreateTunnel;
+  // 添加路由弹窗是 web.go 里的静态弹窗，提交与手动输入切换也在这里绑一次
+  //（bindTunPage 每次进隧道页都会跑，onclick 赋值是覆盖，不会重复绑）。
+  const routeSubmit = $('#cfmRouteAddSubmit');
+  if(routeSubmit) routeSubmit.onclick = () => cfmAddTunRoute(cfmTunDetailId);
+  const routeManual = $('#cfmRouteManual');
+  if(routeManual) routeManual.onclick = () => cfmRouteModeToggle();
 }
 
 async function cfmCreateTunnel(){
@@ -1113,42 +1121,41 @@ async function cfmLoadTunnels(){
     '<div class="drow"><span class="grow">' + esc(t.name) + ' ' + cfmTunStatusTag(t.status)
     + ((t.hostnames || []).length ? '<br><span class="dim">' + esc(t.hostnames.join('、')) + '</span>' : '')
     + ((t.connections || []).length ? '<br><span class="dim">出口 IP：' + esc(t.connections.join('、')) + '</span>' : '')
-    + '</span><button data-cfmtun-manage="' + esc(t.id) + '">' + (cfmExpandedTun === t.id ? '收起' : '管理') + '</button>'
-    + '<button class="danger" data-cfmtun-del="' + esc(t.id) + '" data-cfmtun-name="' + esc(t.name) + '">删除</button></div>'
-    + (cfmExpandedTun === t.id ? cfmTunDetailHTML(t) : '')).join('');
+    + '</span><button data-cfmtun-manage="' + esc(t.id) + '">管理</button>'
+    + '<button class="danger" data-cfmtun-del="' + esc(t.id) + '" data-cfmtun-name="' + esc(t.name) + '">删除</button></div>').join('');
   list.querySelectorAll('[data-cfmtun-manage]').forEach(b => {
-    b.onclick = () => cfmToggleTun(b.dataset.cfmtunManage);
+    b.onclick = () => cfmOpenTunDetail(b.dataset.cfmtunManage);
   });
   list.querySelectorAll('[data-cfmtun-del]').forEach(b => {
     b.onclick = () => cfmDeleteTunnel(b.dataset.cfmtunDel, b.dataset.cfmtunName);
   });
-  if(cfmExpandedTun){
-    const tid = cfmExpandedTun;
-    const addBtn = $('#cfmRouteAdd-' + tid);
-    if(addBtn) addBtn.onclick = () => cfmAddTunRoute(tid);
-    const manBtn = $('#cfmRouteManual-' + tid);
-    if(manBtn) manBtn.onclick = () => cfmRouteModeToggle(tid);
-    cfmLoadTunRoutes(tid);
-  }
 }
 
-// 展开的隧道详情：路由列表 + 添加路由表单（域名用下拉选，zones 取不到时手动输入）。
+// v1.5.36：每条隧道行后面的“管理”点开后弹 #cfmtundetail 弹窗（原来是页面内展开详情）。
+// 弹窗里是该隧道的路由列表与添加路由 / 删除隧道按钮；添加路由的表单在 #cfmtunroute 弹窗里。
+function cfmOpenTunDetail(tid){
+  const t = (cfmTunnels || []).find(x => x.id === tid);
+  if(!t) return toast('找不到这个隧道', true);
+  cfmTunDetailId = tid;
+  const title = $('#cfmTunDetailTitle');
+  if(title) title.textContent = t.name || tid;
+  const box = $('#cfmTunDetailBody');
+  if(!box) return;
+  box.innerHTML = cfmTunDetailHTML(t);
+  const addBtn = $('#cfmTunRouteOpen');
+  if(addBtn) addBtn.onclick = () => { cfmRouteResetForm(); openModal('cfmtunroute'); };
+  const delBtn = $('#cfmTunDetailDel');
+  if(delBtn) delBtn.onclick = () => cfmDeleteTunnel(tid, t.name || tid);
+  openModal('cfmtundetail');
+  cfmEnsureZones().then(() => cfmLoadTunRoutes(tid));
+}
+
+// 隧道管理弹窗里的内容：路由列表 + 添加路由 / 删除隧道按钮。
 function cfmTunDetailHTML(t){
-  const tid = t.id;
-  const manual = !cfmZoneNames.length;
   return '<div class="sec"><h3>路由</h3>'
-    + '<div class="dlist" id="cfmTunRoutes-' + esc(tid) + '"><div class="hintline">加载中…</div></div></div>'
-    + '<div class="sec"><h3>添加路由</h3>'
-    + '<div id="cfmRouteDomainPick-' + esc(tid) + '"' + (manual ? ' hidden' : '') + '>'
-    + '<div class="row2"><label class="field"><span>域名</span><select id="cfmRouteZone-' + esc(tid) + '">' + cfmRouteZoneOptions() + '</select></label>'
-    + '<label class="field"><span>主机前缀（留空用根域名）</span><input id="cfmRouteSub-' + esc(tid) + '" type="text" placeholder="node" autocapitalize="off" spellcheck="false"></label></div></div>'
-    + '<div id="cfmRouteDomainManual-' + esc(tid) + '"' + (manual ? '' : ' hidden') + '>'
-    + '<label class="field"><span>完整域名</span><input id="cfmRouteHost-' + esc(tid) + '" type="text" placeholder="node.example.com" autocapitalize="off" spellcheck="false"></label></div>'
-    + '<div class="rowbtn"><button id="cfmRouteManual-' + esc(tid) + '">' + (manual ? '用下拉选域名' : '手动输入完整域名') + '</button></div>'
-    + '<div class="row2"><label class="field"><span>路径（留空用 /）</span><input id="cfmRoutePath-' + esc(tid) + '" type="text" placeholder="/" autocapitalize="off" spellcheck="false"></label>'
-    + '<label class="field"><span>回源端口</span><input id="cfmRoutePort-' + esc(tid) + '" type="number" inputmode="numeric" placeholder="8080"></label></div>'
-    + '<div class="row2"><label class="field"><span>回源协议</span><select id="cfmRouteHTTPS-' + esc(tid) + '"><option value="http">http</option><option value="https">https（入站自带 TLS）</option></select></label><span></span></div>'
-    + '<div class="rowbtn"><button class="primary" id="cfmRouteAdd-' + esc(tid) + '">添加路由</button></div></div>';
+    + '<div class="dlist" id="cfmTunDetailRoutes"><div class="hintline">加载中…</div></div></div>'
+    + '<div class="rowbtn"><button class="primary" id="cfmTunRouteOpen">添加路由</button>'
+    + '<button class="danger" id="cfmTunDetailDel">删除隧道</button></div>';
 }
 
 function cfmRouteZoneOptions(){
@@ -1170,17 +1177,10 @@ function cfmEnsureZones(){
   return cfmZonesPromise;
 }
 
-async function cfmToggleTun(tid){
-  if(cfmExpandedTun === tid){ cfmExpandedTun = ''; cfmLoadTunnels(); return; }
-  cfmExpandedTun = tid;
-  await cfmEnsureZones();
-  cfmLoadTunnels();
-}
-
 async function cfmLoadTunRoutes(tid){
   const body = cfmCredBody();
   if(!body) return;
-  const list = $('#cfmTunRoutes-' + tid);
+  const list = $('#cfmTunDetailRoutes');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
   const d = await postJSON('/api/cf/manage/tunnel-ingress', Object.assign({tunnel_id: tid}, body));
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
@@ -1195,11 +1195,27 @@ async function cfmLoadTunRoutes(tid){
   });
 }
 
+// 添加路由弹窗的表单：域名下拉用当前凭证的 zones 现填，取不到就手动输入。
+function cfmRouteResetForm(){
+  const zoneEl = $('#cfmRouteZone');
+  if(zoneEl) zoneEl.innerHTML = cfmRouteZoneOptions();
+  const subEl = $('#cfmRouteSub'); if(subEl) subEl.value = '';
+  const hostEl = $('#cfmRouteHost'); if(hostEl) hostEl.value = '';
+  const pathEl = $('#cfmRoutePath'); if(pathEl) pathEl.value = '';
+  const portEl = $('#cfmRoutePort'); if(portEl) portEl.value = '';
+  const httpsEl = $('#cfmRouteHTTPS'); if(httpsEl) httpsEl.value = 'http';
+  const manual = !cfmZoneNames.length;
+  const pick = $('#cfmRouteDomainPick'); if(pick) pick.hidden = manual;
+  const man = $('#cfmRouteDomainManual'); if(man) man.hidden = !manual;
+  const btn = $('#cfmRouteManual'); if(btn) btn.textContent = manual ? '用下拉选域名' : '手动输入完整域名';
+  if(zoneEl) dselSync(zoneEl);
+}
+
 // 添加路由的域名输入在下拉选域名与手动输入之间切换。
-function cfmRouteModeToggle(tid){
-  const pick = $('#cfmRouteDomainPick-' + tid);
-  const manual = $('#cfmRouteDomainManual-' + tid);
-  const btn = $('#cfmRouteManual-' + tid);
+function cfmRouteModeToggle(){
+  const pick = $('#cfmRouteDomainPick');
+  const manual = $('#cfmRouteDomainManual');
+  const btn = $('#cfmRouteManual');
   if(!pick || !manual) return;
   const toManual = manual.hidden;
   manual.hidden = !toManual;
@@ -1208,23 +1224,23 @@ function cfmRouteModeToggle(tid){
 }
 
 async function cfmAddTunRoute(tid){
-  const manualEl = $('#cfmRouteDomainManual-' + tid);
+  const manualEl = $('#cfmRouteDomainManual');
   const manual = !!(manualEl && !manualEl.hidden);
   let host = '';
   if(manual){
-    const input = $('#cfmRouteHost-' + tid);
+    const input = $('#cfmRouteHost');
     host = input ? input.value.trim() : '';
   } else {
-    const zoneEl = $('#cfmRouteZone-' + tid);
-    const subEl = $('#cfmRouteSub-' + tid);
+    const zoneEl = $('#cfmRouteZone');
+    const subEl = $('#cfmRouteSub');
     const zone = zoneEl ? zoneEl.value : '';
     const sub = subEl ? subEl.value.trim().replace(/^\.+|\.+$/g, '') : '';
     if(!zone) return toast('先选域名', true);
     host = sub ? sub + '.' + zone : zone;
   }
-  const pathEl = $('#cfmRoutePath-' + tid);
-  const portEl = $('#cfmRoutePort-' + tid);
-  const httpsEl = $('#cfmRouteHTTPS-' + tid);
+  const pathEl = $('#cfmRoutePath');
+  const portEl = $('#cfmRoutePort');
+  const httpsEl = $('#cfmRouteHTTPS');
   const path = pathEl ? pathEl.value.trim() : '';
   const port = portEl ? Number(portEl.value) : 0;
   if(!host) return toast('先填域名', true);
@@ -1234,6 +1250,8 @@ async function cfmAddTunRoute(tid){
   const d = await postJSON('/api/cf/manage/tunnel-route', Object.assign({tunnel_id: tid, hostname: host, path, port, https: httpsEl && httpsEl.value === 'https'}, cred));
   if(d.error) return toast(d.error, true);
   toast('隧道路由已添加：' + (d.hostname || host));
+  closeModal('cfmtunroute');
+  cfmLoadTunRoutes(tid);
   cfmLoadTunnels();
 }
 
@@ -1245,6 +1263,7 @@ async function cfmDeleteTunRoute(tid, hostname, path){
   if(d.error) return toast(d.error, true);
   if(d.dns_warn) toast('路由已删，但 DNS 没清掉：' + d.dns_warn, true);
   else toast('路由已删除');
+  cfmLoadTunRoutes(tid);
   cfmLoadTunnels();
 }
 
@@ -1254,7 +1273,7 @@ async function cfmDeleteTunnel(tid, name){
   if(!cred) return;
   const d = await postJSON('/api/cf/manage/tunnel-delete', Object.assign({tunnel_id: tid}, cred));
   if(d.error) return toast(d.error, true);
-  if(cfmExpandedTun === tid) cfmExpandedTun = '';
+  if(cfmTunDetailId === tid){ cfmTunDetailId = ''; closeModal('cfmtundetail'); }
   if(d.dns_failed && d.dns_failed.length) toast('Tunnel 已删除，但以下域名的 DNS 没清掉：' + d.dns_failed.join('、'), true);
   else toast('Tunnel 已删除');
   cfmLoadTunnels();
