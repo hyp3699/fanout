@@ -280,3 +280,388 @@ func TestParseOriginRuleDomain(t *testing.T) {
 		}
 	}
 }
+
+// v1.5.34：隧道管理页（新建/列路由/删路由/删隧道）。
+
+func TestCFManageTunnelCreate(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	out := callCFManage(t, handleCFManageTunnelCreate, map[string]any{"cred_id": credID, "name": "新隧道"})
+	if out["error"] != nil {
+		t.Fatalf("新建 Tunnel 应成功，实际 %v", out["error"])
+	}
+	if str(out["name"]) != "新隧道" || str(out["id"]) == "" {
+		t.Errorf("新建返回不对：%v", out)
+	}
+	if len(mock.tunnels) != 1 {
+		t.Fatalf("mock 里应有 1 条隧道，实际 %v", mock.tunnels)
+	}
+	// 校验分支：名为空、名太长
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"名为空", map[string]any{"cred_id": credID, "name": "  "}, "隧道名不能为空"},
+		{"名太长", map[string]any{"cred_id": credID, "name": strings.Repeat("x", 65)}, "隧道名太长"},
+		{"没选隧道字段无关", map[string]any{"cred_id": credID}, "隧道名不能为空"},
+	} {
+		out := callCFManage(t, handleCFManageTunnelCreate, tc.body)
+		if out["error"] == nil || !strings.Contains(out["error"].(string), tc.want) {
+			t.Errorf("%s：应报 %q，实际 %v", tc.name, tc.want, out["error"])
+		}
+	}
+}
+
+func TestCFManageTunnelIngress(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.ingress = []any{
+		map[string]any{"hostname": "a.example.com", "path": "/", "service": "http://127.0.0.1:8080"},
+		map[string]any{"hostname": "b.example.com", "path": "/ws", "service": "https://127.0.0.1:8443"},
+		map[string]any{"service": "http_status:404"},
+		map[string]any{"service": ""},
+	}
+	out := callCFManage(t, handleCFManageTunnelIngress, map[string]any{"cred_id": credID, "tunnel_id": "tun-1"})
+	if out["error"] != nil {
+		t.Fatalf("列路由应成功，实际 %v", out["error"])
+	}
+	routes, _ := out["routes"].([]any)
+	if len(routes) != 2 {
+		t.Fatalf("应列出 2 条路由（404 与空规则不列），实际 %v", out["routes"])
+	}
+	first := obj(routes[0])
+	if str(first["hostname"]) != "a.example.com" || num(first["port"]) != 8080 || first["https"] != false {
+		t.Errorf("第一条路由解析不对：%v", first)
+	}
+	second := obj(routes[1])
+	if str(second["hostname"]) != "b.example.com" || str(second["path"]) != "/ws" ||
+		num(second["port"]) != 8443 || second["https"] != true {
+		t.Errorf("第二条路由解析不对：%v", second)
+	}
+	// 没选隧道拒绝
+	out = callCFManage(t, handleCFManageTunnelIngress, map[string]any{"cred_id": credID})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "先选一个 Tunnel") {
+		t.Errorf("没选隧道应报错，实际 %v", out["error"])
+	}
+}
+
+func TestCFManageTunnelRouteDelete(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.ingress = []any{
+		map[string]any{"hostname": "a.example.com", "path": "/", "service": "http://127.0.0.1:8080"},
+		map[string]any{"hostname": "b.example.com", "path": "/ws", "service": "https://127.0.0.1:8443"},
+		map[string]any{"service": "http_status:404"},
+	}
+	mock.dns = []map[string]any{
+		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "tun-1.cfargotunnel.com"},
+		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "tun-1.cfargotunnel.com"},
+	}
+	// 删 a.example.com /（path 留空也应匹配 "/"）
+	out := callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
+		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "a.example.com", "path": ""})
+	if out["error"] != nil {
+		t.Fatalf("删除路由应成功，实际 %v", out["error"])
+	}
+	if out["dns_warn"] != nil {
+		t.Errorf("DNS 应清干净，不应有 dns_warn：%v", out["dns_warn"])
+	}
+	if len(mock.ingress) != 2 { // b 路由 + 兜底 404
+		t.Fatalf("ingress 应剩 2 条，实际 %v", mock.ingress)
+	}
+	if str(obj(mock.ingress[0])["hostname"]) != "b.example.com" {
+		t.Errorf("剩下的应是 b 路由，实际 %v", mock.ingress)
+	}
+	if len(mock.dns) != 1 || str(mock.dns[0]["name"]) != "b.example.com" {
+		t.Errorf("应只删 a 的 DNS，实际 %v", mock.dns)
+	}
+	// 删不存在的路由拒绝
+	out = callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
+		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "no.example.com", "path": "/"})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "路由不存在") {
+		t.Errorf("删不存在的路由应报错，实际 %v", out["error"])
+	}
+	// 校验分支
+	out = callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
+		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "not a domain"})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "隧道域名无效") {
+		t.Errorf("域名无效应报错，实际 %v", out["error"])
+	}
+}
+
+func TestCFManageTunnelDelete(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.tunnels = []map[string]any{
+		{"id": "tun-1", "name": "主隧道", "status": "healthy", "connections": []any{}},
+		{"id": "tun-2", "name": "备用隧道", "status": "down", "connections": []any{}},
+	}
+	mock.ingress = []any{
+		map[string]any{"hostname": "a.example.com", "path": "/", "service": "http://127.0.0.1:8080"},
+		map[string]any{"hostname": "b.example.com", "path": "/ws", "service": "https://127.0.0.1:8443"},
+		map[string]any{"service": "http_status:404"},
+	}
+	mock.dns = []map[string]any{
+		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "tun-1.cfargotunnel.com"},
+		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "tun-1.cfargotunnel.com"},
+	}
+	out := callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "tun-1"})
+	if out["error"] != nil {
+		t.Fatalf("删除 Tunnel 应成功，实际 %v", out["error"])
+	}
+	if out["dns_failed"] != nil {
+		t.Errorf("DNS 应清干净，不应有 dns_failed：%v", out["dns_failed"])
+	}
+	if len(mock.tunnels) != 1 || str(mock.tunnels[0]["id"]) != "tun-2" {
+		t.Errorf("删后应只剩备用隧道，实际 %v", mock.tunnels)
+	}
+	if len(mock.dns) != 0 {
+		t.Errorf("两个路由域名的 DNS 都应清掉，实际 %v", mock.dns)
+	}
+	// 域名不在当前账户下：隧道照删，域名进 dns_failed
+	mock.ingress = []any{
+		map[string]any{"hostname": "x.other.net", "path": "/", "service": "http://127.0.0.1:8080"},
+		map[string]any{"service": "http_status:404"},
+	}
+	out = callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "tun-2"})
+	if out["error"] != nil {
+		t.Fatalf("删除 Tunnel 应成功（DNS 失败也不拦），实际 %v", out["error"])
+	}
+	failed, _ := out["dns_failed"].([]any)
+	if len(failed) != 1 || str(failed[0]) != "x.other.net" {
+		t.Errorf("dns_failed 应含 x.other.net，实际 %v", out["dns_failed"])
+	}
+	if len(mock.tunnels) != 0 {
+		t.Errorf("备用隧道应已删除，实际 %v", mock.tunnels)
+	}
+	// 没选隧道拒绝
+	out = callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "先选一个 Tunnel") {
+		t.Errorf("没选隧道应报错，实际 %v", out["error"])
+	}
+}
+
+func TestParseIngressService(t *testing.T) {
+	cases := []struct {
+		service string
+		port    int
+		https   bool
+	}{
+		{"http://127.0.0.1:8080", 8080, false},
+		{"https://127.0.0.1:8443", 8443, true},
+		{"https://localhost:443", 443, true},
+		{"http_status:404", 0, false},
+		{"", 0, false},
+		{"warp://", 0, false},
+	}
+	for _, tc := range cases {
+		port, https := parseIngressService(tc.service)
+		if port != tc.port || https != tc.https {
+			t.Errorf("parseIngressService(%q) = (%d, %v)，应为 (%d, %v)",
+				tc.service, port, https, tc.port, tc.https)
+		}
+	}
+	if got := normRoutePath(""); got != "/" {
+		t.Errorf("normRoutePath(\"\") = %q，应为 \"/\"", got)
+	}
+	if got := normRoutePath("ws"); got != "/ws" {
+		t.Errorf("normRoutePath(\"ws\") = %q，应为 \"/ws\"", got)
+	}
+}
+
+// v1.5.34：DNS 多类型解析（A/AAAA/CNAME/TXT/MX/NS/SRV/CAA）+ 修改 + SSL 模式 + 回源汇总。
+
+func TestCFManageDNSMultiType(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	add := func(body map[string]any) map[string]any {
+		t.Helper()
+		body["cred_id"] = credID
+		body["zone"] = "example.com"
+		return callCFManage(t, handleCFManageDNSAdd, body)
+	}
+	// A：内容留空 → 本机公网 IP
+	out := add(map[string]any{"record_type": "A", "record_name": "www", "content": ""})
+	if out["error"] != nil {
+		t.Fatalf("添加 A 应成功，实际 %v", out["error"])
+	}
+	if str(out["domain"]) != "www.example.com" || str(out["ip"]) != "203.0.113.9" {
+		t.Errorf("A 记录返回不对：%v", out)
+	}
+	// AAAA / CNAME / TXT / MX / NS
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"AAAA", map[string]any{"record_type": "AAAA", "record_name": "v6", "content": "2001:db8::1"}, "v6.example.com"},
+		{"CNAME", map[string]any{"record_type": "CNAME", "record_name": "alias", "content": "www.example.com", "proxied": true}, "alias.example.com"},
+		{"TXT", map[string]any{"record_type": "TXT", "record_name": "txt", "content": "v=spf1 -all"}, "txt.example.com"},
+		{"MX", map[string]any{"record_type": "MX", "record_name": "@", "content": "mail.example.com", "priority": 10}, "example.com"},
+		{"NS", map[string]any{"record_type": "NS", "record_name": "sub", "content": "ns1.example.com"}, "sub.example.com"},
+	} {
+		out := add(tc.body)
+		if out["error"] != nil {
+			t.Fatalf("添加 %s 应成功，实际 %v", tc.name, out["error"])
+		}
+		if str(out["domain"]) != tc.want {
+			t.Errorf("%s 域名不对：%v", tc.name, out)
+		}
+	}
+	// SRV：服务/协议/优先级/权重/端口/目标都在 data 里
+	out = add(map[string]any{"record_type": "SRV", "record_name": "example.com",
+		"data": map[string]any{"service": "_sip", "proto": "_tcp", "name": "example.com",
+			"priority": 10, "weight": 60, "port": 5060, "target": "sip.example.com"}})
+	if out["error"] != nil {
+		t.Fatalf("添加 SRV 应成功，实际 %v", out["error"])
+	}
+	if str(out["domain"]) != "_sip._tcp.example.com" {
+		t.Errorf("SRV 记录名应拼成 _sip._tcp.example.com，实际 %v", out)
+	}
+	// CAA
+	out = add(map[string]any{"record_type": "CAA", "record_name": "example.com",
+		"data": map[string]any{"flags": 0, "tag": "issue", "value": "letsencrypt.org"}})
+	if out["error"] != nil {
+		t.Fatalf("添加 CAA 应成功，实际 %v", out["error"])
+	}
+	// 列出：8 条，MX 带优先级，SRV/CAA 带 data
+	out = callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com"})
+	recs, _ := out["records"].([]any)
+	if len(recs) != 8 {
+		t.Fatalf("应列出 8 条记录，实际 %v", out["records"])
+	}
+	byType := map[string]map[string]any{}
+	for _, r := range recs {
+		byType[str(obj(r)["type"])] = obj(r)
+	}
+	if num(byType["MX"]["priority"]) != 10 {
+		t.Errorf("MX 应带优先级 10，实际 %v", byType["MX"])
+	}
+	srvData := obj(byType["SRV"]["data"])
+	if str(srvData["service"]) != "_sip" || num(srvData["port"]) != 5060 || str(srvData["target"]) != "sip.example.com" {
+		t.Errorf("SRV data 不对：%v", byType["SRV"])
+	}
+	caaData := obj(byType["CAA"]["data"])
+	if str(caaData["tag"]) != "issue" || str(caaData["value"]) != "letsencrypt.org" {
+		t.Errorf("CAA data 不对：%v", byType["CAA"])
+	}
+	if byType["CNAME"]["proxied"] != true {
+		t.Errorf("CNAME 小黄云应是开的，实际 %v", byType["CNAME"])
+	}
+	// 修改：把 www 的 A 记录改 IP、改 TTL、开小黄云
+	wwwID := str(byType["A"]["id"])
+	out = callCFManage(t, handleCFManageDNSUpdate, map[string]any{
+		"cred_id": credID, "zone": "example.com", "record_id": wwwID,
+		"record_type": "A", "record_name": "www", "content": "203.0.113.10", "ttl": 300, "proxied": true})
+	if out["error"] != nil {
+		t.Fatalf("修改 A 应成功，实际 %v", out["error"])
+	}
+	out = callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com"})
+	recs, _ = out["records"].([]any)
+	for _, r := range recs {
+		if str(obj(r)["type"]) == "A" && str(obj(r)["name"]) == "www.example.com" {
+			if str(obj(r)["content"]) != "203.0.113.10" || num(obj(r)["ttl"]) != 300 || obj(r)["proxied"] != true {
+				t.Errorf("修改后 www 记录不对：%v", r)
+			}
+		}
+	}
+	// 校验分支
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"A 填错 IP", map[string]any{"record_type": "A", "record_name": "bad", "content": "not-an-ip"}, "IP 无效"},
+		{"AAAA 填 IPv4", map[string]any{"record_type": "AAAA", "record_name": "bad", "content": "1.2.3.4"}, "AAAA 记录要填 IPv6"},
+		{"MX 优先级越界", map[string]any{"record_type": "MX", "record_name": "@", "content": "mail.example.com", "priority": 70000}, "MX 优先级"},
+		{"SRV 缺目标", map[string]any{"record_type": "SRV", "record_name": "example.com",
+			"data": map[string]any{"service": "_sip", "proto": "_tcp", "name": "example.com", "port": 5060, "target": ""}}, "SRV 目标域名无效"},
+		{"CAA 标签非法", map[string]any{"record_type": "CAA", "record_name": "example.com",
+			"data": map[string]any{"flags": 0, "tag": "bogus", "value": "x"}}, "CAA 标签"},
+		{"未知类型", map[string]any{"record_type": "FOO", "record_name": "x", "content": "y"}, "不支持的解析类型"},
+		{"TTL 非法", map[string]any{"record_type": "A", "record_name": "x", "content": "1.2.3.4", "ttl": 999}, "TTL 无效"},
+	} {
+		tc.body["cred_id"] = credID
+		tc.body["zone"] = "example.com"
+		out := callCFManage(t, handleCFManageDNSAdd, tc.body)
+		if out["error"] == nil || !strings.Contains(out["error"].(string), tc.want) {
+			t.Errorf("%s：应报 %q，实际 %v", tc.name, tc.want, out["error"])
+		}
+	}
+	// 修改缺记录 ID 拒绝
+	out = callCFManage(t, handleCFManageDNSUpdate, map[string]any{
+		"cred_id": credID, "zone": "example.com", "record_type": "A", "record_name": "www", "content": "1.2.3.4"})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "先选一条 DNS 记录") {
+		t.Errorf("修改缺记录 ID 应报错，实际 %v", out["error"])
+	}
+	_ = mock
+}
+
+func TestCFManageZoneSSL(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.sslMode = "flexible"
+	out := callCFManage(t, handleCFManageZoneSSL, map[string]any{"cred_id": credID, "zone": "example.com"})
+	if out["error"] != nil {
+		t.Fatalf("读 SSL 模式应成功，实际 %v", out["error"])
+	}
+	if str(out["ssl"]) != "flexible" {
+		t.Errorf("当前 SSL 应是 flexible，实际 %v", out["ssl"])
+	}
+	for _, mode := range []string{"full", "strict", "off", "flexible"} {
+		out = callCFManage(t, handleCFManageZoneSSLSet, map[string]any{
+			"cred_id": credID, "zone": "example.com", "ssl": mode})
+		if out["error"] != nil {
+			t.Fatalf("改 SSL 成 %s 应成功，实际 %v", mode, out["error"])
+		}
+		if str(out["ssl"]) != mode || mock.sslMode != mode {
+			t.Errorf("改完 SSL 应是 %s，实际 %v / mock=%s", mode, out["ssl"], mock.sslMode)
+		}
+	}
+	out = callCFManage(t, handleCFManageZoneSSLSet, map[string]any{
+		"cred_id": credID, "zone": "example.com", "ssl": "bogus"})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "SSL 模式无效") {
+		t.Errorf("非法 SSL 模式应报错，实际 %v", out["error"])
+	}
+}
+
+func TestCFManageOriginListAll(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.sslMode = "full"
+	mock.origin = []any{
+		map[string]any{"description": "Auto_Script:VLESS_WSTLS_CDN_cdn.example.com", "enabled": true,
+			"expression":        `(http.host eq "cdn.example.com")`,
+			"action_parameters": map[string]any{"origin": map[string]any{"port": 8080}}},
+	}
+	out := callCFManage(t, handleCFManageOriginListAll, map[string]any{"cred_id": credID})
+	if out["error"] != nil {
+		t.Fatalf("回源汇总应成功，实际 %v", out["error"])
+	}
+	rules, _ := out["rules"].([]any)
+	// mock 有 example.com 与 example.org 两个 zone，同一条规则各汇总一次
+	if len(rules) != 2 {
+		t.Fatalf("应汇总 2 条规则，实际 %v", out["rules"])
+	}
+	seen := map[string]bool{}
+	for _, r := range rules {
+		v := obj(r)
+		if str(v["domain"]) != "cdn.example.com" || num(v["port"]) != 8080 || str(v["ssl"]) != "full" {
+			t.Errorf("汇总的规则不对：%v", v)
+		}
+		seen[str(v["zone"])] = true
+	}
+	if !seen["example.com"] || !seen["example.org"] {
+		t.Errorf("汇总应标明所属域名，实际 %v", rules)
+	}
+	// 没有规则时返回空列表，不报错
+	mock.origin = nil
+	out = callCFManage(t, handleCFManageOriginListAll, map[string]any{"cred_id": credID})
+	if out["error"] != nil {
+		t.Fatalf("没有规则时应返回空列表，实际 %v", out["error"])
+	}
+	if rules, _ := out["rules"].([]any); len(rules) != 0 {
+		t.Errorf("没有规则时应为空，实际 %v", out["rules"])
+	}
+}

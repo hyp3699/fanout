@@ -90,6 +90,20 @@ func (m *cfMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		t := map[string]any{"id": "tunnel-1", "name": str(payload["name"]), "status": "inactive"}
 		m.tunnels = append(m.tunnels, t)
 		ok(t)
+	case strings.HasPrefix(path, "/accounts/acc-1/cfd_tunnel/") && r.Method == http.MethodDelete:
+		id := strings.TrimPrefix(path, "/accounts/acc-1/cfd_tunnel/")
+		if strings.Contains(id, "/") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"message":"unknown endpoint"}]}`))
+			return
+		}
+		for i, t := range m.tunnels {
+			if str(t["id"]) == id {
+				m.tunnels = append(m.tunnels[:i], m.tunnels[i+1:]...)
+				break
+			}
+		}
+		ok(map[string]any{"id": id})
 	case strings.HasSuffix(path, "/token"):
 		ok("TUNNEL-TOKEN")
 	case strings.HasSuffix(path, "/configurations"):
@@ -136,9 +150,22 @@ func (m *cfMock) dnsHandler(w http.ResponseWriter, r *http.Request, body []byte,
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
 		payload["id"] = str(payload["name"]) + "-rec"
-		// PUT 到 /dns_records/<id>
+		if r.Method == http.MethodPut {
+			// PUT /dns_records/<id>：按 id 找，找到了就地替换（改名也生效）。
+			id := filepath.Base(r.URL.Path)
+			for i, rec := range m.dns {
+				if str(rec["id"]) == id {
+					payload["id"] = id
+					m.dns[i] = payload
+					ok(payload)
+					return
+				}
+			}
+		}
+		// POST：同名同类型视为覆盖（cfUpsertDNS 的行为），同名不同类型共存。
 		for i, rec := range m.dns {
-			if str(rec["name"]) == str(payload["name"]) {
+			if str(rec["name"]) == str(payload["name"]) && str(rec["type"]) == str(payload["type"]) {
+				payload["id"] = str(rec["id"])
 				m.dns[i] = payload
 				ok(payload)
 				return

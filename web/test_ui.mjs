@@ -1373,34 +1373,38 @@ clearToast();
 await fireClick(staleBtn);
 assert(!el('#toast').textContent.includes('这个出口不在了'), '不在 #list 里的 data-cred 不触发出口凭据逻辑');
 
-// v1.5.33：顶部 CF 按钮（设置齿轮左边）+ Cloudflare 管理弹窗（脚本 manage_cf 的面板版）
-// + CDN 显示 bug 回归（cdn_domains 以前在 Links 赋值前算，永远是空）。
-const adminJs1533 = fs.readFileSync('web/admin.js', 'utf8');
+// v1.5.34：CF 管理改成两级结构——顶层是凭证选择器 + 隧道管理 / DNS 管理 / 回源管理
+// 三个按钮；隧道页有添加隧道与每隧道的管理（路由增删、删隧道）；DNS 页列域名、
+// 点进域名管解析（多类型 + 小黄云 + SSL）；回源页直接列出所有规则。
+const adminJs1534 = fs.readFileSync('web/admin.js', 'utf8');
 {
   const iLogout = webGo.indexOf('id="logoutBtn"');
   const iCF = webGo.indexOf('id="cfBtn"');
   const iSet = webGo.indexOf('id="settingsBtn"');
   assert(iLogout >= 0 && iCF > iLogout && iCF < iSet, '顶部 CF 按钮在退出登录与设置齿轮之间');
   assert(webGo.includes('id="cfmanage"'), '有 Cloudflare 管理弹窗 #cfmanage');
-  assert(adminJs1533.includes("$('#cfBtn').onclick = openCFManage;"), 'CF 按钮绑 openCFManage');
+  assert(adminJs1534.includes("$('#cfBtn').onclick = openCFManage;"), 'CF 按钮绑 openCFManage');
 }
-// 6 项齐全 + 凭证选择器（有已保存凭证时）。
+// 顶层：凭证选择器 + 三个按钮，不再把 6 项全摊开。
 ctx.infraState.cfCreds = { creds: [
   { id: 'c1', name: '主站', kind: 'token', hint: '****56' },
   { id: 'c2', name: '备用', kind: 'token', hint: '****02' },
 ] };
 let cfmHTML = ctx.cfManageBoxHTML();
+for (const t of ['隧道管理', 'DNS 管理', '回源管理']) {
+  assert(cfmHTML.includes(t), 'CF 管理顶层有“' + t + '”按钮');
+}
 for (const t of ['查看隧道', '添加隧道路由', '添加 DNS 解析', '删除 DNS 解析', '新建回源规则', '删除回源规则']) {
-  assert(cfmHTML.includes(t), 'CF 管理弹窗有“' + t + '”');
+  assert(!cfmHTML.includes(t), 'CF 管理顶层不再直接摆“' + t + '”');
 }
 assert(cfmHTML.includes('id="cfmCred"'), 'CF 管理弹窗顶部有凭证选择器');
 assert(cfmHTML.includes('主站') && cfmHTML.includes('备用'), '凭证选择器列出已保存的命名凭证');
-// 无已保存凭证时只提示先去设置凭证，不摆 6 项。
+// 无已保存凭证时只提示先去设置凭证，不摆三个按钮。
 ctx.infraState.cfCreds = { creds: [] };
 cfmHTML = ctx.cfManageBoxHTML();
 assert(cfmHTML.includes('还没有已保存的凭证'), '无凭证时提示先去设置凭证');
-assert(!cfmHTML.includes('查看隧道'), '无凭证时不摆 6 项功能');
-// 行为：桩好接口，打开弹窗，隧道列表、域名下拉、本机 IP 都填好。
+assert(!cfmHTML.includes('隧道管理'), '无凭证时不摆三个管理按钮');
+// 行为：桩好接口，打开弹窗，点进隧道管理页。
 async function flush(n) { for (let i = 0; i < n; i++) await Promise.resolve(); }
 responses['api/cf/creds'] = { creds: [
   { id: 'c1', name: '主站', kind: 'token', hint: '****56' },
@@ -1413,49 +1417,150 @@ responses['api/cf/manage/tunnels'] = { tunnels: [
 responses['api/cf/zones'] = { zones: ['example.com', 'other.org'] };
 el('#cfmCred').value = 'c1';
 await ctx.openCFManage();
-await flush(10);
+await flush(20);
 assert(el('#cfmanage').classList.contains('open'), '点 CF 按钮打开管理弹窗');
-assert(el('#cfmbody').innerHTML.includes('查看隧道'), '管理弹窗打开后 6 项齐全');
+assert(el('#cfmbody').innerHTML.includes('隧道管理'), '管理弹窗顶层有三个按钮');
+assert(!el('#cfmbody').innerHTML.includes('id="cfmTunList"'), '没进隧道页时不渲染隧道列表');
+// 点进隧道管理：有添加隧道按钮与隧道列表。
+el('#cfmNavTun').onclick();
+await flush(20);
+assert(el('#cfmPage').innerHTML.includes('添加隧道'), '隧道管理页有添加隧道按钮');
 assert(el('#cfmTunList').innerHTML.includes('主隧道'), '隧道列表列出隧道名');
 assert(el('#cfmTunList').innerHTML.includes('正常'), '隧道状态 healthy 显示正常');
 assert(el('#cfmTunList').innerHTML.includes('a.example.com'), '隧道列表列出 ingress 域名');
 assert(el('#cfmTunList').innerHTML.includes('203.0.113.9'), '隧道列表列出出口 IP');
-assert(el('#cfmDNSIP').placeholder === '203.0.113.9', 'DNS 添加栏默认填本机公网 IP');
-assert(el('#cfmDNSZone').innerHTML.includes('example.com'), 'DNS 添加栏域名下拉已拉取');
-// DNS 列表与回源规则列表按当前凭证查。
-responses['api/cf/manage/dns-list'] = { records: [
-  { id: 'r1', type: 'A', name: 'www.example.com', content: '203.0.113.9', proxied: true },
+assert(el('#cfmTunList').innerHTML.includes('管理'), '每条隧道有管理按钮');
+assert(el('#cfmTunList').innerHTML.includes('删除'), '每条隧道有删除按钮');
+// 新建隧道。
+responses['api/cf/manage/tunnel-create'] = { id: 'tun-9', name: '新隧道', status: 'inactive' };
+el('#cfmTunName').value = '新隧道';
+await el('#cfmTunCreate').onclick();
+await flush(20);
+assert(el('#toast').textContent.includes('新隧道'), '添加隧道成功提示带隧道名');
+// 展开一条隧道：路由列表 + 添加路由表单（域名下拉）。
+responses['api/cf/manage/tunnel-ingress'] = { routes: [
+  { hostname: 'a.example.com', path: '/', service: 'http://127.0.0.1:8080', port: 8080, https: false },
 ] };
-el('#cfmDNSDelZone').value = 'example.com';
-await ctx.cfmLoadDNSList();
-await flush(5);
-assert(el('#cfmDNSDelList').innerHTML.includes('www.example.com'), '删除 DNS 栏列出解析记录');
-assert(el('#cfmDNSDelList').innerHTML.includes('小黄云开启'), 'DNS 记录显示小黄云状态');
-responses['api/cf/manage/origin-list'] = { rules: [
-  { index: 0, description: 'Auto_Script:VLESS_WSTLS_CDN_cdn.example.com', domain: 'cdn.example.com', port: 8080, enabled: true },
-], ssl: 'full' };
-el('#cfmORDelZone').value = 'example.com';
-await ctx.cfmLoadOriginList();
-await flush(5);
-assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '删除回源规则栏列出规则域名');
-assert(el('#cfmORDelList').innerHTML.includes('端口 8080'), '回源规则列出端口');
-// 切凭证后列表跟着重拉（隧道按新凭证重新查，DNS/回源列表清空）。
+await ctx.cfmToggleTun('tun-1');
+await flush(20);
+assert(el('#cfmTunList').innerHTML.includes('添加路由'), '展开隧道后有添加路由表单');
+assert(el('#cfmTunRoutes-tun-1').innerHTML.includes('a.example.com'), '展开隧道后列出路由域名');
+assert(el('#cfmTunRoutes-tun-1').innerHTML.includes('127.0.0.1:8080'), '路由列出回源地址');
+assert(el('#cfmTunList').innerHTML.includes('id="cfmRouteZone-tun-1"'), '添加路由有域名下拉');
+assert(el('#cfmTunList').innerHTML.includes('<option>example.com</option>'), '添加路由域名下拉列出当前凭证的域名');
+assert(el('#cfmTunList').innerHTML.includes('手动输入完整域名'), '添加路由有手动输入切换');
+// 用下拉选域名添加路由：选 example.com + 前缀 node → node.example.com。
+responses['api/cf/manage/tunnel-route'] = { hostname: 'node.example.com', path: '/', port: 8080 };
+el('#cfmRouteDomainManual-tun-1').hidden = true;
+el('#cfmRouteDomainPick-tun-1').hidden = false;
+el('#cfmRouteZone-tun-1').value = 'example.com';
+el('#cfmRouteSub-tun-1').value = 'node';
+el('#cfmRoutePort-tun-1').value = '8080';
+await el('#cfmRouteAdd-tun-1').onclick();
+await flush(20);
+assert(el('#toast').textContent.includes('node.example.com'), '下拉选域名添加路由成功提示带完整域名');
+// 删除路由（确认框点确定）。
+responses['api/cf/manage/tunnel-route-delete'] = {};
+const delRouteP = ctx.cfmDeleteTunRoute('tun-1', 'a.example.com', '/');
+ctx.cfDone(true);
+await delRouteP;
+await flush(20);
+assert(el('#toast').textContent.includes('路由已删除'), '删除路由成功提示');
+// 删除隧道（确认框点确定，写清会同时删路由与 DNS）。
+responses['api/cf/manage/tunnel-delete'] = {};
+const delTunP = ctx.cfmDeleteTunnel('tun-1', '主隧道');
+ctx.cfDone(true);
+await delTunP;
+await flush(20);
+assert(el('#toast').textContent.includes('Tunnel 已删除'), '删除隧道成功提示');
+// 切凭证后隧道列表按新凭证重拉。
 responses['api/cf/manage/tunnels'] = { tunnels: [
   { id: 'tun-2', name: '备用隧道', status: 'down', connections: [], hostnames: [] },
 ] };
 el('#cfmCred').value = 'c2';
 await el('#cfmCred').onchange();
-await flush(10);
+await flush(20);
 assert(el('#cfmTunList').innerHTML.includes('备用隧道'), '切凭证后隧道列表按新凭证重拉');
 assert(!el('#cfmTunList').innerHTML.includes('主隧道'), '切凭证后旧凭证的隧道不再显示');
-assert(el('#cfmDNSDelList').innerHTML === '', '切凭证后 DNS 列表清空待重拉');
-assert(el('#cfmORDelList').innerHTML === '', '切凭证后回源规则列表清空待重拉');
+// DNS 管理：先列出所有域名。
+el('#cfmNavDNS').onclick();
+await flush(20);
+assert(el('#cfmPage').innerHTML.includes('DNS 管理'), 'DNS 管理页');
+assert(el('#cfmDNSZoneList').innerHTML.includes('example.com'), 'DNS 管理列出域名 example.com');
+assert(el('#cfmDNSZoneList').innerHTML.includes('other.org'), 'DNS 管理列出域名 other.org');
+// 点进一个域名：解析记录列表 + SSL 设置 + 新增解析表单（8 种类型）。
+responses['api/cf/manage/dns-list'] = { records: [
+  { id: 'r1', type: 'A', name: 'www.example.com', content: '203.0.113.9', proxied: true, ttl: 1 },
+  { id: 'r2', type: 'MX', name: 'example.com', content: 'mail.example.com', priority: 10, proxied: false, ttl: 3600 },
+] };
+responses['api/cf/manage/zone-ssl'] = { zone: 'example.com', ssl: 'flexible' };
+await ctx.cfmOpenDNSZone('example.com');
+await flush(20);
+assert(el('#cfmDNSZoneDetail').innerHTML.includes('SSL'), '域名页有 SSL 设置');
+assert(el('#cfmZoneSSLNow').textContent.includes('灵活'), '域名页显示当前 SSL 模式');
+assert(el('#cfmDNSRecList').innerHTML.includes('www.example.com'), '域名页列出解析记录');
+assert(el('#cfmDNSRecList').innerHTML.includes('优先级 10'), 'MX 记录显示优先级');
+assert(el('#cfmDNSRecList').innerHTML.includes('小黄云开启'), 'A 记录显示小黄云状态');
+assert(el('#cfmDNSRecList').innerHTML.includes('关小黄云'), '已开小黄云的记录有“关小黄云”按钮');
+assert(el('#cfmDNSRecList').innerHTML.includes('修改'), '每条记录有修改按钮');
+assert(el('#cfmDNSRecList').innerHTML.includes('删除'), '每条记录有删除按钮');
+assert(el('#cfmDNSZoneDetail').innerHTML.includes('新增解析'), '域名页有新增解析表单');
+for (const t of ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']) {
+  assert(el('#cfmDNSZoneDetail').innerHTML.includes('<option>' + t + '</option>'), '新增解析有 ' + t + ' 类型');
+}
+// 换类型出对应字段：SRV 出服务/协议/端口，MX 出优先级。
+el('#cfmDNSRecType').value = 'SRV';
+ctx.cfmDNSSetType();
+assert(el('#cfmDNSRecFields').innerHTML.includes('cfmDNSF_Service'), '选 SRV 时出服务字段');
+assert(el('#cfmDNSRecFields').innerHTML.includes('cfmDNSF_Port'), '选 SRV 时出端口字段');
+el('#cfmDNSRecType').value = 'MX';
+ctx.cfmDNSSetType();
+assert(el('#cfmDNSRecFields').innerHTML.includes('cfmDNSF_Priority'), '选 MX 时出优先级字段');
+// 改 SSL 模式：选完全，保存后显示新模式。
+responses['api/cf/manage/zone-ssl-set'] = { zone: 'example.com', ssl: 'full' };
+el('#cfmZoneSSL').value = 'full';
+await ctx.cfmSetZoneSSL();
+await flush(20);
+assert(el('#cfmZoneSSLNow').textContent.includes('完全'), '改 SSL 后显示新模式');
+// 点修改：表单填好原记录，按钮变成保存修改。
+ctx.cfmDNSStartEdit('r1');
+assert(el('#cfmDNSRecSubmit').textContent === '保存修改', '点修改后按钮变成保存修改');
+assert(el('#cfmDNSRecName').value === 'www', '修改表单填好主机记录');
+// 点小黄云开关：r1 原来是开的，关掉后提示已关闭。
+responses['api/cf/manage/dns-update'] = {};
+await ctx.cfmDNSToggleProxied('r1');
+await flush(20);
+assert(el('#toast').textContent.includes('小黄云已关闭'), '点小黄云开关后提示已关闭');
+// 回源管理：点进来直接列出所有规则（带所属域名与 SSL 模式）。
+responses['api/cf/manage/origin-list-all'] = { rules: [
+  { index: 0, description: 'Auto_Script:VLESS_WSTLS_CDN_cdn.example.com', domain: 'cdn.example.com', port: 8080, enabled: true, zone: 'example.com', ssl: 'full' },
+  { index: 0, description: 'Auto_Script:VLESS_WSTLS_CDN_cdn.other.org', domain: 'cdn.other.org', port: 9090, enabled: true, zone: 'other.org', ssl: 'flexible' },
+] };
+el('#cfmNavOR').onclick();
+await flush(20);
+assert(el('#cfmORAllList').innerHTML.includes('cdn.example.com'), '回源管理直接列出规则域名');
+assert(el('#cfmORAllList').innerHTML.includes('端口 8080'), '回源规则列出端口');
+assert(el('#cfmORAllList').innerHTML.includes('example.com'), '回源规则标明所属域名');
+assert(el('#cfmORAllList').innerHTML.includes('完全'), '回源规则显示 SSL 模式');
+// 回源汇总失败时回退到按域名单独查，不整个空掉。
+responses['api/cf/manage/origin-list-all'] = { error: ' zones 读不到' };
+await ctx.cfmLoadOriginAll();
+await flush(20);
+assert(el('#cfmORFallback').innerHTML.includes('按域名查回源规则'), '回源汇总失败时回退到按域名查');
+responses['api/cf/manage/origin-list'] = { rules: [
+  { index: 0, description: 'Auto_Script:VLESS_WSTLS_CDN_cdn.example.com', domain: 'cdn.example.com', port: 8080, enabled: true },
+], ssl: 'full' };
+el('#cfmORFBZone').value = 'example.com';
+await ctx.cfmLoadOriginListFB();
+await flush(20);
+assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '回退后按域名能拉到规则');
 // 无已保存凭证时打开弹窗：只提示先去设置凭证。
 responses['api/cf/creds'] = { creds: [] };
 await ctx.openCFManage();
-await flush(5);
+await flush(20);
 assert(el('#cfmbody').innerHTML.includes('还没有已保存的凭证'), '打开弹窗无凭证时提示先去设置凭证');
-assert(!el('#cfmbody').innerHTML.includes('查看隧道'), '打开弹窗无凭证时不摆 6 项功能');
+assert(!el('#cfmbody').innerHTML.includes('隧道管理'), '打开弹窗无凭证时不摆三个按钮');
+
 // v1.5.33 CDN 显示回归：后端修的是 fillNodeRuntime 里先算 CDNDomains
 // 后赋 Links 的顺序 bug（cdn_domains 永远是空）；这里断言前端渲染确实认
 // cdn_domains——CDN 弹窗“已开的 CDN”列出域名、不再写“还没有开 CDN”，
@@ -1466,3 +1571,5 @@ assert(!cdnOn.includes('还没有开 CDN'), '有 CDN 时弹窗不再写“还没
 assert(ctx.cdnBoxHTML({ cdn_domains: [] }).includes('还没有开 CDN'), '没开 CDN 时弹窗写“还没有开 CDN”');
 assert(ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: ['cdn.example.com'] }).includes('CDN'), '节点卡片有 CDN 时打 CDN 标签');
 assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CDN'), '节点卡片没 CDN 时不打 CDN 标签');
+
+

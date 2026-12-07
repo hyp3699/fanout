@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -333,13 +334,17 @@ func cfUpsertDNS(zoneID, domain, ip string, proxied bool) error {
 	return err
 }
 
-// cfDNSRecord 是一条 DNS 记录。
+// cfDNSRecord 是一条 DNS 记录。TTL/Priority/Data 只在多类型记录上用
+// （v1.5.34：DNS 管理页新增/修改解析，MX 要 Priority，SRV/CAA 要 Data）。
 type cfDNSRecord struct {
-	ID      string
-	Type    string
-	Name    string
-	Content string
-	Proxied bool
+	ID       string
+	Type     string
+	Name     string
+	Content  string
+	Proxied  bool
+	TTL      int
+	Priority int
+	Data     map[string]any
 }
 
 // cfListDNS 列出一个 Zone 的全部 DNS 记录（管理弹窗里删记录用）。
@@ -355,9 +360,187 @@ func cfListDNS(zoneID string) ([]cfDNSRecord, error) {
 			continue
 		}
 		out = append(out, cfDNSRecord{ID: str(o["id"]), Type: str(o["type"]),
-			Name: str(o["name"]), Content: str(o["content"]), Proxied: boolVal(o["proxied"])})
+			Name: str(o["name"]), Content: str(o["content"]), Proxied: boolVal(o["proxied"]),
+			TTL: num(o["ttl"]), Priority: num(o["priority"]), Data: obj(o["data"])})
 	}
 	return out, nil
+}
+
+// cfDNSRecordInput 是新增/修改一条 DNS 解析的入参（多类型）。
+type cfDNSRecordInput struct {
+	Type     string         `json:"type"`
+	Name     string         `json:"name"`
+	Content  string         `json:"content"`
+	TTL      int            `json:"ttl"`
+	Proxied  bool           `json:"proxied"`
+	Priority int            `json:"priority"`
+	Data     map[string]any `json:"data"`
+}
+
+// cfDNSTypes 是 DNS 管理页支持的解析类型（跟 Cloudflare 官网一样）。
+var cfDNSTypes = []string{"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA"}
+
+// cfDNSTTLs 是可选的 TTL（秒），1 表示自动。
+var cfDNSTTLs = []int{1, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 86400}
+
+func validDNSTTL(ttl int) bool {
+	for _, t := range cfDNSTTLs {
+		if t == ttl {
+			return true
+		}
+	}
+	return false
+}
+
+// buildDNSRecordPayload 按类型校验入参并拼成 Cloudflare 的写记录请求体。
+// 只有 A/AAAA/CNAME 能开小黄云，其他类型强制 proxied=false。
+// SRV/CAA 的字段在 data 里（官网也是这么填的）。
+func buildDNSRecordPayload(in cfDNSRecordInput) (map[string]any, error) {
+	typ := strings.ToUpper(strings.TrimSpace(in.Type))
+	supported := false
+	for _, t := range cfDNSTypes {
+		if t == typ {
+			supported = true
+			break
+		}
+	}
+	if !supported {
+		return nil, fmt.Errorf("不支持的解析类型：%s", in.Type)
+	}
+	name := strings.Trim(strings.TrimSpace(in.Name), ".")
+	if name == "" {
+		return nil, fmt.Errorf("记录名不能为空")
+	}
+	ttl := in.TTL
+	if ttl == 0 {
+		ttl = 1
+	}
+	if !validDNSTTL(ttl) {
+		return nil, fmt.Errorf("TTL 无效：%d", ttl)
+	}
+	content := strings.TrimSpace(in.Content)
+	proxied := in.Proxied
+	payload := map[string]any{"type": typ, "name": name, "ttl": ttl}
+	switch typ {
+	case "A", "AAAA":
+		ip := net.ParseIP(strings.Trim(content, "[]"))
+		if ip == nil {
+			return nil, fmt.Errorf("IP 无效：%s", content)
+		}
+		if typ == "A" && strings.Contains(content, ":") {
+			return nil, fmt.Errorf("A 记录不能填 IPv6 地址")
+		}
+		if typ == "AAAA" && !strings.Contains(content, ":") {
+			return nil, fmt.Errorf("AAAA 记录要填 IPv6 地址")
+		}
+		payload["content"] = strings.Trim(content, "[]")
+		payload["proxied"] = proxied
+	case "CNAME", "NS":
+		target := strings.Trim(content, ".")
+		if !validDomain(target) {
+			return nil, fmt.Errorf("目标域名无效：%s", content)
+		}
+		payload["content"] = target
+		payload["proxied"] = proxied && typ == "CNAME"
+	case "TXT":
+		if content == "" {
+			return nil, fmt.Errorf("TXT 内容不能为空")
+		}
+		payload["content"] = content
+		payload["proxied"] = false
+	case "MX":
+		target := strings.Trim(content, ".")
+		if !validDomain(target) {
+			return nil, fmt.Errorf("邮件服务器域名无效：%s", content)
+		}
+		if in.Priority < 0 || in.Priority > 65535 {
+			return nil, fmt.Errorf("MX 优先级要在 0–65535 之间")
+		}
+		payload["content"] = target
+		payload["priority"] = in.Priority
+		payload["proxied"] = false
+	case "SRV":
+		data := in.Data
+		service := str(data["service"])
+		proto := str(data["proto"])
+		domain := strings.Trim(str(data["name"]), ".")
+		if domain == "" {
+			// 前端没单独传域名部分时，从记录名 _sip._tcp.example.com 里拆。
+			domain = name
+			if strings.HasPrefix(domain, "_") {
+				if parts := strings.Split(domain, "."); len(parts) > 2 {
+					domain = strings.Join(parts[2:], ".")
+				}
+			}
+		}
+		target := strings.Trim(str(data["target"]), ".")
+		if !strings.HasPrefix(service, "_") || !strings.HasPrefix(proto, "_") {
+			return nil, fmt.Errorf("SRV 服务与协议要以 _ 开头（如 _sip、_tcp）")
+		}
+		if !validDomain(domain) {
+			return nil, fmt.Errorf("SRV 域名无效：%s", domain)
+		}
+		if !validDomain(target) {
+			return nil, fmt.Errorf("SRV 目标域名无效：%s", target)
+		}
+		port := num(data["port"])
+		priority := num(data["priority"])
+		weight := num(data["weight"])
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("SRV 端口要在 1–65535 之间")
+		}
+		if priority < 0 || priority > 65535 || weight < 0 || weight > 65535 {
+			return nil, fmt.Errorf("SRV 优先级/权重要在 0–65535 之间")
+		}
+		payload["name"] = service + "." + proto + "." + domain
+		payload["data"] = map[string]any{
+			"service": service, "proto": proto, "name": domain,
+			"priority": priority, "weight": weight, "port": port, "target": target,
+		}
+		payload["proxied"] = false
+	case "CAA":
+		data := in.Data
+		flags := num(data["flags"])
+		tag := strings.TrimSpace(str(data["tag"]))
+		value := strings.TrimSpace(str(data["value"]))
+		if flags < 0 || flags > 255 {
+			return nil, fmt.Errorf("CAA 标志要在 0–255 之间")
+		}
+		switch tag {
+		case "issue", "issuewild", "iodef":
+		default:
+			return nil, fmt.Errorf("CAA 标签只能是 issue / issuewild / iodef")
+		}
+		if value == "" {
+			return nil, fmt.Errorf("CAA 值不能为空")
+		}
+		payload["data"] = map[string]any{"flags": flags, "tag": tag, "value": value}
+		payload["proxied"] = false
+	}
+	return payload, nil
+}
+
+// cfCreateDNSRecord 新增一条 DNS 解析（多类型），返回建好的记录。
+func cfCreateDNSRecord(zoneID string, in cfDNSRecordInput) (map[string]any, error) {
+	payload, err := buildDNSRecordPayload(in)
+	if err != nil {
+		return nil, err
+	}
+	m, err := cfCall("POST", "/zones/"+zoneID+"/dns_records", payload)
+	if err != nil {
+		return nil, err
+	}
+	return obj(m["result"]), nil
+}
+
+// cfUpdateDNSRecord 按记录 ID 更新一条 DNS 解析（内容/TTL/小黄云开关等）。
+func cfUpdateDNSRecord(zoneID, recordID string, in cfDNSRecordInput) error {
+	payload, err := buildDNSRecordPayload(in)
+	if err != nil {
+		return err
+	}
+	_, err = cfCall("PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
+	return err
 }
 
 // cfDeleteDNSRecord 按记录 ID 删一条 DNS 记录。
@@ -599,6 +782,12 @@ func cfCreateTunnel(account, name string) (cfTunnel, error) {
 		return cfTunnel{}, fmt.Errorf("创建 Tunnel 失败：返回里没有结果")
 	}
 	return cfTunnel{ID: str(o["id"]), Name: str(o["name"]), Status: str(o["status"])}, nil
+}
+
+// cfDeleteTunnel 删除一个命名 Tunnel（v1.5.34：隧道管理页删隧道）。
+func cfDeleteTunnel(account, id string) error {
+	_, err := cfCall("DELETE", "/accounts/"+account+"/cfd_tunnel/"+id, nil)
+	return err
 }
 
 // cfTunnelToken 取 Tunnel 的连接 Token（写进 cloudflared 入站）。
