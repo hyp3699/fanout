@@ -998,8 +998,16 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
   const s = adminCss.slice(adminCss.indexOf('#updbox .sheet{'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), '更新弹窗高度由内容定，不再铺满');
 }
-// 只豁免了 updbox：手机端豁免的弹窗只有 confirmbox、logbox、updbox 三个，其他弹窗没动
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 3, '手机端豁免的弹窗只有 confirmbox、logbox、updbox 三个');
+// ---- v1.5.35：CF 管理的四个子弹窗也豁免手机全屏抽屉 ----
+// 添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则：四个 id 共用一条合并的居中规则，
+// 表单类弹窗 body 不拉伸、高度由内容定；域名管理弹窗 body 保持内部滚动。
+assert(adminCss.includes('#cfmtunnew.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（四 id 共用一条规则）');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 4, '手机端豁免的弹窗是 confirmbox、logbox、updbox 与 CF 子弹窗组');
+{
+  const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
+  assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
+}
+assert(adminCss.includes('#cfmdnsdetail .sheet{height:auto;max-height:86vh'), '域名管理弹窗高度上限 86vh，记录多时内部滚动');
 // 下拉菜单不再限高 320px：11 个协议一次显示完，不用滑动
 {
   const menuRule = css.slice(css.indexOf('#dselMenu'));
@@ -1422,6 +1430,16 @@ assert(el('#cfmanage').classList.contains('open'), '点 CF 按钮打开管理弹
 assert(el('#cfmbody').innerHTML.includes('隧道管理'), '管理弹窗顶层有三个按钮');
 assert(!el('#cfmbody').innerHTML.includes('id="cfmTunList"'), '没进隧道页时不渲染隧道列表');
 // 点进隧道管理：有添加隧道按钮与隧道列表。
+// v1.5.35：顶部按钮顺序是 返回、刷新、添加隧道；点添加隧道弹弹窗，不再内嵌输入框。
+{
+  const tunHTML = ctx.cfmTunPageHTML();
+  const iBack = tunHTML.indexOf('cfmTunBack');
+  const iRef = tunHTML.indexOf('cfmTunRefresh');
+  const iAdd = tunHTML.indexOf('cfmTunCreate');
+  assert(iBack >= 0 && iBack < iRef && iRef < iAdd, '隧道管理页按钮顺序是 返回、刷新、添加隧道');
+  assert(!tunHTML.includes('cfmTunName'), '隧道管理页不再内嵌新建隧道输入框');
+  assert(webGo.includes('id="cfmtunnew"'), '有添加隧道弹窗 #cfmtunnew');
+}
 el('#cfmNavTun').onclick();
 await flush(20);
 assert(el('#cfmPage').innerHTML.includes('添加隧道'), '隧道管理页有添加隧道按钮');
@@ -1431,12 +1449,15 @@ assert(el('#cfmTunList').innerHTML.includes('a.example.com'), '隧道列表列�
 assert(el('#cfmTunList').innerHTML.includes('203.0.113.9'), '隧道列表列出出口 IP');
 assert(el('#cfmTunList').innerHTML.includes('管理'), '每条隧道有管理按钮');
 assert(el('#cfmTunList').innerHTML.includes('删除'), '每条隧道有删除按钮');
-// 新建隧道。
+// 新建隧道：点添加隧道弹弹窗，在弹窗里填名提交，成功后关弹窗。
 responses['api/cf/manage/tunnel-create'] = { id: 'tun-9', name: '新隧道', status: 'inactive' };
-el('#cfmTunName').value = '新隧道';
-await el('#cfmTunCreate').onclick();
+el('#cfmTunCreate').onclick();
+assert(el('#cfmtunnew').classList.contains('open'), '点添加隧道弹出新建隧道窗口');
+el('#cfmTunNewName').value = '新隧道';
+await el('#cfmTunNewSubmit').onclick();
 await flush(20);
 assert(el('#toast').textContent.includes('新隧道'), '添加隧道成功提示带隧道名');
+assert(!el('#cfmtunnew').classList.contains('open'), '添加隧道成功后弹窗关闭');
 // 展开一条隧道：路由列表 + 添加路由表单（域名下拉）。
 responses['api/cf/manage/tunnel-ingress'] = { routes: [
   { hostname: 'a.example.com', path: '/', service: 'http://127.0.0.1:8080', port: 8080, https: false },
@@ -1494,20 +1515,34 @@ responses['api/cf/manage/dns-list'] = { records: [
   { id: 'r2', type: 'MX', name: 'example.com', content: 'mail.example.com', priority: 10, proxied: false, ttl: 3600 },
 ] };
 responses['api/cf/manage/zone-ssl'] = { zone: 'example.com', ssl: 'flexible' };
+// 点进一个域名：弹域名管理窗口，里面是解析记录列表 + SSL 设置 + 新增解析按钮。
+// v1.5.35：域名详情与新增/修改解析的表单都改成弹窗，不再是页面内嵌。
+assert(webGo.includes('id="cfmdnsdetail"'), '有域名管理弹窗 #cfmdnsdetail');
+assert(webGo.includes('id="cfmdnsform"'), '有新增或修改解析弹窗 #cfmdnsform');
 await ctx.cfmOpenDNSZone('example.com');
 await flush(20);
-assert(el('#cfmDNSZoneDetail').innerHTML.includes('SSL'), '域名页有 SSL 设置');
-assert(el('#cfmZoneSSLNow').textContent.includes('灵活'), '域名页显示当前 SSL 模式');
-assert(el('#cfmDNSRecList').innerHTML.includes('www.example.com'), '域名页列出解析记录');
+assert(el('#cfmdnsdetail').classList.contains('open'), '点域名管理弹出域名窗口');
+assert(el('#cfmDNSDetailTitle').textContent === 'example.com', '域名窗口标题是当前域名');
+assert(el('#cfmDNSDetailBody').innerHTML.includes('SSL'), '域名窗口有 SSL 设置');
+assert(el('#cfmZoneSSLNow').textContent.includes('灵活'), '域名窗口显示当前 SSL 模式');
+assert(el('#cfmDNSRecList').innerHTML.includes('www.example.com'), '域名窗口列出解析记录');
 assert(el('#cfmDNSRecList').innerHTML.includes('优先级 10'), 'MX 记录显示优先级');
 assert(el('#cfmDNSRecList').innerHTML.includes('小黄云开启'), 'A 记录显示小黄云状态');
 assert(el('#cfmDNSRecList').innerHTML.includes('关小黄云'), '已开小黄云的记录有“关小黄云”按钮');
 assert(el('#cfmDNSRecList').innerHTML.includes('修改'), '每条记录有修改按钮');
 assert(el('#cfmDNSRecList').innerHTML.includes('删除'), '每条记录有删除按钮');
-assert(el('#cfmDNSZoneDetail').innerHTML.includes('新增解析'), '域名页有新增解析表单');
-for (const t of ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']) {
-  assert(el('#cfmDNSZoneDetail').innerHTML.includes('<option>' + t + '</option>'), '新增解析有 ' + t + ' 类型');
+assert(el('#cfmDNSDetailBody').innerHTML.includes('新增解析'), '域名窗口有新增解析按钮');
+// 新增/修改解析的 8 种类型在 #cfmdnsform 弹窗的静态表单里（web.go）。
+{
+  const formGo = webGo.slice(webGo.indexOf('id="cfmdnsform"'));
+  for (const t of ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']) {
+    assert(formGo.includes('<option>' + t + '</option>'), '新增解析弹窗有 ' + t + ' 类型');
+  }
 }
+// 点新增解析：弹新增解析窗口，标题是新增解析。
+el('#cfmDNSRecNew').onclick();
+assert(el('#cfmdnsform').classList.contains('open'), '点新增解析弹出新增解析窗口');
+assert(el('#cfmDNSFormTitle').textContent === '新增解析', '新增解析窗口标题是新增解析');
 // 换类型出对应字段：SRV 出服务/协议/端口，MX 出优先级。
 el('#cfmDNSRecType').value = 'SRV';
 ctx.cfmDNSSetType();
@@ -1522,10 +1557,11 @@ el('#cfmZoneSSL').value = 'full';
 await ctx.cfmSetZoneSSL();
 await flush(20);
 assert(el('#cfmZoneSSLNow').textContent.includes('完全'), '改 SSL 后显示新模式');
-// 点修改：表单填好原记录，按钮变成保存修改。
+// 点修改：表单填好原记录，按钮变成保存修改，弹修改解析窗口。
 ctx.cfmDNSStartEdit('r1');
 assert(el('#cfmDNSRecSubmit').textContent === '保存修改', '点修改后按钮变成保存修改');
 assert(el('#cfmDNSRecName').value === 'www', '修改表单填好主机记录');
+assert(el('#cfmdnsform').classList.contains('open'), '点修改弹出修改解析窗口');
 // 点小黄云开关：r1 原来是开的，关掉后提示已关闭。
 responses['api/cf/manage/dns-update'] = {};
 await ctx.cfmDNSToggleProxied('r1');
@@ -1542,6 +1578,26 @@ assert(el('#cfmORAllList').innerHTML.includes('cdn.example.com'), '回源管理�
 assert(el('#cfmORAllList').innerHTML.includes('端口 8080'), '回源规则列出端口');
 assert(el('#cfmORAllList').innerHTML.includes('example.com'), '回源规则标明所属域名');
 assert(el('#cfmORAllList').innerHTML.includes('完全'), '回源规则显示 SSL 模式');
+// v1.5.35：新建回源规则按钮移到 返回、刷新 后面；点开弹弹窗，不再内嵌表单。
+{
+  const orHTML = ctx.cfmORPageHTML();
+  const iBack = orHTML.indexOf('cfmORBack');
+  const iRef = orHTML.indexOf('cfmORRefresh');
+  const iNew = orHTML.indexOf('cfmORNew');
+  assert(iBack >= 0 && iBack < iRef && iRef < iNew, '回源管理页按钮顺序是 返回、刷新、新建回源规则');
+  assert(!orHTML.includes('cfmORPrefix'), '回源管理页不再内嵌新建规则表单');
+  assert(webGo.includes('id="cfmornew"'), '有新建回源规则弹窗 #cfmornew');
+}
+responses['api/cf/manage/origin-add'] = { domain: 'cdn.example.com' };
+el('#cfmORNew').onclick();
+assert(el('#cfmornew').classList.contains('open'), '点新建回源规则弹出新建窗口');
+el('#cfmORZone').value = 'example.com';
+el('#cfmORPrefix').value = 'cdn';
+el('#cfmORPort').value = '8080';
+await el('#cfmORAdd').onclick();
+await flush(20);
+assert(el('#toast').textContent.includes('cdn.example.com'), '新建回源规则成功提示带域名');
+assert(!el('#cfmornew').classList.contains('open'), '新建回源规则成功后弹窗关闭');
 // 回源汇总失败时回退到按域名单独查，不整个空掉。
 responses['api/cf/manage/origin-list-all'] = { error: ' zones 读不到' };
 await ctx.cfmLoadOriginAll();

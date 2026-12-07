@@ -567,6 +567,92 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<!-- v1.5.35：CF 管理的子弹窗（都在 #cfmanage 之上再弹一层，openModal 会把后开的挪到 body 最后叠在上面）。
+     添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则原来是页面内嵌表单，现全部改成深色弹窗。 -->
+<div class="modal" id="cfmtunnew">
+  <div class="sheet">
+    <div class="head">
+      <h2>添加隧道</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmtunnew" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>新隧道名</span><input id="cfmTunNewName" type="text" placeholder="my-tunnel" autocapitalize="off" spellcheck="false"></label>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cfmtunnew">取消</button>
+      <button class="primary" id="cfmTunNewSubmit">添加隧道</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfmdnsdetail">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="cfmDNSDetailTitle">域名</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmdnsdetail" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="cfmDNSDetailBody"></div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cfmdnsdetail">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfmdnsform">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="cfmDNSFormTitle">新增解析</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmdnsform" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="row2"><label class="field"><span>类型</span><select id="cfmDNSRecType"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>NS</option><option>SRV</option><option>CAA</option></select></label>
+      <label class="field" id="cfmDNSRecNameWrap"><span>主机记录（留空用根域名）</span><input id="cfmDNSRecName" type="text" placeholder="www" autocapitalize="off" spellcheck="false"></label></div>
+      <div id="cfmDNSRecFields"></div>
+      <div class="row2"><label class="field"><span>TTL</span><select id="cfmDNSRecTTL"><option value="1">自动</option><option value="60">1 分钟</option><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="900">15 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option><option value="7200">2 小时</option><option value="14400">4 小时</option><option value="86400">1 天</option></select></label>
+      <label class="field" id="cfmDNSProxiedWrap"><span>小黄云</span><select id="cfmDNSRecProxied"><option value="0">关闭</option><option value="1">开启</option></select></label></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="cfmDNSRecCancel">取消</button>
+      <button class="primary" id="cfmDNSRecSubmit">新增解析</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="cfmornew">
+  <div class="sheet">
+    <div class="head">
+      <h2>新建回源规则</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="cfmornew" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmORZone"><option value="">加载中…</option></select></label>
+      <label class="field"><span>域名前缀</span><input id="cfmORPrefix" type="text" placeholder="cdn" autocapitalize="off" spellcheck="false"></label></div>
+      <div class="row2"><label class="field"><span>回源端口</span><input id="cfmORPort" type="number" inputmode="numeric" placeholder="8080"></label>
+      <label class="field"><span>SSL 模式 <span class="dim" id="cfmORSSLNow"></span></span><select id="cfmORSSL"><option value="keep">保持当前</option><option value="full">完全（Full）</option><option value="flexible">灵活（Flexible）</option></select></label></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="cfmornew">取消</button>
+      <button class="primary" id="cfmORAdd">新建规则</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="qswbox">
   <div class="sheet">
     <div class="head">
