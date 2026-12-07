@@ -118,6 +118,11 @@ func obj(v any) map[string]any {
 	return m
 }
 
+func boolVal(v any) bool {
+	b, _ := v.(bool)
+	return b
+}
+
 func strList(v any) []string {
 	switch x := v.(type) {
 	case string:

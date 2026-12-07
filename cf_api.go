@@ -339,6 +339,40 @@ type cfDNSRecord struct {
 	Type    string
 	Name    string
 	Content string
+	Proxied bool
+}
+
+// cfListDNS 列出一个 Zone 的全部 DNS 记录（管理弹窗里删记录用）。
+func cfListDNS(zoneID string) ([]cfDNSRecord, error) {
+	m, err := cfCall("GET", "/zones/"+zoneID+"/dns_records?per_page=500", nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []cfDNSRecord
+	for _, e := range cfResultList(m) {
+		o := obj(e)
+		if o == nil {
+			continue
+		}
+		out = append(out, cfDNSRecord{ID: str(o["id"]), Type: str(o["type"]),
+			Name: str(o["name"]), Content: str(o["content"]), Proxied: boolVal(o["proxied"])})
+	}
+	return out, nil
+}
+
+// cfDeleteDNSRecord 按记录 ID 删一条 DNS 记录。
+func cfDeleteDNSRecord(zoneID, recordID string) error {
+	_, err := cfCall("DELETE", "/zones/"+zoneID+"/dns_records/"+recordID, nil)
+	return err
+}
+
+// cfGetSSL 读一个 Zone 当前的 SSL 模式（回源规则新建时显示用）。
+func cfGetSSL(zoneID string) (string, error) {
+	m, err := cfCall("GET", "/zones/"+zoneID+"/settings/ssl", nil)
+	if err != nil {
+		return "", err
+	}
+	return str(obj(m["result"])["value"]), nil
 }
 
 func cfDNSRecords(zoneID, name string) ([]cfDNSRecord, error) {
@@ -353,7 +387,7 @@ func cfDNSRecords(zoneID, name string) ([]cfDNSRecord, error) {
 			continue
 		}
 		out = append(out, cfDNSRecord{ID: str(o["id"]), Type: str(o["type"]),
-			Name: str(o["name"]), Content: str(o["content"])})
+			Name: str(o["name"]), Content: str(o["content"]), Proxied: boolVal(o["proxied"])})
 	}
 	return out, nil
 }
@@ -515,6 +549,16 @@ func cfAccountID() (string, error) {
 			return z.Account, nil
 		}
 	}
+	// 账号下还没有 Zone 时（只有 Tunnel），直接问 /accounts 拿第一个。
+	m, err := cfCall("GET", "/accounts?per_page=1", nil)
+	if err != nil {
+		return "", fmt.Errorf("没有可用的 Cloudflare 账户")
+	}
+	for _, e := range cfResultList(m) {
+		if id := str(obj(e)["id"]); id != "" {
+			return id, nil
+		}
+	}
 	return "", fmt.Errorf("没有可用的 Cloudflare 账户")
 }
 
@@ -611,6 +655,71 @@ func cfUpsertCNAME(zoneID, hostname, content string) error {
 	}
 	_, err = cfCall("POST", "/zones/"+zoneID+"/dns_records", payload)
 	return err
+}
+
+// cfAddTunnelRoute 给指定的 Tunnel 加一条路由（域名+路径 → 本地端口），
+// 并把域名 CNAME 到该 Tunnel。脚本 cf_add_tunnel_route 的面板版：
+// 脚本是先找本机 Tunnel 再加路由，这里隧道由调用方选好传进来。
+func cfAddTunnelRoute(account, tunnelID, hostname, path string, port int, https bool) error {
+	if !validDomain(hostname) {
+		return fmt.Errorf("隧道域名无效：%s", hostname)
+	}
+	if !validPort(port) {
+		return fmt.Errorf("端口无效：%d", port)
+	}
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	ingress, err := cfTunnelIngress(account, tunnelID)
+	if err != nil {
+		return err
+	}
+	for _, e := range ingress {
+		o := obj(e)
+		if o == nil {
+			continue
+		}
+		if str(o["hostname"]) == hostname && str(o["path"]) == path {
+			return fmt.Errorf("路由已存在：%s%s", hostname, path)
+		}
+	}
+	var merged []any
+	for _, e := range ingress {
+		o := obj(e)
+		if o != nil && str(o["service"]) == "http_status:404" {
+			continue
+		}
+		merged = append(merged, e)
+	}
+	scheme := "http"
+	rule := map[string]any{
+		"hostname": hostname,
+		"path":     path,
+		"service":  fmt.Sprintf("%s://127.0.0.1:%d", scheme, port),
+	}
+	if https {
+		rule["service"] = fmt.Sprintf("https://127.0.0.1:%d", port)
+		rule["originRequest"] = map[string]any{"noTLSVerify": true, "http2Origin": true}
+	}
+	merged = append(merged, rule)
+	merged = append(merged, map[string]any{"service": "http_status:404"})
+	if len(merged) > 500 {
+		return fmt.Errorf("Tunnel 路由太多（%d），先清理一些", len(merged))
+	}
+	if err := cfPutTunnelIngress(account, tunnelID, merged); err != nil {
+		return fmt.Errorf("下发 Tunnel 路由失败: %w", err)
+	}
+	zone, err := cfFindZone(hostname)
+	if err != nil {
+		return err
+	}
+	if err := cfUpsertCNAME(zone.ID, hostname, tunnelID+".cfargotunnel.com"); err != nil {
+		return fmt.Errorf("设置 Tunnel CNAME 失败: %w", err)
+	}
+	return nil
 }
 
 // tunnelRoute 是一条「域名+路径 → 本地端口」的隧道路由。

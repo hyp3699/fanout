@@ -1372,3 +1372,97 @@ const staleBtn = mkBtn({ cred: 'x' }, (sel) => sel === '[data-cred]' ? staleBtn 
 clearToast();
 await fireClick(staleBtn);
 assert(!el('#toast').textContent.includes('这个出口不在了'), '不在 #list 里的 data-cred 不触发出口凭据逻辑');
+
+// v1.5.33：顶部 CF 按钮（设置齿轮左边）+ Cloudflare 管理弹窗（脚本 manage_cf 的面板版）
+// + CDN 显示 bug 回归（cdn_domains 以前在 Links 赋值前算，永远是空）。
+const adminJs1533 = fs.readFileSync('web/admin.js', 'utf8');
+{
+  const iLogout = webGo.indexOf('id="logoutBtn"');
+  const iCF = webGo.indexOf('id="cfBtn"');
+  const iSet = webGo.indexOf('id="settingsBtn"');
+  assert(iLogout >= 0 && iCF > iLogout && iCF < iSet, '顶部 CF 按钮在退出登录与设置齿轮之间');
+  assert(webGo.includes('id="cfmanage"'), '有 Cloudflare 管理弹窗 #cfmanage');
+  assert(adminJs1533.includes("$('#cfBtn').onclick = openCFManage;"), 'CF 按钮绑 openCFManage');
+}
+// 6 项齐全 + 凭证选择器（有已保存凭证时）。
+ctx.infraState.cfCreds = { creds: [
+  { id: 'c1', name: '主站', kind: 'token', hint: '****56' },
+  { id: 'c2', name: '备用', kind: 'token', hint: '****02' },
+] };
+let cfmHTML = ctx.cfManageBoxHTML();
+for (const t of ['查看隧道', '添加隧道路由', '添加 DNS 解析', '删除 DNS 解析', '新建回源规则', '删除回源规则']) {
+  assert(cfmHTML.includes(t), 'CF 管理弹窗有“' + t + '”');
+}
+assert(cfmHTML.includes('id="cfmCred"'), 'CF 管理弹窗顶部有凭证选择器');
+assert(cfmHTML.includes('主站') && cfmHTML.includes('备用'), '凭证选择器列出已保存的命名凭证');
+// 无已保存凭证时只提示先去设置凭证，不摆 6 项。
+ctx.infraState.cfCreds = { creds: [] };
+cfmHTML = ctx.cfManageBoxHTML();
+assert(cfmHTML.includes('还没有已保存的凭证'), '无凭证时提示先去设置凭证');
+assert(!cfmHTML.includes('查看隧道'), '无凭证时不摆 6 项功能');
+// 行为：桩好接口，打开弹窗，隧道列表、域名下拉、本机 IP 都填好。
+async function flush(n) { for (let i = 0; i < n; i++) await Promise.resolve(); }
+responses['api/cf/creds'] = { creds: [
+  { id: 'c1', name: '主站', kind: 'token', hint: '****56' },
+  { id: 'c2', name: '备用', kind: 'token', hint: '****02' },
+] };
+responses['api/cf/manage/server-ip'] = { ip: '203.0.113.9' };
+responses['api/cf/manage/tunnels'] = { tunnels: [
+  { id: 'tun-1', name: '主隧道', status: 'healthy', connections: ['203.0.113.9'], hostnames: ['a.example.com'] },
+] };
+responses['api/cf/zones'] = { zones: ['example.com', 'other.org'] };
+el('#cfmCred').value = 'c1';
+await ctx.openCFManage();
+await flush(10);
+assert(el('#cfmanage').classList.contains('open'), '点 CF 按钮打开管理弹窗');
+assert(el('#cfmbody').innerHTML.includes('查看隧道'), '管理弹窗打开后 6 项齐全');
+assert(el('#cfmTunList').innerHTML.includes('主隧道'), '隧道列表列出隧道名');
+assert(el('#cfmTunList').innerHTML.includes('正常'), '隧道状态 healthy 显示正常');
+assert(el('#cfmTunList').innerHTML.includes('a.example.com'), '隧道列表列出 ingress 域名');
+assert(el('#cfmTunList').innerHTML.includes('203.0.113.9'), '隧道列表列出出口 IP');
+assert(el('#cfmDNSIP').placeholder === '203.0.113.9', 'DNS 添加栏默认填本机公网 IP');
+assert(el('#cfmDNSZone').innerHTML.includes('example.com'), 'DNS 添加栏域名下拉已拉取');
+// DNS 列表与回源规则列表按当前凭证查。
+responses['api/cf/manage/dns-list'] = { records: [
+  { id: 'r1', type: 'A', name: 'www.example.com', content: '203.0.113.9', proxied: true },
+] };
+el('#cfmDNSDelZone').value = 'example.com';
+await ctx.cfmLoadDNSList();
+await flush(5);
+assert(el('#cfmDNSDelList').innerHTML.includes('www.example.com'), '删除 DNS 栏列出解析记录');
+assert(el('#cfmDNSDelList').innerHTML.includes('小黄云开启'), 'DNS 记录显示小黄云状态');
+responses['api/cf/manage/origin-list'] = { rules: [
+  { index: 0, description: 'Auto_Script:VLESS_WSTLS_CDN_cdn.example.com', domain: 'cdn.example.com', port: 8080, enabled: true },
+], ssl: 'full' };
+el('#cfmORDelZone').value = 'example.com';
+await ctx.cfmLoadOriginList();
+await flush(5);
+assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '删除回源规则栏列出规则域名');
+assert(el('#cfmORDelList').innerHTML.includes('端口 8080'), '回源规则列出端口');
+// 切凭证后列表跟着重拉（隧道按新凭证重新查，DNS/回源列表清空）。
+responses['api/cf/manage/tunnels'] = { tunnels: [
+  { id: 'tun-2', name: '备用隧道', status: 'down', connections: [], hostnames: [] },
+] };
+el('#cfmCred').value = 'c2';
+await el('#cfmCred').onchange();
+await flush(10);
+assert(el('#cfmTunList').innerHTML.includes('备用隧道'), '切凭证后隧道列表按新凭证重拉');
+assert(!el('#cfmTunList').innerHTML.includes('主隧道'), '切凭证后旧凭证的隧道不再显示');
+assert(el('#cfmDNSDelList').innerHTML === '', '切凭证后 DNS 列表清空待重拉');
+assert(el('#cfmORDelList').innerHTML === '', '切凭证后回源规则列表清空待重拉');
+// 无已保存凭证时打开弹窗：只提示先去设置凭证。
+responses['api/cf/creds'] = { creds: [] };
+await ctx.openCFManage();
+await flush(5);
+assert(el('#cfmbody').innerHTML.includes('还没有已保存的凭证'), '打开弹窗无凭证时提示先去设置凭证');
+assert(!el('#cfmbody').innerHTML.includes('查看隧道'), '打开弹窗无凭证时不摆 6 项功能');
+// v1.5.33 CDN 显示回归：后端修的是 fillNodeRuntime 里先算 CDNDomains
+// 后赋 Links 的顺序 bug（cdn_domains 永远是空）；这里断言前端渲染确实认
+// cdn_domains——CDN 弹窗“已开的 CDN”列出域名、不再写“还没有开 CDN”，
+// 节点卡片打 CDN 标签。
+const cdnOn = ctx.cdnBoxHTML({ cdn_domains: ['cdn.example.com'] });
+assert(cdnOn.includes('cdn.example.com'), 'CDN 弹窗“已开的 CDN”列出已开域名');
+assert(!cdnOn.includes('还没有开 CDN'), '有 CDN 时弹窗不再写“还没有开 CDN”');
+assert(ctx.cdnBoxHTML({ cdn_domains: [] }).includes('还没有开 CDN'), '没开 CDN 时弹窗写“还没有开 CDN”');
+assert(ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: ['cdn.example.com'] }).includes('CDN'), '节点卡片有 CDN 时打 CDN 标签');
+assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CDN'), '节点卡片没 CDN 时不打 CDN 标签');

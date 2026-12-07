@@ -392,7 +392,6 @@ func fillNodeRuntime(nodes []*node) {
 				}
 			}
 		}
-		n.CDNDomains = nodeCDNDomains(n)
 		fillNodeCertFields(n)
 		if n.Kind == "hysteria2" {
 			n.HopOn = hy2HopEnabled(n.Number)
@@ -518,6 +517,11 @@ func fillNodeRuntime(nodes []*node) {
 			}
 		}
 		n.Links = links
+		// v1.5.33：CDNDomains 必须在 Links 赋值之后算——nodeCDNDomains 读
+		// n.Links；以前这行在上面（Links 还是空），列表与详情返回的
+		// cdn_domains 永远是空，节点卡片上从不显示 CDN 标签、CDN 弹窗
+		// “已开的 CDN”也永远是“还没有开 CDN”。
+		n.CDNDomains = nodeCDNDomains(n)
 	}
 	// 有链接被纠正了路径，订阅文件也跟着重建一次。
 	if corrected {

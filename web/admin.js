@@ -959,6 +959,238 @@ function bindTunBox(n){
   };
 }
 
+// ---- Cloudflare 管理（v1.5.33）：顶部 CF 按钮打开的弹窗，脚本 manage_cf()
+// 的面板版，共 6 项：查看隧道、添加隧道路由、添加/删除 DNS 解析、
+// 新建/删除回源规则。顶部是凭证选择器（已保存的命名凭证，可切换；
+// 6 项都用当前选中的凭证调 API，切凭证后列表跟着重拉）。凭证选择与
+// 传递复用 CDN/隧道弹窗那套：cfSavedCredSelectHTML + cfCredRequestBody
+//（cred_id）；没有已保存凭证时提示先去设置凭证。
+// 凭证选择器用到的 infraState.cfCreds 在打开弹窗前重拉一次（与开 CDN
+// 弹窗同款做法），免得在别处刚加的凭证这里看不到。
+let cfmTunnels = [];
+
+function cfManageBoxHTML(){
+  const named = ((typeof infraState !== 'undefined' && infraState.cfCreds && infraState.cfCreds.creds) || []);
+  let html = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>'
+    + cfSavedCredSelectHTML('cfm') + '</div>';
+  if(!named.length){
+    return html + '<div class="hintline">还没有已保存的凭证，先去 Nginx与证书 → 设置凭证里添加 Cloudflare 凭证。</div>';
+  }
+  return html
+    + '<div class="sec"><h3>查看隧道</h3><div class="rowbtn"><button id="cfmTunRefresh">刷新</button></div>'
+    + '<div class="dlist" id="cfmTunList" style="margin-top:8px"><div class="hintline">加载中…</div></div></div>'
+    + '<div class="sec"><h3>添加隧道路由</h3>'
+    + '<label class="field"><span>Tunnel</span><select id="cfmRouteTunnel"><option value="">先刷新隧道列表</option></select></label>'
+    + '<div class="row2"><label class="field"><span>域名</span><input id="cfmRouteHost" type="text" placeholder="node.example.com" autocapitalize="off" spellcheck="false"></label>'
+    + '<label class="field"><span>路径（留空用 /）</span><input id="cfmRoutePath" type="text" placeholder="/" autocapitalize="off" spellcheck="false"></label></div>'
+    + '<div class="row2"><label class="field"><span>回源端口</span><input id="cfmRoutePort" type="number" inputmode="numeric" placeholder="8080"></label>'
+    + '<label class="field"><span>回源协议</span><select id="cfmRouteHTTPS"><option value="http">http</option><option value="https">https（入站自带 TLS）</option></select></label></div>'
+    + '<div class="rowbtn"><button class="primary" id="cfmRouteAdd">添加路由</button></div></div>'
+    + '<div class="sec"><h3>添加 DNS 解析</h3>'
+    + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmDNSZone"><option value="">加载中…</option></select></label>'
+    + '<label class="field"><span>主机记录（留空用根域名）</span><input id="cfmDNSSub" type="text" placeholder="www" autocapitalize="off" spellcheck="false"></label></div>'
+    + '<label class="field"><span>IP 地址（留空用本机公网 IP）</span><input id="cfmDNSIP" type="text" placeholder="" autocapitalize="off" spellcheck="false"></label>'
+    + '<div class="rowbtn"><button class="primary" id="cfmDNSAdd">添加解析</button></div></div>'
+    + '<div class="sec"><h3>删除 DNS 解析</h3>'
+    + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmDNSDelZone"><option value="">加载中…</option></select></label>'
+    + '<span></span></div>'
+    + '<div class="rowbtn"><button id="cfmDNSDelLoad">拉取记录</button></div>'
+    + '<div class="dlist" id="cfmDNSDelList" style="margin-top:8px"></div></div>'
+    + '<div class="sec"><h3>新建回源规则</h3>'
+    + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmORZone"><option value="">加载中…</option></select></label>'
+    + '<label class="field"><span>域名前缀</span><input id="cfmORPrefix" type="text" placeholder="cdn" autocapitalize="off" spellcheck="false"></label></div>'
+    + '<div class="row2"><label class="field"><span>回源端口</span><input id="cfmORPort" type="number" inputmode="numeric" placeholder="8080"></label>'
+    + '<label class="field"><span>SSL 模式 <span class="dim" id="cfmORSSLNow"></span></span><select id="cfmORSSL"><option value="keep">保持当前</option><option value="full">完全（Full）</option><option value="flexible">灵活（Flexible）</option></select></label></div>'
+    + '<div class="rowbtn"><button class="primary" id="cfmORAdd">新建规则</button></div></div>'
+    + '<div class="sec"><h3>删除回源规则</h3>'
+    + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmORDelZone"><option value="">加载中…</option></select></label>'
+    + '<span></span></div>'
+    + '<div class="rowbtn"><button id="cfmORDelLoad">拉取规则</button></div>'
+    + '<div class="dlist" id="cfmORDelList" style="margin-top:8px"></div></div>';
+}
+
+// 发 CF 管理请求时的凭证字段：用当前选中的已保存凭证（cred_id）。
+// 没选到返回 null，调用方先报“先选一个凭证”。
+function cfmCredBody(){
+  const body = cfCredRequestBody('cfm');
+  if(!body) toast('先选一个凭证', true);
+  return body;
+}
+
+async function openCFManage(){
+  const store = await api('/api/cf/creds').catch(() => ({}));
+  if(store && store.creds) infraState.cfCreds = store;
+  $('#cfmbody').innerHTML = cfManageBoxHTML();
+  bindCFManage();
+  openModal('cfmanage');
+  const named = ((infraState.cfCreds && infraState.cfCreds.creds) || []);
+  if(!named.length) return;
+  try{ const s = await api('/api/cf/manage/server-ip'); if(s.ip) $('#cfmDNSIP').placeholder = s.ip; }catch(e){}
+  cfmLoadTunnels();
+  cfCredLoadZones('cfm', ['#cfmDNSZone', '#cfmDNSDelZone', '#cfmORZone', '#cfmORDelZone'], true);
+}
+
+function cfmTunStatusTag(status){
+  switch(status){
+    case 'healthy': return tag('ok', '正常');
+    case 'degraded': return tag('warn', '异常');
+    case 'down': return tag('bad', '离线');
+    case 'inactive': return tag('', '未运行');
+    default: return tag('', status || '未知');
+  }
+}
+
+async function cfmLoadTunnels(){
+  const body = cfmCredBody();
+  if(!body) return;
+  const list = $('#cfmTunList');
+  if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
+  const d = await postJSON('/api/cf/manage/tunnels', body);
+  if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
+  cfmTunnels = d.tunnels || [];
+  const sel = $('#cfmRouteTunnel');
+  if(sel) sel.innerHTML = cfmTunnels.length
+    ? cfmTunnels.map(t => '<option value="' + esc(t.id) + '">' + esc(t.name) + '</option>').join('')
+    : '<option value="">这个凭证下没有 Tunnel</option>';
+  if(!list) return;
+  if(!cfmTunnels.length){ list.innerHTML = '<div class="hintline">暂无 Cloudflare Tunnel。</div>'; return; }
+  list.innerHTML = cfmTunnels.map(t =>
+    '<div class="drow"><span class="grow">' + esc(t.name) + ' ' + cfmTunStatusTag(t.status)
+    + ((t.hostnames || []).length ? '<br><span class="dim">' + esc(t.hostnames.join('、')) + '</span>' : '')
+    + ((t.connections || []).length ? '<br><span class="dim">出口 IP：' + esc(t.connections.join('、')) + '</span>' : '')
+    + '</span></div>').join('');
+}
+
+async function cfmLoadDNSList(){
+  const body = cfmCredBody();
+  if(!body) return;
+  const zone = $('#cfmDNSDelZone') && $('#cfmDNSDelZone').value;
+  if(!zone) return toast('先选 Cloudflare 域名', true);
+  const list = $('#cfmDNSDelList');
+  if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
+  const d = await postJSON('/api/cf/manage/dns-list', Object.assign({zone}, body));
+  if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
+  if(!list) return;
+  const recs = d.records || [];
+  if(!recs.length){ list.innerHTML = '<div class="hintline">没有 DNS 解析记录。</div>'; return; }
+  list.innerHTML = recs.map(r =>
+    '<div class="drow"><span class="grow">[' + esc(r.type) + '] ' + esc(r.name) + ' → ' + esc(r.content)
+    + '<br><span class="dim">' + (r.proxied ? '小黄云开启' : '小黄云关闭') + '</span></span>'
+    + '<button class="danger" data-cfmdel="' + esc(r.id) + '" data-cfmdelname="' + esc(r.name) + '">删除</button></div>').join('');
+  list.querySelectorAll('[data-cfmdel]').forEach(b => {
+    b.onclick = async () => {
+      if(!(await confirmBox('删掉 DNS 解析 ' + b.dataset.cfmdelname + '？'))) return;
+      const cred = cfmCredBody();
+      if(!cred) return;
+      const dd = await postJSON('/api/cf/manage/dns-delete', Object.assign({zone, record_id: b.dataset.cfmdel}, cred));
+      if(dd.error) return toast(dd.error, true);
+      toast('DNS 解析已删除');
+      cfmLoadDNSList();
+    };
+  });
+}
+
+async function cfmLoadOriginList(){
+  const body = cfmCredBody();
+  if(!body) return;
+  const zone = $('#cfmORDelZone') && $('#cfmORDelZone').value;
+  if(!zone) return toast('先选 Cloudflare 域名', true);
+  const list = $('#cfmORDelList');
+  if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
+  const d = await postJSON('/api/cf/manage/origin-list', Object.assign({zone}, body));
+  if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
+  if(!list) return;
+  const rules = d.rules || [];
+  if(!rules.length){ list.innerHTML = '<div class="hintline">该域名没有回源规则。</div>'; return; }
+  list.innerHTML = rules.map(r =>
+    '<div class="drow"><span class="grow">' + esc(r.description || r.domain || '未命名规则')
+    + ' → 端口 ' + esc(String(r.port == null ? '-' : r.port))
+    + (r.enabled === false ? ' <span class="dim">（已停用）</span>' : '')
+    + '</span><button class="danger" data-cfmordel="' + r.index + '" data-cfmordomain="' + esc(r.domain || '') + '">删除</button></div>').join('');
+  list.querySelectorAll('[data-cfmordel]').forEach(b => {
+    b.onclick = async () => {
+      if(!(await confirmBox('删掉回源规则 ' + (b.dataset.cfmordomain || '') + '？会同时删掉该域名的 DNS 解析。'))) return;
+      const cred = cfmCredBody();
+      if(!cred) return;
+      const dd = await postJSON('/api/cf/manage/origin-delete', Object.assign({zone, index: Number(b.dataset.cfmordel)}, cred));
+      if(dd.error) return toast(dd.error, true);
+      toast('回源规则已删除' + (dd.domain ? '：' + dd.domain : ''));
+      cfmLoadOriginList();
+    };
+  });
+}
+
+// 读一个 Zone 的当前 SSL 模式，只填新建回源规则那栏的“当前：…”提示。
+async function cfmLoadORSSLNow(){
+  const zone = $('#cfmORZone') && $('#cfmORZone').value;
+  const label = $('#cfmORSSLNow');
+  if(!label) return;
+  if(!zone){ label.textContent = ''; return; }
+  const body = cfmCredBody();
+  if(!body) return;
+  const d = await postJSON('/api/cf/manage/origin-list', Object.assign({zone}, body));
+  if(!d.error && d.ssl) label.textContent = '（当前：' + d.ssl + '）';
+}
+
+function bindCFManage(){
+  const cred = $('#cfmCred');
+  if(cred) cred.onchange = () => {
+    // 切凭证后列表跟着重拉（隧道、域名下拉、DNS/回源规则都按新凭证重新查）。
+    cfmLoadTunnels();
+    cfCredLoadZones('cfm', ['#cfmDNSZone', '#cfmDNSDelZone', '#cfmORZone', '#cfmORDelZone'], true);
+    const dl = $('#cfmDNSDelList'); if(dl) dl.innerHTML = '';
+    const ol = $('#cfmORDelList'); if(ol) ol.innerHTML = '';
+    const ssl = $('#cfmORSSLNow'); if(ssl) ssl.textContent = '';
+  };
+  if($('#cfmTunRefresh')) $('#cfmTunRefresh').onclick = cfmLoadTunnels;
+  if($('#cfmRouteAdd')) $('#cfmRouteAdd').onclick = async () => {
+    const tun = $('#cfmRouteTunnel').value;
+    const host = $('#cfmRouteHost').value.trim();
+    const path = $('#cfmRoutePath').value.trim();
+    const port = Number($('#cfmRoutePort').value);
+    if(!tun) return toast('先选一个 Tunnel', true);
+    if(!host) return toast('先填域名', true);
+    if(!port) return toast('先填回源端口', true);
+    const cred = cfmCredBody();
+    if(!cred) return;
+    const d = await postJSON('/api/cf/manage/tunnel-route', Object.assign({tunnel_id: tun, hostname: host, path, port, https: $('#cfmRouteHTTPS').value === 'https'}, cred));
+    if(d.error) return toast(d.error, true);
+    toast('隧道路由已添加：' + (d.hostname || host));
+    cfmLoadTunnels();
+  };
+  if($('#cfmDNSAdd')) $('#cfmDNSAdd').onclick = async () => {
+    const zone = $('#cfmDNSZone').value;
+    if(!zone) return toast('先选 Cloudflare 域名', true);
+    const cred = cfmCredBody();
+    if(!cred) return;
+    const d = await postJSON('/api/cf/manage/dns-add', Object.assign({zone, subdomain: $('#cfmDNSSub').value.trim(), ip: $('#cfmDNSIP').value.trim()}, cred));
+    if(d.error) return toast(d.error, true);
+    toast('DNS 解析已添加：' + (d.domain || ''));
+  };
+  if($('#cfmDNSDelLoad')) $('#cfmDNSDelLoad').onclick = cfmLoadDNSList;
+  const dz = $('#cfmDNSDelZone');
+  if(dz) dz.onchange = cfmLoadDNSList;
+  if($('#cfmORAdd')) $('#cfmORAdd').onclick = async () => {
+    const zone = $('#cfmORZone').value;
+    if(!zone) return toast('先选 Cloudflare 域名', true);
+    const prefix = $('#cfmORPrefix').value.trim();
+    const port = Number($('#cfmORPort').value);
+    if(!prefix) return toast('域名前缀不能为空', true);
+    if(!port) return toast('先填回源端口', true);
+    const cred = cfmCredBody();
+    if(!cred) return;
+    const d = await postJSON('/api/cf/manage/origin-add', Object.assign({zone, prefix, port, ssl: $('#cfmORSSL').value}, cred));
+    if(d.error) return toast(d.error, true);
+    toast('回源规则已新建：' + (d.domain || ''));
+    cfmLoadORSSLNow();
+  };
+  const oz = $('#cfmORZone');
+  if(oz) oz.onchange = cfmLoadORSSLNow;
+  if($('#cfmORDelLoad')) $('#cfmORDelLoad').onclick = cfmLoadOriginList;
+  const od = $('#cfmORDelZone');
+  if(od) od.onchange = cfmLoadOriginList;
+}
+
 // ---- 节点证书选择 ----
 
 // 三组固定标题（自签 / 域名 / IP）：某组没证书显示“暂无”，不可用组整体置灰并显示原因。
@@ -2542,6 +2774,8 @@ function initAdmin(){
   $('#fwSync').onclick = openFwAllow;
   $('#opRefresh').onclick = loadOplog;
   $('#logclose').onclick = () => closeModal('logbox');
+  // v1.5.33：顶部 CF 按钮（设置齿轮左边），打开 Cloudflare 管理弹窗。
+  $('#cfBtn').onclick = openCFManage;
 }
 
 let adminInited = false;

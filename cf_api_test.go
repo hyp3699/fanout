@@ -74,7 +74,9 @@ func (m *cfMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/settings/ssl"):
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
-		m.sslMode = str(payload["value"])
+		if v, ok := payload["value"]; ok {
+			m.sslMode = str(v)
+		}
 		ok(map[string]any{"value": m.sslMode})
 	case strings.Contains(path, "/dns_records"):
 		m.dnsHandler(w, r, body, ok, fail)

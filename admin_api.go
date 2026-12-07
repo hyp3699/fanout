@@ -176,6 +176,16 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/cf/cred", handleCFCred)
 	mux.HandleFunc("/api/cf/creds", handleCFCreds)
 	mux.HandleFunc("/api/cf/zones", handleCFZonesOnce)
+	// v1.5.33：顶部 CF 按钮的管理弹窗（脚本 manage_cf 的面板版）。
+	mux.HandleFunc("/api/cf/manage/tunnels", handleCFManageTunnels)
+	mux.HandleFunc("/api/cf/manage/tunnel-route", handleCFManageTunnelRoute)
+	mux.HandleFunc("/api/cf/manage/dns-list", handleCFManageDNSList)
+	mux.HandleFunc("/api/cf/manage/dns-add", handleCFManageDNSAdd)
+	mux.HandleFunc("/api/cf/manage/dns-delete", handleCFManageDNSDelete)
+	mux.HandleFunc("/api/cf/manage/origin-list", handleCFManageOriginList)
+	mux.HandleFunc("/api/cf/manage/origin-add", handleCFManageOriginAdd)
+	mux.HandleFunc("/api/cf/manage/origin-delete", handleCFManageOriginDelete)
+	mux.HandleFunc("/api/cf/manage/server-ip", handleCFManageServerIP)
 	// 系统
 	mux.HandleFunc("/api/system", handleSystem)
 	mux.HandleFunc("/api/system/service", handleSystemService)
