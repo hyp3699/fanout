@@ -10691,7 +10691,8 @@ vps_s() {
     mem_info=$(free -b | awk 'NR==2{printf "%.2f/%.2f MB (%.2f%%)", $3/1024/1024, $2/1024/1024, $3*100/$2}')
     disk_info=$(df -h | awk '$NF=="/"{printf "%d/%dGB (%s)", $3,$2,$5}')
     
-    ip_api_res=$(curl -s --max-time 5 https://ip-api.com/json/?fields=status,country,city,isp)
+    # 注意：免费版 ip-api.com 不支持 HTTPS（会返回 SSL unavailable），不要改成 https
+    ip_api_res=$(curl -s --max-time 5 http://ip-api.com/json/?fields=status,country,city,isp)
     if echo "$ip_api_res" | grep -q '"success"'; then
         country=$(echo "$ip_api_res" | awk -F'"country":"' '{print $2}' | awk -F'"' '{print $1}')
         city=$(echo "$ip_api_res" | awk -F'"city":"' '{print $2}' | awk -F'"' '{print $1}')
