@@ -73,7 +73,9 @@ type node struct {
 	CDNDomains    []string        `json:"cdn_domains"`     // 链接里带 _cdn 的域名
 	PortOK        map[string]bool `json:"port_ok"`         // tcp/udp 是否已放行
 	HopOn         bool            `json:"hop_on"`
+	HopRange      string          `json:"hop_range,omitempty"` // 端口跳跃区间 min-max
 	ObfsOn        bool            `json:"obfs_on"`
+	ObfsType      string          `json:"obfs_type,omitempty"` // salamander / gecko
 	Remark        string          `json:"remark,omitempty"`
 	Links         []string        `json:"links,omitempty"`
 }
@@ -400,7 +402,15 @@ func fillNodeRuntime(nodes []*node) {
 		fillNodeCertFields(n)
 		if n.Kind == "hysteria2" {
 			n.HopOn = hy2HopEnabled(n.Number)
+			if n.HopOn {
+				if lo, hi, ok := hy2HopRange(n); ok {
+					n.HopRange = fmt.Sprintf("%d-%d", lo, hi)
+				}
+			}
 			n.ObfsOn = hy2ObfsEnabled(n)
+			if n.ObfsOn {
+				n.ObfsType = hy2ObfsType(n)
+			}
 		}
 		links := readNodeLinks(n)
 		// 链接文件可能是老脚本留下的，WS 路径还是写死的旧值：改成配置里的真实路径，
@@ -618,7 +628,21 @@ var sbWriteMu sync.Mutex
 func writeSingboxConf(path string, blob []byte, mode os.FileMode) error {
 	sbWriteMu.Lock()
 	defer sbWriteMu.Unlock()
-	return writeVerified(path, blob, mode, singboxCheck)
+	return writeVerified(path, blob, mode, checkWithLimiterSync)
+}
+
+// checkWithLimiterSync 先按目录现状重建限速文件再整目录 check；check 不过把限速文件也恢复。
+func checkWithLimiterSync() error {
+	restore, _, err := syncLimiterFile(panelPaths().ConfDir)
+	if err != nil {
+		restore()
+		return err
+	}
+	if err := singboxCheck(); err != nil {
+		restore()
+		return err
+	}
+	return nil
 }
 
 // saveNodeDoc 写回入站文件：先 check 再落盘，失败自动回滚。
@@ -693,6 +717,9 @@ type nodeCreateSpec struct {
 	AddTLS     bool   `json:"add_tls"`     // ws / xhttp 类可选加证书
 	SNI        string `json:"sni"`         // Reality 伪装域名
 	Quick      bool   `json:"quick"`       // 建完立刻开临时隧道（脚本「添加临时隧道」那一项）
+	HopMin     int    `json:"hop_min"`     // Hysteria2 端口跳跃区间（两个都填才开）
+	HopMax     int    `json:"hop_max"`
+	Obfs       string `json:"obfs"` // Hysteria2 混淆：salamander / gecko，空 = 不开
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -729,6 +756,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	info, ok := nodeKindInfos[spec.Kind]
 	if !ok {
 		return nil, nodeUser{}, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
+	}
+	if spec.Kind != "hysteria2" && (spec.Obfs != "" || spec.HopMin != 0 || spec.HopMax != 0) {
+		return nil, nodeUser{}, fmt.Errorf("只有 Hysteria2 能开端口跳跃 / 混淆")
 	}
 	uuid := newUUID()
 	password := randomAPIKey(24)
@@ -862,6 +892,13 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			tlsHy2["server_name"] = sni
 		}
 		ib["tls"] = tlsHy2
+		if spec.Obfs != "" {
+			o, err := hy2ObfsConfig(spec.Obfs, "")
+			if err != nil {
+				return nil, nodeUser{}, err
+			}
+			ib["obfs"] = o
+		}
 	case "tuic":
 		ib["users"] = []any{map[string]any{"name": user.Name, "uuid": uuid, "password": password}}
 		ib["congestion_control"] = "bbr"
@@ -1238,6 +1275,18 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	if portInUse(port, info.Net) {
 		return nil, fmt.Errorf("端口 %d 已被占用", port)
 	}
+	hop := spec.HopMin != 0 || spec.HopMax != 0
+	if hop {
+		if spec.Kind != "hysteria2" {
+			return nil, fmt.Errorf("只有 Hysteria2 能开端口跳跃")
+		}
+		if err := validateHy2HopRange(spec.HopMin, spec.HopMax); err != nil {
+			return nil, err
+		}
+		if !haveCmd("nft") {
+			return nil, fmt.Errorf("没有 nft 命令，开不了端口跳跃")
+		}
+	}
 
 	doc, user, err := buildInboundDoc(spec, number, port)
 	if err != nil {
@@ -1290,6 +1339,13 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	n.PortOK["udp"] = !spec.Quick && contains(protos, "udp")
 
 	links := buildNodeLinks(n, user, nil)
+	// Hysteria2 混淆：链接带上 obfs 参数（与脚本 modify_hy2_obfs 同格式）
+	if n.Kind == "hysteria2" && len(links) > 0 {
+		if o := obj(firstInbound(doc)["obfs"]); o != nil {
+			body := addQueryParams(strings.Join(links, "\n"), hy2ObfsLinkParams(str(o["type"]), str(o["password"]))...)
+			links = splitLinkLines(body)
+		}
+	}
 	if spec.Quick {
 		// 专用临时隧道入站只听 127.0.0.1，直连链接客户端连不上，
 		// 只留隧道链接（脚本 add_quick_tunnel_inbound 也是这样，先清空再写隧道链接）
@@ -1310,6 +1366,21 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 		n.Remark = err.Error()
 	}
 	n.Links = links
+	if hop {
+		if err := applyHy2HopRules(n.Number, port, spec.HopMin, spec.HopMax); err != nil {
+			return n, fmt.Errorf("入站已创建（%s），但端口跳跃没开：%v", n.File, err)
+		}
+		if err := setHy2LinkMport(n, port, spec.HopMin, spec.HopMax); err != nil {
+			return n, err
+		}
+		n.HopOn, n.HopRange = true, fmt.Sprintf("%d-%d", spec.HopMin, spec.HopMax)
+		n.Links = readNodeLinks(n)
+		_ = rebuildSubFile()
+		_ = refreshUserSubs()
+	}
+	if o := obj(firstInbound(doc)["obfs"]); o != nil {
+		n.ObfsOn, n.ObfsType = true, str(o["type"])
+	}
 
 	if spec.Quick {
 		// 与脚本 add_quick_tunnel_inbound 一样：写 dedicated 标记，直接把隧道拉起来

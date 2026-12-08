@@ -23,7 +23,7 @@ type nodeKindOption struct {
 
 var nodeKindLabels = map[string]struct{ label, note string }{
 	"vless-reality": {"VLESS Reality", "最常用，抗封锁，默认伪装 www.iij.ad.jp"},
-	"hysteria2":     {"Hysteria2", "UDP，弱网快；支持端口跳跃与 Gecko 混淆"},
+	"hysteria2":     {"Hysteria2", "UDP，弱网快；支持端口跳跃与 Salamander / Gecko 混淆"},
 	"tuic":          {"TUIC v5", "UDP，拥塞控制 bbr"},
 	"http-reality":  {"HTTP Reality", "Reality + HTTP 传输"},
 	"grpc-reality":  {"gRPC Reality", "Reality + gRPC"},
@@ -286,6 +286,7 @@ func handleNodeHy2(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		File     string `json:"file"`
 		Action   string `json:"action"` // hop_on / hop_off / obfs_on / obfs_off
+		Type     string `json:"type"`   // obfs_on：salamander / gecko（空 = gecko，兼容老前端）
 		MinPort  int    `json:"min_port"`
 		MaxPort  int    `json:"max_port"`
 		Password string `json:"password"`
@@ -303,10 +304,14 @@ func handleNodeHy2(w http.ResponseWriter, r *http.Request) {
 		err = disableHy2Hopping(body.File)
 		recordOp("Hysteria2 端口跳跃", body.File+" 关闭", err)
 	case "obfs_on":
-		password, err = setHy2Obfs(body.File, true, body.Password)
-		recordOp("Hysteria2 混淆", body.File+" 开启", err)
+		typ := strings.TrimSpace(body.Type)
+		if typ == "" {
+			typ = "gecko"
+		}
+		password, err = setHy2Obfs(body.File, typ, body.Password)
+		recordOp("Hysteria2 混淆", body.File+" "+typ, err)
 	case "obfs_off":
-		_, err = setHy2Obfs(body.File, false, "")
+		_, err = setHy2Obfs(body.File, "", "")
 		recordOp("Hysteria2 混淆", body.File+" 关闭", err)
 	default:
 		c.fail(http.StatusBadRequest, "未知操作 %q", body.Action)

@@ -27,11 +27,20 @@ def build():
     if not users:
         return None
     rules, final = [], ""
+    known, direct = set(), ""
     for fn in sorted(glob.glob(os.path.join(CONF_DIR, "*.json"))):
         if os.path.abspath(fn) == os.path.abspath(OUT):
             continue
         data = load(fn)
-        if not isinstance(data, dict) or not isinstance(data.get("route"), dict):
+        if not isinstance(data, dict):
+            continue
+        for key in ("outbounds", "endpoints"):
+            for o in data.get(key) or []:
+                if isinstance(o, dict) and o.get("tag") and o.get("tag") != TAG:
+                    known.add(o["tag"])
+                    if not direct and o.get("type") == "direct":
+                        direct = o["tag"]
+        if not isinstance(data.get("route"), dict):
             continue
         r = data["route"]
         for rule in r.get("rules", []) or []:
@@ -42,6 +51,10 @@ def build():
             rules.append(copy.deepcopy(rule))
         if r.get("final"):
             final = r["final"]
+    # 出口已不在目录里（停了 / 删了）的规则丢掉，不给 limit-users 留悬空依赖
+    rules = [x for x in rules if not x.get("outbound") or x["outbound"] in known]
+    if not final or final not in known:
+        final = direct or "direct"
     names = sorted(users)
     return {
         "outbounds": [{
@@ -54,7 +67,7 @@ def build():
                 "mode": users[n].get("mode", "bidirectional"),
                 "speed": users[n]["speed"],
             } for n in names],
-            "route": {"rules": rules, "final": final or "direct"},
+            "route": {"rules": rules, "final": final},
         }],
         "route": {"rules": [
             {"auth_user": names, "action": "sniff"},

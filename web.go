@@ -490,6 +490,12 @@ const indexTemplate = `<!DOCTYPE html>
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
         <label class="field" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
       </div>
+      <div class="sec" id="ncHy2Wrap" hidden><h3>Hysteria2</h3>
+        <label class="chk"><input type="checkbox" id="ncHop"> 端口跳跃</label>
+        <div class="row2" id="ncHopRange" hidden><label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
+        <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div>
+        <label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label>
+      </div>
     </div>
     <div class="foot">
       <span class="spacer"></span>

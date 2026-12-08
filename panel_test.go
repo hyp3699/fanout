@@ -483,7 +483,7 @@ func TestHy2ObfsAndHop(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(lp.URLDir, "hysteria2-1.txt"),
 		[]byte("hysteria2://pw@203.0.113.9:23456/?insecure=1&sni=www.bing.com&alpn=h3#hysteria2\n"), 0644)
 
-	pw, err := setHy2Obfs("hysteria2-1.json", true, "")
+	pw, err := setHy2Obfs("hysteria2-1.json", "gecko", "")
 	if err != nil {
 		t.Fatalf("开混淆失败: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestHy2ObfsAndHop(t *testing.T) {
 	if !strings.Contains(string(blob), "obfs=gecko") || !strings.Contains(string(blob), "obfs-password="+pw) {
 		t.Fatalf("链接没带混淆参数: %s", blob)
 	}
-	if _, err := setHy2Obfs("hysteria2-1.json", false, ""); err != nil {
+	if _, err := setHy2Obfs("hysteria2-1.json", "", ""); err != nil {
 		t.Fatalf("关混淆失败: %v", err)
 	}
 	blob, _ = os.ReadFile(filepath.Join(lp.URLDir, "hysteria2-1.txt"))

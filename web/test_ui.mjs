@@ -116,7 +116,7 @@ ctx.nodesState = {
     file: 'hysteria2-1.json', kind: 'hysteria2', number: 1, tag: 'hysteria2-1',
     protocol: 'hysteria2', port: 23457, users: [], port_ok: { tcp: false, udp: false },
     cdn_domains: ['cdn.example.com'], quick: false,
-    hop_on: true, obfs_on: true, links: [],
+    hop_on: true, hop_range: '20000-20100', obfs_on: true, obfs_type: 'gecko', links: [],
   }, {
     file: 'vmess-ws-1.json', kind: 'vmess-ws', number: 1, tag: 'vmess-ws-1',
     protocol: 'vmess', port: 8101, listen: '127.0.0.1', users: [{ name: 'u1', uuid: 'y' }], port_ok: { tcp: true, udp: false },
@@ -147,7 +147,16 @@ assert(sheet.includes('修改端口') && sheet.includes('Reality 伪装域名'),
 assert(sheet.includes('data-uuid-rotate="u1"'), '入站面板能换 UUID');
 assert(!sheet.includes('CDN'), 'vless-reality 不该出现 CDN 区块');
 const hy2Sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[1], '{}');
-assert(hy2Sheet.includes('端口跳跃') && hy2Sheet.includes('Gecko 混淆'), 'hy2 面板有跳跃与混淆');
+assert(hy2Sheet.includes('端口跳跃') && hy2Sheet.includes('混淆'), 'hy2 面板有跳跃与混淆');
+assert(/端口跳跃<span[^>]*id="nHopRange"[^>]*>20000-20100<\/span>/.test(hy2Sheet), 'hy2 端口跳跃标签旁显示区间');
+assert(ctx.nodeBadges(ctx.nodesState.nodes[1]).includes('端口跳跃 20000-20100'), 'hy2 卡片跳跃标签带区间');
+assert(hy2Sheet.includes('value="20000"') && hy2Sheet.includes('value="20100"'), 'hy2 跳跃区间预填进输入框');
+assert(hy2Sheet.includes('value="salamander"') && hy2Sheet.includes('value="gecko" selected'), 'hy2 混淆可选两种，当前类型选中');
+assert(hy2Sheet.includes('nHopOff') && hy2Sheet.includes('nObfsOff') && hy2Sheet.includes('>修改<'), 'hy2 已开时有修改 / 关闭按钮');
+assert(ctx.nodeBadges(ctx.nodesState.nodes[1]).includes('Gecko 混淆'), 'hy2 卡片标签带混淆类型');
+const hy2Off = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], { hop_on: false, hop_range: '', obfs_on: false, obfs_type: '' }), '{}');
+assert(hy2Off.includes('未开启') && !hy2Off.includes('nHopOff') && !hy2Off.includes('nObfsOff') && hy2Off.includes('>开启<'), 'hy2 未开时只有开启按钮');
+assert(hy2Off.includes('value="salamander" selected'), 'hy2 未开混淆时默认选 Salamander');
 assert(!hy2Sheet.includes('固定隧道'), 'hysteria2 没有固定隧道区块');
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
@@ -546,6 +555,30 @@ assert(el('#ncSelfDomain').value === 'my.example.com', '改过的自签域名保
 await el('#ncGo').onclick();
 assert(lastCreateBody && lastCreateBody.self_domain === 'my.example.com', '自签域名进提交体');
 assert(lastCreateBody && lastCreateBody.domain === '', '选自签时证书域名为空');
+// v1.5.39：Hysteria2 添加时可开端口跳跃与混淆
+el('#ncProto').value = 'hysteria2';
+ctx.updateComboProto();
+assert(el('#ncHy2Wrap').hidden === false, '选 Hysteria2 时显示跳跃 / 混淆');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+el('#ncHop').checked = true;
+el('#ncHop').onchange();
+assert(el('#ncHopRange').hidden === false, '勾端口跳跃后显示区间');
+el('#ncHopMin').value = '30000'; el('#ncHopMax').value = '30200';
+el('#ncObfs').value = 'salamander';
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.hop_min === 30000 && lastCreateBody.hop_max === 30200 && lastCreateBody.obfs === 'salamander', 'hy2 跳跃区间与混淆进提交体');
+lastCreateBody = null;
+el('#ncHopMax').value = '29000';
+await el('#ncGo').onclick();
+assert(lastCreateBody === null, '结束端口不大于起始端口时不提交');
+el('#ncHop').checked = false;
+el('#ncObfs').value = '';
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+assert(el('#ncHy2Wrap').hidden === true, '非 Hysteria2 不显示跳跃 / 混淆');
 ctx.fetch = realFetch4;
 
 // ---- v1.5.19：深色下拉 ----

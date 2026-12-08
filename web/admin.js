@@ -357,7 +357,7 @@ async function loadNodes(quiet){
       const n = (d.nodes || []).find(x => x.file === nodeCur.file);
       if(n) nodeCur = Object.assign(nodeCur, {quick_on: n.quick_on, quick_domain: n.quick_domain,
         quick_last_fail: n.quick_last_fail,
-        port_ok: n.port_ok, cdn_domains: n.cdn_domains, links: n.links, hop_on: n.hop_on, obfs_on: n.obfs_on});
+        port_ok: n.port_ok, cdn_domains: n.cdn_domains, links: n.links, hop_on: n.hop_on, hop_range: n.hop_range, obfs_on: n.obfs_on, obfs_type: n.obfs_type});
       if(n && $('#nQuickDom')) $('#nQuickDom').textContent = n.quick_domain || '还没有分配域名';
       if(n && $('#nQuickFail')) $('#nQuickFail').textContent = n.quick_last_fail || '';
       if(n && $('#nLinks')) $('#nLinks').textContent = (n.links || []).join('\n') || '（还没有链接文件）';
@@ -377,8 +377,8 @@ function nodeBadges(n){
   if(n.quick) out.push(tag(n.quick_on ? 'ok' : '', n.quick_on ? '隧道运行中' : '隧道已停止'));
   if((n.cdn_domains || []).length) out.push(tag('acc', 'CDN'));
   if(n.enc_on) out.push(tag('acc', 'VLESS 加密'));
-  if(n.hop_on) out.push(tag('acc', '端口跳跃'));
-  if(n.obfs_on) out.push(tag('acc', 'Gecko 混淆'));
+  if(n.hop_on) out.push(tag('acc', '端口跳跃' + (n.hop_range ? ' ' + n.hop_range : '')));
+  if(n.obfs_on) out.push(tag('acc', hy2ObfsName(n.obfs_type) + ' 混淆'));
   if(n.tls && !n.reality) out.push(tag('', 'TLS'));
   if(n.reality) out.push(tag('warn', 'Reality'));
   return out.join('');
@@ -693,16 +693,16 @@ function nodeSheetHTML(n, config){
       + '<div class="rowbtn" style="margin-top:8px"><input id="nSNICustom" type="text" placeholder="或自己填一个域名" style="flex:1;min-width:140px">'
       + '<button id="nSNICustomSave">用这个</button></div></div>') : '')
 
-    + (isHy2 ? ('<div class="sec"><h3>Hysteria2 端口跳跃' + (n.hop_on ? tag('ok', '已开启') : tag('', '未开启')) + '</h3>'
-      + '<div class="row2"><label class="field"><span>起始端口</span><input id="nHopMin" type="text" inputmode="numeric" placeholder="20000"></label>'
-      + '<label class="field"><span>结束端口</span><input id="nHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div>'
-      + '<div class="rowbtn"><button id="nHopOn">开启 / 更新</button>'
+    + (isHy2 ? ('<div class="sec"><h3>端口跳跃' + (n.hop_on && n.hop_range ? '<span class="mono" id="nHopRange" style="margin-left:8px;font-weight:400">' + esc(n.hop_range) + '</span>' : '') + (n.hop_on ? tag('ok', '已开启') : tag('', '未开启')) + '</h3>'
+      + '<div class="row2"><label class="field"><span>起始端口</span><input id="nHopMin" type="text" inputmode="numeric" placeholder="20000" value="' + esc(hopPart(n.hop_range, 0)) + '"></label>'
+      + '<label class="field"><span>结束端口</span><input id="nHopMax" type="text" inputmode="numeric" placeholder="20100" value="' + esc(hopPart(n.hop_range, 1)) + '"></label></div>'
+      + '<div class="rowbtn"><button id="nHopOn">' + (n.hop_on ? '修改' : '开启') + '</button>'
       + (n.hop_on ? '<button class="danger" id="nHopOff">关闭</button>' : '') + '</div>'
-      + '<div class="hintline">需要服务器放行整个区间；NAT 机注意可用端口范围。</div>'
-      + '<h3 style="margin-top:14px">Gecko 混淆' + (n.obfs_on ? tag('ok', '已开启') : tag('', '未开启')) + '</h3>'
+      + '<h3 style="margin-top:14px">混淆' + (n.obfs_on ? tag('ok', hy2ObfsName(n.obfs_type)) : tag('', '未开启')) + '</h3>'
       + (n.obfs_on ? '<div class="hintline mono">密码 ' + esc(n.obfs_password || '（未读到）') + '</div>' : '')
-      + '<div class="rowbtn" style="margin-top:8px">'
-      + '<button id="nObfsOn">' + (n.obfs_on ? '重新生成密码' : '开启') + '</button>'
+      + '<div class="rowbtn" style="margin-top:8px"><select id="nObfsType" style="flex:1;min-width:130px">'
+      + ['salamander', 'gecko'].map(t => '<option value="' + t + '"' + ((n.obfs_type || 'salamander') === t ? ' selected' : '') + '>' + hy2ObfsName(t) + '</option>').join('')
+      + '</select><button id="nObfsOn">' + (n.obfs_on ? '切换 / 换密码' : '开启') + '</button>'
       + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div></div>') : '')
 
     + ((canCDN || canTunnel || canEnc) ? ('<div class="sec"><h3>扩展</h3><div class="rowbtn">'
@@ -789,16 +789,20 @@ function bindNodeSheet(n){
   if($('#nHopOn')) $('#nHopOn').onclick = () => {
     const min = Number($('#nHopMin').value), max = Number($('#nHopMax').value);
     if(!min || !max) return toast('起始和结束端口都要填', true);
-    run('/api/nodes/hy2', {file, action: 'hop_on', min_port: min, max_port: max}, '端口跳跃已开启');
+    if(max <= min) return toast('结束端口要大于起始端口', true);
+    run('/api/nodes/hy2', {file, action: 'hop_on', min_port: min, max_port: max}, n.hop_on ? '端口跳跃已修改' : '端口跳跃已开启');
   };
   if($('#nHopOff')) $('#nHopOff').onclick = async () => {
     if(!(await confirmBox('关闭端口跳跃？'))) return;
     run('/api/nodes/hy2', {file, action: 'hop_off'}, '端口跳跃已关闭');
   };
-  if($('#nObfsOn')) $('#nObfsOn').onclick = () => run('/api/nodes/hy2', {file, action: 'obfs_on'}, 'Gecko 混淆已开启');
+  if($('#nObfsOn')) $('#nObfsOn').onclick = () => {
+    const t = $('#nObfsType').value;
+    run('/api/nodes/hy2', {file, action: 'obfs_on', type: t}, hy2ObfsName(t) + ' 混淆已开启');
+  };
   if($('#nObfsOff')) $('#nObfsOff').onclick = async () => {
-    if(!(await confirmBox('关闭 Gecko 混淆？'))) return;
-    run('/api/nodes/hy2', {file, action: 'obfs_off'}, 'Gecko 混淆已关闭');
+    if(!(await confirmBox('关闭混淆？'))) return;
+    run('/api/nodes/hy2', {file, action: 'obfs_off'}, '混淆已关闭');
   };
   document.querySelectorAll('#nodebody [data-ulimit]').forEach(b => {
     b.onclick = e => { e.stopPropagation(); openUser(b.dataset.ulimit, () => openNodeSheet(file)); };
@@ -1845,6 +1849,8 @@ function openNodeCreate(){
   $('#ncSNICustom').value = '';
   $('#ncHandshake').value = '';
   $('#ncPort').value = '';
+  $('#ncHop').checked = false; $('#ncHopRange').hidden = true;
+  $('#ncHopMin').value = ''; $('#ncHopMax').value = ''; $('#ncObfs').value = '';
   fillCertSelect('#ncDomain');
   ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
   updateComboProto();
@@ -1862,6 +1868,7 @@ function updateComboProto(){
   $('#ncSecurityLabel').textContent = comboSecurityTitle(proto);
   // v1.5.19：只有 VLESS 协议下面才有“开启 VLESS 加密”复选框。
   $('#ncEncWrap').hidden = proto !== 'vless';
+  $('#ncHy2Wrap').hidden = proto !== 'hysteria2';
   updateComboTransport();
 }
 
@@ -3080,6 +3087,9 @@ function fwCDNVendorsFromDetail(detail){
   return out;
 }
 
+function hy2ObfsName(t){ return t === 'gecko' ? 'Gecko' : t === 'salamander' ? 'Salamander' : (t || ''); }
+function hopPart(r, i){ const p = String(r || '').split('-'); return p.length === 2 ? p[i] : ''; }
+
 // 管理已放行端口：关闭 TCP/UDP、改 IP 限制。
 function openFwManage(port){
   const fw = sysState.firewall || {};
@@ -3245,6 +3255,7 @@ function initAdmin(){
   $('#ncTransport').onchange = updateComboTransport;
   $('#ncSecurity').onchange = updateComboFields;
   $('#ncDomain').onchange = syncNcSelfDomain;
+  $('#ncHop').onchange = () => { $('#ncHopRange').hidden = !$('#ncHop').checked; };
   $('#ncCancel').onclick = () => closeModal('nodecreate');
   $('#ncGo').onclick = async () => {
     const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
@@ -3255,6 +3266,15 @@ function initAdmin(){
       // （只在选了自签证书时传，空着就用共享自签证书）。
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
       self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
+    if($('#ncProto').value === 'hysteria2'){
+      body.obfs = $('#ncObfs').value;
+      if($('#ncHop').checked){
+        const min = Number($('#ncHopMin').value), max = Number($('#ncHopMax').value || (min ? min + 100 : 0));
+        if(!min || !max) return toast('填跳跃起始端口', true);
+        if(max <= min) return toast('结束端口要大于起始端口', true);
+        body.hop_min = min; body.hop_max = max;
+      }
+    }
     const btn = $('#ncGo');
     btn.disabled = true;
     const d = await postJSON('/api/nodes/create', body);

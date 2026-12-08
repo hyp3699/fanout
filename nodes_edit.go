@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -82,6 +83,8 @@ func deleteNode(file string, removeCDN bool) error {
 	removeEncMarker(file)
 	// ShadowTLS 入站删了，内层 SS 一起清掉，不留孤儿入站（v1.5.24）。
 	_ = removeInnerSS(n)
+	// 删掉的入站文件里可能有限速规则复制过的出站：限速文件跟着重建
+	_, _, _ = syncLimiterFile(lp.ConfDir)
 	_ = os.Remove(nodeURLFile(n))
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
@@ -126,6 +129,12 @@ func setNodePort(file string, newPort int) (*node, error) {
 	old := n.Port
 	if old > 0 && old != 443 {
 		purgePortRules(old)
+	}
+	// 端口跳跃的 dnat 目标跟着换成新端口，否则跳跃区间还转到旧端口
+	if n.Kind == "hysteria2" && hy2HopEnabled(n.Number) {
+		if lo, hi, ok := hy2HopRange(n); ok {
+			_ = applyHy2HopRules(n.Number, newPort, lo, hi)
+		}
 	}
 	_ = updateURLFilePort(nodeURLFile(n), old, newPort)
 	_ = rebuildSubFile()
@@ -399,6 +408,10 @@ func replaceQueryParam(text, key, value string) string {
 }
 
 // ---- Hysteria2 端口跳跃 ----
+//
+// 与脚本 hy2_port_hopping 一致：nft 表 ip/ip6 hysteria_nat 的 prerouting 链里，
+// 加一条 udp dport min-max dnat 到监听端口、comment "Hysteria2_Hop_<编号>" 的规则；
+// 链接带 mport=<监听端口>,<min>-<max>。脚本靠这条 comment 判断开没开。
 
 func hy2HopComment(number int) string { return fmt.Sprintf("Hysteria2_Hop_%d", number) }
 
@@ -407,11 +420,57 @@ func hy2HopEnabled(number int) bool {
 	comment := hy2HopComment(number)
 	for _, fam := range []string{"ip", "ip6"} {
 		out := nftChain(fam + " hysteria_nat prerouting")
-		if strings.Contains(out, comment) {
+		if strings.Contains(out, `"`+comment+`"`) {
 			return true
 		}
 	}
 	return false
+}
+
+var hy2HopRuleRe = regexp.MustCompile(`udp dport (\d+)-(\d+) .*comment "([^"]+)"`)
+var hy2MportRe = regexp.MustCompile(`mport=\d+,(\d+)-(\d+)`)
+
+// parseHy2HopRange 从 nft 链的输出里找某个入站的跳跃区间。
+func parseHy2HopRange(nftOut string, number int) (int, int, bool) {
+	comment := hy2HopComment(number)
+	for _, line := range strings.Split(nftOut, "\n") {
+		m := hy2HopRuleRe.FindStringSubmatch(line)
+		if m == nil || m[3] != comment {
+			continue
+		}
+		lo, _ := strconv.Atoi(m[1])
+		hi, _ := strconv.Atoi(m[2])
+		return lo, hi, true
+	}
+	return 0, 0, false
+}
+
+// hy2HopRange 读跳跃区间：先看 nft 规则，读不到再看链接里的 mport。
+func hy2HopRange(n *node) (int, int, bool) {
+	for _, fam := range []string{"ip", "ip6"} {
+		if lo, hi, ok := parseHy2HopRange(nftChain(fam+" hysteria_nat prerouting"), n.Number); ok {
+			return lo, hi, true
+		}
+	}
+	for _, line := range readNodeLinks(n) {
+		if m := hy2MportRe.FindStringSubmatch(line); m != nil {
+			lo, _ := strconv.Atoi(m[1])
+			hi, _ := strconv.Atoi(m[2])
+			return lo, hi, true
+		}
+	}
+	return 0, 0, false
+}
+
+// validateHy2HopRange 检查跳跃区间。
+func validateHy2HopRange(minPort, maxPort int) error {
+	if !validPort(minPort) || !validPort(maxPort) || maxPort <= minPort {
+		return fmt.Errorf("跳跃区间无效：结束端口要大于起始端口")
+	}
+	if maxPort-minPort > 1000 {
+		return fmt.Errorf("区间最多 1000 个端口")
+	}
+	return nil
 }
 
 // removeHy2HopRules 删掉某个入站的全部跳跃规则。
@@ -445,77 +504,71 @@ func removeHy2HopRules(number int) {
 	_ = saveNftRules()
 }
 
-// setHy2Hopping 开端口跳跃：nft dnat 区间到监听端口，链接带 mport。
+// applyHy2HopRules 写 nft 跳跃规则（先删旧的，再按新区间 / 新监听端口加）。
+func applyHy2HopRules(number, listen, minPort, maxPort int) error {
+	if err := validateHy2HopRange(minPort, maxPort); err != nil {
+		return err
+	}
+	if !haveCmd("nft") {
+		return fmt.Errorf("没有 nft 命令")
+	}
+	if listen == 0 {
+		return fmt.Errorf("读不到监听端口")
+	}
+	comment := hy2HopComment(number)
+	v6 := pathExists("/proc/net/if_inet6")
+	for _, fam := range []string{"ip", "ip6"} {
+		if fam == "ip6" && !v6 {
+			continue
+		}
+		_, _ = adminExec("nft", "add", "table", fam, "hysteria_nat")
+		_, _ = adminExec("nft", "add", "chain", fam, "hysteria_nat", "prerouting",
+			"{ type nat hook prerouting priority -100; policy accept; }")
+	}
+	removeHy2HopRules(number)
+	rng := fmt.Sprintf("%d-%d", minPort, maxPort)
+	if out, err := adminExec("nft", "add", "rule", "ip", "hysteria_nat", "prerouting", "udp", "dport",
+		rng, "dnat", "to", fmt.Sprintf(":%d", listen), "comment", comment); err != nil {
+		return fmt.Errorf("添加跳跃规则失败：%s", trimOut(out))
+	}
+	if v6 {
+		_, _ = adminExec("nft", "add", "rule", "ip6", "hysteria_nat", "prerouting", "udp", "dport",
+			rng, "dnat", "to", fmt.Sprintf(":%d", listen), "comment", comment)
+	}
+	_ = saveNftRules()
+	return nil
+}
+
+// setHy2LinkMport 直连链接去掉旧 mport、加上新的（保留 insecure / pinSHA256 / obfs）。
+func setHy2LinkMport(n *node, listen, minPort, maxPort int) error {
+	urlFile := nodeURLFile(n)
+	blob, err := os.ReadFile(urlFile)
+	if err != nil {
+		return err
+	}
+	body := dropQueryParams(string(blob), "mport")
+	if minPort > 0 {
+		body = addQueryParams(body, fmt.Sprintf("mport=%d,%d-%d", listen, minPort, maxPort))
+	}
+	return writeFileAtomic(urlFile, []byte(body), 0644)
+}
+
+// setHy2Hopping 开 / 改端口跳跃：nft dnat 区间到监听端口，链接带 mport。
 func setHy2Hopping(file string, minPort, maxPort int) error {
-	n, doc, err := loadNode(file)
+	n, _, err := loadNode(file)
 	if err != nil {
 		return err
 	}
 	if n.Kind != "hysteria2" {
 		return fmt.Errorf("只有 Hysteria2 入站可以开端口跳跃")
 	}
-	if !validPort(minPort) || !validPort(maxPort) || maxPort <= minPort {
-		return fmt.Errorf("跳跃区间无效：结束端口要大于起始端口")
+	if err := validateHy2HopRange(minPort, maxPort); err != nil {
+		return err
 	}
-	if maxPort-minPort > 1000 {
-		return fmt.Errorf("区间最多 1000 个端口")
+	if err := applyHy2HopRules(n.Number, n.Port, minPort, maxPort); err != nil {
+		return err
 	}
-	if !haveCmd("nft") {
-		return fmt.Errorf("没有 nft 命令")
-	}
-	ib := firstInbound(doc)
-	if ib == nil {
-		return fmt.Errorf("入站配置为空")
-	}
-	listen := n.Port
-	if listen == 0 {
-		return fmt.Errorf("读不到监听端口")
-	}
-	comment := hy2HopComment(n.Number)
-	for _, fam := range []string{"ip", "ip6"} {
-		_, _ = adminExec("nft", "add", "table", fam, "hysteria_nat")
-		_, _ = adminExec("nft", "add", "chain", fam, "hysteria_nat", "prerouting",
-			"{ type nat hook prerouting priority -100; policy accept; }")
-	}
-	removeHy2HopRules(n.Number)
-	args := []string{"add", "rule", "ip", "hysteria_nat", "prerouting", "udp", "dport",
-		fmt.Sprintf("%d-%d", minPort, maxPort), "dnat", "to", fmt.Sprintf(":%d", listen), "comment", comment}
-	if out, err := adminExec("nft", args...); err != nil {
-		return fmt.Errorf("添加跳跃规则失败：%s", trimOut(out))
-	}
-	if pathExists("/proc/net/if_inet6") {
-		_, _ = adminExec("nft", "add", "rule", "ip6", "hysteria_nat", "prerouting", "udp", "dport",
-			fmt.Sprintf("%d-%d", minPort, maxPort), "dnat", "to", fmt.Sprintf(":%d", listen), "comment", comment)
-	}
-	_ = saveNftRules()
-
-	// 链接：保留 insecure / pinSHA256 / obfs，加上 mport
-	urlFile := nodeURLFile(n)
-	old, _ := os.ReadFile(urlFile)
-	oldLine := firstLinkLine(string(old))
-	parts := strings.Split(oldLine, "?")
-	var query []string
-	if len(parts) > 1 {
-		q := parts[1]
-		if i := strings.Index(q, "#"); i >= 0 {
-			q = q[:i]
-		}
-		for _, kv := range strings.Split(q, "&") {
-			if kv == "" || strings.HasPrefix(kv, "mport=") {
-				continue
-			}
-			query = append(query, kv)
-		}
-	}
-	pw := ""
-	if len(n.Users) > 0 {
-		pw = n.Users[0].Password
-	}
-	host := hostPublicIP()
-	query = append(query, fmt.Sprintf("mport=%d,%d-%d", listen, minPort, maxPort))
-	link := fmt.Sprintf("hysteria2://%s@%s:%d/?%s#hysteria2-%d", pw, bracketIPv6(host), listen,
-		strings.Join(query, "&"), n.Number)
-	if err := writeFileAtomic(urlFile, []byte(link+"\n"), 0644); err != nil {
+	if err := setHy2LinkMport(n, n.Port, minPort, maxPort); err != nil {
 		return err
 	}
 	_ = rebuildSubFile()
@@ -533,41 +586,99 @@ func disableHy2Hopping(file string) error {
 		return fmt.Errorf("只有 Hysteria2 入站有端口跳跃")
 	}
 	removeHy2HopRules(n.Number)
-	urlFile := nodeURLFile(n)
-	if blob, err := os.ReadFile(urlFile); err == nil {
-		body := dropQueryParams(string(blob), "mport")
-		_ = writeFileAtomic(urlFile, []byte(body), 0644)
-	}
+	_ = setHy2LinkMport(n, 0, 0, 0)
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
 	return applySingboxReload()
 }
 
-// ---- Hysteria2 Gecko 混淆 ----
+// ---- Hysteria2 混淆（salamander / gecko） ----
+//
+// salamander 是 sing-box 标准混淆：obfs {type, password}，链接 obfs=salamander&obfs-password=…
+// gecko 是 -xhttp-limiter 内核的混淆，与脚本 modify_hy2_obfs 一致：
+// obfs {type: gecko, password, min_packet_size: 512, max_packet_size: 1200}，
+// 链接 obfs=gecko&obfs-password=…&obfs-min=512&obfs-max=1200（脚本按这串连续参数识别）。
 
-// hy2ObfsEnabled 看配置里有没有 gecko 混淆。
-func hy2ObfsEnabled(n *node) bool {
+var hy2ObfsTypes = []string{"salamander", "gecko"}
+
+var hy2ObfsLinkKeys = []string{"obfs", "obfs-password", "obfs-min", "obfs-max"}
+
+// hy2ObfsConfig 生成入站配置里的 obfs；password 为空时随机生成。
+func hy2ObfsConfig(typ, password string) (map[string]any, error) {
+	if password == "" {
+		password = randomAPIKey(20)
+	}
+	switch typ {
+	case "salamander":
+		return map[string]any{"type": "salamander", "password": password}, nil
+	case "gecko":
+		return map[string]any{"type": "gecko", "password": password,
+			"min_packet_size": 512, "max_packet_size": 1200}, nil
+	}
+	return nil, fmt.Errorf("不支持的混淆类型 %q（只支持 salamander / gecko）", typ)
+}
+
+// hy2ObfsLinkParams 是链接里的混淆参数，顺序与脚本一致。
+func hy2ObfsLinkParams(typ, password string) []string {
+	if typ == "gecko" {
+		return []string{"obfs=gecko", "obfs-password=" + password, "obfs-min=512", "obfs-max=1200"}
+	}
+	return []string{"obfs=" + typ, "obfs-password=" + password}
+}
+
+// hy2ObfsOf 读入站配置里的混淆类型和密码。
+func hy2ObfsOf(n *node) (typ, password string) {
 	doc, err := readNodeDoc(n.File)
 	if err != nil {
-		return false
+		return "", ""
 	}
 	ib := firstInbound(doc)
 	if ib == nil {
-		return false
+		return "", ""
 	}
-	if o := obj(ib["obfs"]); o != nil && str(o["type"]) == "gecko" {
+	if o := obj(ib["obfs"]); o != nil {
+		return str(o["type"]), str(o["password"])
+	}
+	return "", ""
+}
+
+// hy2ObfsEnabled 看配置里有没有混淆（任一类型）；配置读不到时看链接。
+func hy2ObfsEnabled(n *node) bool {
+	if typ, _ := hy2ObfsOf(n); typ != "" {
 		return true
 	}
 	for _, line := range n.Links {
-		if strings.Contains(line, "obfs=gecko") {
+		if strings.Contains(line, "obfs=gecko") || strings.Contains(line, "obfs=salamander") {
 			return true
 		}
 	}
 	return false
 }
 
-// setHy2Obfs 开关 Gecko 混淆；开着的时候链接带上 obfs 参数。
-func setHy2Obfs(file string, on bool, password string) (string, error) {
+// hy2ObfsType 返回当前混淆类型（配置优先，其次链接）。
+func hy2ObfsType(n *node) string {
+	if typ, _ := hy2ObfsOf(n); typ != "" {
+		return typ
+	}
+	for _, line := range n.Links {
+		for _, t := range hy2ObfsTypes {
+			if strings.Contains(line, "obfs="+t) {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+// hy2ObfsPassword 读出现有的混淆密码，界面显示用。
+func hy2ObfsPassword(n *node) string {
+	_, pw := hy2ObfsOf(n)
+	return pw
+}
+
+// setHy2Obfs 开 / 换 / 关混淆：typ 为空 = 关；password 为空时随机生成。
+// 链接里的 mport 等参数原样保留。
+func setHy2Obfs(file, typ, password string) (string, error) {
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return "", err
@@ -579,41 +690,65 @@ func setHy2Obfs(file string, on bool, password string) (string, error) {
 	if ib == nil {
 		return "", fmt.Errorf("入站配置为空")
 	}
-	if !on {
+	urlFile := nodeURLFile(n)
+	if typ == "" {
 		delete(ib, "obfs")
 		if err := saveNodeDoc(file, doc); err != nil {
 			return "", err
 		}
-		urlFile := nodeURLFile(n)
 		if blob, err := os.ReadFile(urlFile); err == nil {
-			body := dropQueryParams(string(blob), "obfs", "obfs-password", "obfs-min", "obfs-max")
-			_ = writeFileAtomic(urlFile, []byte(body), 0644)
+			_ = writeFileAtomic(urlFile, []byte(rewriteHy2ObfsLink(string(blob), "", "")), 0644)
 		}
 		_ = rebuildSubFile()
 		_ = refreshUserSubs()
-		_ = applySingboxReload()
-		return "", nil
+		return "", applySingboxReload()
 	}
-	if password == "" {
-		password = randomAPIKey(20)
+	o, err := hy2ObfsConfig(typ, password)
+	if err != nil {
+		return "", err
 	}
-	ib["obfs"] = map[string]any{
-		"type": "gecko", "password": password,
-		"min_packet_size": 512, "max_packet_size": 1200,
-	}
+	password = str(o["password"])
+	ib["obfs"] = o
 	if err := saveNodeDoc(file, doc); err != nil {
 		return "", err
 	}
-	urlFile := nodeURLFile(n)
 	if blob, err := os.ReadFile(urlFile); err == nil {
-		body := dropQueryParams(string(blob), "obfs", "obfs-password", "obfs-min", "obfs-max")
-		body = addQueryParams(body, "obfs=gecko", "obfs-password="+password, "obfs-min=512", "obfs-max=1200")
-		_ = writeFileAtomic(urlFile, []byte(body), 0644)
+		_ = writeFileAtomic(urlFile, []byte(rewriteHy2ObfsLink(string(blob), typ, password)), 0644)
 	}
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
-	_ = applySingboxReload()
-	return password, nil
+	return password, applySingboxReload()
+}
+
+// rewriteHy2ObfsLink 换链接里的混淆参数；mport 挪到最后（与脚本顺序一致：…&obfs…&mport=…）。
+func rewriteHy2ObfsLink(text, typ, password string) string {
+	mport := ""
+	if m := regexp.MustCompile(`mport=[^&#\s]+`).FindString(text); m != "" {
+		mport = m
+	}
+	body := dropQueryParams(text, append(append([]string{}, hy2ObfsLinkKeys...), "mport")...)
+	var add []string
+	if typ != "" {
+		add = hy2ObfsLinkParams(typ, password)
+	}
+	if mport != "" {
+		add = append(add, mport)
+	}
+	if len(add) > 0 {
+		body = addQueryParams(body, add...)
+	}
+	return body
+}
+
+// splitLinkLines 把多行链接文本拆成非空行。
+func splitLinkLines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // dropQueryParams 去掉链接里的若干参数。
@@ -741,22 +876,6 @@ func deleteUserTrafficData(name string) error {
 	}
 	_ = os.Remove(filepath.Join(lp.LimitsDir, name+".json"))
 	return nil
-}
-
-// hy2ObfsPassword 读出现有的 Gecko 密码，界面显示用。
-func hy2ObfsPassword(n *node) string {
-	doc, err := readNodeDoc(n.File)
-	if err != nil {
-		return ""
-	}
-	ib := firstInbound(doc)
-	if ib == nil {
-		return ""
-	}
-	if o := obj(ib["obfs"]); o != nil && str(o["type"]) == "gecko" {
-		return str(o["password"])
-	}
-	return ""
 }
 
 // otherNodes 列出除 file 以外的入站（读不到就当没有）。

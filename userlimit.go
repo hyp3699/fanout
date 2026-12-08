@@ -468,7 +468,9 @@ func runSpeedSync() error {
 	if err := installSpeedHook(); err != nil {
 		return err
 	}
+	limiterMu.Lock()
 	out, err := exec.Command("python3", umSpeedSyncPy).CombinedOutput()
+	limiterMu.Unlock()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if lines := strings.Split(msg, "\n"); len(lines) > 3 {

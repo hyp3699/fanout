@@ -150,11 +150,22 @@ func (n *Native) apply(tunnels []*Tunnel) error {
 		n.discardChanges()
 		return err
 	}
+	// 限速出站的内部路由复制了分流规则：跟着新规则重建，删规则 / 停出口后
+	// 不留指向已删出口的悬空依赖（v1.5.39）
+	restoreLimiter, limChanged, lerr := syncLimiterFile(singbox.ConfDir)
 	rollback := func() {
 		if rerr := writeFanoutFiles(singbox.ConfDir, snap); rerr != nil {
 			log.Printf("回滚 sing-box 配置失败: %v", rerr)
 		}
+		restoreLimiter()
 		n.discardChanges()
+	}
+	if lerr != nil {
+		rollback()
+		return lerr
+	}
+	if limChanged {
+		unchanged = false
 	}
 
 	// 自己托管进程时，目录里没有入站就不必留着进程占资源

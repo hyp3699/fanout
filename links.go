@@ -532,9 +532,9 @@ func updateURLFilePort(path string, oldPort, newPort int) error {
 		// 只换 host:port 那段，别碰路径里同样出现的数字
 		if sl := splitShareLink(line); sl != nil && sl.Port == oldPort {
 			line = strings.Replace(line, ":"+op, ":"+np, 1)
-		} else {
-			line = strings.Replace(line, "mport="+op+",", "mport="+np+",", 1)
 		}
+		// hy2 端口跳跃的 mport 第一段是监听端口，也要跟着换
+		line = strings.Replace(line, "mport="+op+",", "mport="+np+",", 1)
 		lines = append(lines, line)
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)

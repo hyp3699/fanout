@@ -1,0 +1,194 @@
+package main
+
+// 限速出站（00-limiter.json）跟随分流规则重建。
+//
+// bandwidth-limiter 出站 limit-users 的内部 route 复制了配置目录里全部分流规则，
+// 规则里的 outbound（比如 fanout-exit-*）就成了它的依赖。以前只在改限速时由
+// speed_limit_sync.py 重新生成，删规则 / 停出口后 fanout-outbounds.json 里已经
+// 没有那个出口，00-limiter.json 却还引用着，sing-box check 报
+// "dependency[fanout-exit-xxx] not found for outbound[limit-users]"，改动整个被回滚。
+//
+// 现在每次写配置目录（Native.apply、saveNodeDoc、删入站）都在 check 之前按当前目录
+// 重建一遍，并且丢掉指向不存在出站的规则、final 不存在时退回 direct。
+// speed_limit_sync.py 做同样的事（systemd ExecReload 时跑），两边结果一致。
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const limiterTag = "limit-users"
+
+// limiterSpeedStore 非空时覆盖限速数据文件路径（测试用）；默认取布局里的 SpeedStore。
+var limiterSpeedStore = ""
+
+func limiterSpeedStorePath() string {
+	if limiterSpeedStore != "" {
+		return limiterSpeedStore
+	}
+	if p := panelPaths().SpeedStore; p != "" {
+		return p
+	}
+	return umSpeedStore
+}
+
+// limiterMu 串行化 00-limiter.json 的生成（Go 与 python 两条路径）。
+var limiterMu sync.Mutex
+
+// buildLimiterDoc 按配置目录（不含 00-limiter.json）和限速用户生成 00-limiter.json 的内容。
+// 没有限速用户时返回 nil（文件应当删除）。
+func buildLimiterDoc(confDir string, users map[string]map[string]any) map[string]any {
+	names := make([]string, 0, len(users))
+	for n, v := range users {
+		if v != nil && str(v["speed"]) != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+
+	files, _ := filepath.Glob(filepath.Join(confDir, "*.json"))
+	sort.Strings(files)
+	known := map[string]bool{}
+	directTag := ""
+	var rawRules []map[string]any
+	final := ""
+	for _, fn := range files {
+		if filepath.Base(fn) == limiterFile {
+			continue
+		}
+		var doc map[string]any
+		if readJSONFile(fn, &doc) != nil || doc == nil {
+			continue
+		}
+		for _, key := range []string{"outbounds", "endpoints"} {
+			list, _ := doc[key].([]any)
+			for _, o := range list {
+				m := obj(o)
+				if m == nil {
+					continue
+				}
+				tag := str(m["tag"])
+				if tag == "" || tag == limiterTag {
+					continue
+				}
+				known[tag] = true
+				if directTag == "" && str(m["type"]) == "direct" {
+					directTag = tag
+				}
+			}
+		}
+		route := obj(doc["route"])
+		if route == nil {
+			continue
+		}
+		rules, _ := route["rules"].([]any)
+		for _, r := range rules {
+			m := obj(r)
+			if m == nil || str(m["outbound"]) == limiterTag || str(m["action"]) == "sniff" {
+				continue
+			}
+			rawRules = append(rawRules, m)
+		}
+		if f := str(route["final"]); f != "" {
+			final = f
+		}
+	}
+	rules := []any{}
+	for _, m := range rawRules {
+		if ob := str(m["outbound"]); ob != "" && !known[ob] {
+			continue // 出口已不在目录里（停了 / 删了）：不留悬空依赖
+		}
+		rules = append(rules, m)
+	}
+	if final == "" || !known[final] {
+		final = directTag
+		if final == "" {
+			final = "direct"
+		}
+	}
+	lusers := make([]any, 0, len(names))
+	for _, n := range names {
+		mode := str(users[n]["mode"])
+		if mode == "" {
+			mode = "bidirectional"
+		}
+		lusers = append(lusers, map[string]any{
+			"name": n, "strategy": "global", "mode": mode, "speed": str(users[n]["speed"]),
+		})
+	}
+	return map[string]any{
+		"outbounds": []any{map[string]any{
+			"type": "bandwidth-limiter", "tag": limiterTag, "strategy": "users",
+			"users": lusers,
+			"route": map[string]any{"rules": rules, "final": final},
+		}},
+		"route": map[string]any{"rules": []any{
+			map[string]any{"auth_user": toAnySlice(names), "action": "sniff"},
+			map[string]any{"auth_user": toAnySlice(names), "outbound": limiterTag},
+		}},
+	}
+}
+
+// loadLimiterUsers 读限速数据。
+// 文件不存在算没有限速用户；存在但读不了（权限、半截文件）返回 ok=false，调用方不动限速文件。
+func loadLimiterUsers() (map[string]map[string]any, bool) {
+	var raw struct {
+		Users map[string]map[string]any `json:"users"`
+	}
+	store := limiterSpeedStorePath()
+	if _, err := os.Stat(store); os.IsNotExist(err) {
+		return nil, true
+	}
+	if err := readJSONFile(store, &raw); err != nil {
+		return nil, false
+	}
+	return raw.Users, true
+}
+
+// syncLimiterFile 按当前配置目录重建 00-limiter.json，返回把它恢复原样的函数。
+// 没有限速用户也没有旧文件时什么都不做。
+func syncLimiterFile(confDir string) (restore func(), changed bool, err error) {
+	limiterMu.Lock()
+	defer limiterMu.Unlock()
+	path := filepath.Join(confDir, limiterFile)
+	old, rerr := os.ReadFile(path)
+	had := rerr == nil
+	restore = func() {
+		limiterMu.Lock()
+		defer limiterMu.Unlock()
+		if had {
+			_ = writeFileAtomic(path, old, 0600)
+		} else {
+			_ = os.Remove(path)
+		}
+	}
+	users, ok := loadLimiterUsers()
+	if !ok {
+		return restore, false, nil
+	}
+	doc := buildLimiterDoc(confDir, users)
+	if doc == nil {
+		if had {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return restore, false, err
+			}
+		}
+		return restore, had, nil
+	}
+	blob, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return restore, false, err
+	}
+	blob = append(blob, '\n')
+	if had && strings.TrimSpace(string(old)) == strings.TrimSpace(string(blob)) {
+		return restore, false, nil
+	}
+	return restore, true, writeFileAtomic(path, blob, 0600)
+}
