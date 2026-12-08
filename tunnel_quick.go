@@ -125,6 +125,9 @@ func quickInboundForUnit(unit string) string {
 	if err != nil {
 		return ""
 	}
+	// 先找绑定，再找默认名：切换不重启隧道后，旧 kind-number 上可能又建了
+	// 同名的新入站，默认名会撞上，绑定关系优先。
+	fallback := ""
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !knownNodeFile(name) {
@@ -134,11 +137,37 @@ func quickInboundForUnit(unit string) string {
 		if !ok {
 			continue
 		}
-		if quickBoundUnit(kind, number) == unit || quickUnitName(kind, number) == unit {
+		if quickBoundUnit(kind, number) == unit {
 			return name
 		}
+		if fallback == "" && quickBoundUnit(kind, number) == "" && quickUnitName(kind, number) == unit {
+			fallback = name
+		}
+	}
+	return fallback
+}
+
+// quickUnitOwnedBy 返回真正服务 file 这条入站的单元名；单元属于别的入站
+// （切换协议后留在旧 kind-number 上）时返回 ""。
+func quickUnitOwnedBy(file string, kind string, number int) string {
+	if u := quickBoundUnit(kind, number); u != "" {
+		return u
+	}
+	def := quickUnitName(kind, number)
+	if quickUnitExists(def) && quickInboundForUnit(def) == file {
+		return def
 	}
 	return ""
+}
+
+// quickUnitTaken 判断 kind-number 的默认单元名是否已被别的入站占用。
+func quickUnitTaken(kind string, number int) bool {
+	def := quickUnitName(kind, number)
+	if !quickUnitExists(def) {
+		return false
+	}
+	owner := quickInboundForUnit(def)
+	return owner != "" && owner != fmt.Sprintf("%s-%d.json", kind, number)
 }
 
 // quickUnitURLPort 读单元文件里的 --url 端口（quickStart 幂等判断用）：

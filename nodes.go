@@ -592,9 +592,15 @@ func pathExists(p string) bool {
 func nextNodeNumber(kind string) int {
 	lp := panelPaths()
 	for i := 1; i < 1000; i++ {
-		if !pathExists(filepath.Join(lp.ConfDir, fmt.Sprintf("%s-%d.json", kind, i))) {
-			return i
+		if pathExists(filepath.Join(lp.ConfDir, fmt.Sprintf("%s-%d.json", kind, i))) {
+			continue
 		}
+		// 这个编号的临时隧道单元还在服务别的入站（切换协议后留在旧名上），
+		// 不能复用，否则新入站删除/切换时会连带拆掉那条隧道。
+		if quickUnitTaken(kind, i) {
+			continue
+		}
+		return i
 	}
 	return 0
 }

@@ -53,18 +53,24 @@ func deleteNode(file string, removeCDN bool) error {
 		return err
 	}
 	// 临时隧道服务先拆掉，否则 systemd 会一直拉起一个指向已删入站的 cloudflared
-	if n.Quick || quickUnitExists(quickUnitName(n.Kind, n.Number)) {
-		quickRemove(n.Kind, n.Number)
+	// 只拆真正属于这条入站的隧道单元：切换协议后旧 kind-number 上的单元
+	// 还在服务别的入站，按默认名拆会把那条一起断掉。
+	if unit := quickUnitOwnedBy(file, n.Kind, n.Number); unit != "" {
+		quickRemoveUnit(unit)
 	}
+	_ = os.Remove(quickDedicatedPath(n.Kind, n.Number))
+	others := otherNodes(file)
 	if n.Kind == "hysteria2" {
 		removeHy2HopRules(n.Number)
 	}
-	if n.Port > 0 && n.Port != 443 {
+	if n.Port > 0 && n.Port != 443 && !portUsedBy(others, n.Port) {
 		purgePortRules(n.Port)
 	}
-	// 入站里全部用户的流量/限速/v2ray 数据都要清，不只首用户
-	// （与脚本 delete_inbound 的 P1-10 做法一致）。
+	// 只清别的入站里没有的用户；占位用户不动（与脚本 delete_inbound 一致）。
 	for _, u := range n.Users {
+		if u.Name == "" || u.Name == placeholderUser || userUsedBy(others, u.Name) {
+			continue
+		}
 		_ = resetV2RayUserStats(u.Name)
 		_ = removeV2RayUser(u.Name)
 		_ = deleteUserTrafficData(u.Name)
@@ -751,4 +757,39 @@ func hy2ObfsPassword(n *node) string {
 		return str(o["password"])
 	}
 	return ""
+}
+
+// otherNodes 列出除 file 以外的入站（读不到就当没有）。
+func otherNodes(file string) []*node {
+	all, err := listNodes()
+	if err != nil {
+		return nil
+	}
+	out := make([]*node, 0, len(all))
+	for _, x := range all {
+		if x != nil && x.File != file {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func portUsedBy(nodes []*node, port int) bool {
+	for _, x := range nodes {
+		if x.Port == port {
+			return true
+		}
+	}
+	return false
+}
+
+func userUsedBy(nodes []*node, name string) bool {
+	for _, x := range nodes {
+		for _, u := range x.Users {
+			if u.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
