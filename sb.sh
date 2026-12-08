@@ -275,7 +275,7 @@ get_realip() {
         return 1
     fi
     if curl -4 -sL --connect-timeout 3 --max-time 5 \
-        http://ipinfo.io/org 2>/dev/null |
+        https://ipinfo.io/org 2>/dev/null |
         grep -qE 'Cloudflare|UnReal|AEZA|Andrei'; then
         v6=$(curl -6 -sL --connect-timeout 3 --max-time 5 \
             ip.sb 2>/dev/null)
@@ -2135,7 +2135,11 @@ run_ip_ssl_task() {
     local acme_cmd="$HOME/.acme.sh/acme.sh"
     if [[ ! -f "$acme_cmd" ]]; then
         skyblue "正在安装 acme.sh..."
-        curl -fsSL "https://get.acme.sh" | sh -s email="cert_${RANDOM}@gmail.com" >/dev/null 2>&1
+        local acme_install_tmp
+        acme_install_tmp=$(mktemp)
+        chmod 600 "$acme_install_tmp"
+        curl -fsSL "https://get.acme.sh" -o "$acme_install_tmp" >/dev/null 2>&1 && bash -s email="cert_${RANDOM}@gmail.com" < "$acme_install_tmp" >/dev/null 2>&1
+        rm -f "$acme_install_tmp"
         if [[ ! -f "$acme_cmd" ]]; then
             manage_packages "install" "git"
             rm -rf "$HOME/acme_git_tmp"
@@ -2510,10 +2514,13 @@ issue_cf_dns_cert() {
     if [[ ! -f "$acme_cmd" ]]; then
         skyblue "正在安装 acme.sh..."
         rm -rf "$HOME/.acme.sh"
+        local acme_install_tmp
+        acme_install_tmp=$(mktemp)
+        chmod 600 "$acme_install_tmp"
         curl -fsSL https://get.acme.sh \
-            -o /tmp/acme_install.sh
-        chmod +x /tmp/acme_install.sh
-        bash /tmp/acme_install.sh
+            -o "$acme_install_tmp"
+        bash "$acme_install_tmp"
+        rm -f "$acme_install_tmp"
         if [[ ! -f "$acme_cmd" ]]; then
             red "acme.sh 安装失败！"
             return 1
@@ -3086,7 +3093,10 @@ install_singbox() {
         's390x') ARCH='s390x' ;;
         *) red "不支持的架构: ${ARCH_RAW}"; exit 1 ;;
     esac
-    [ ! -d "${work_dir}" ] && mkdir -p "${work_dir}" && chmod 777 "${work_dir}" && mkdir -p "${conf_dir}"
+    [ ! -d "${work_dir}" ] && mkdir -p "${work_dir}" && chmod 700 "${work_dir}" && mkdir -p "${conf_dir}"
+    # S6 迁移：已装好的实例收紧旧权限（目录 700、私钥 600）
+    chmod 700 "${work_dir}" 2>/dev/null
+    [ -f "${work_dir}/private.key" ] && chmod 600 "${work_dir}/private.key" 2>/dev/null
     # 下载sing-box,cloudflared
     latest_tag=$(curl -fsSL \
     "https://api.github.com/repos/hyp3699/sssssssssssiiii/releases" |
@@ -3110,6 +3120,7 @@ curl -fSL -o "${work_dir}/${TAR}" "$URL" && tar -xzf "${work_dir}/${TAR}" -C "${
     # 放行端口
     allow_port $nginx_port/tcp $tuic_port/udp > /dev/null 2>&1
     openssl ecparam -genkey -name prime256v1 -out "${work_dir}/private.key"
+    chmod 600 "${work_dir}/private.key"
     openssl req -new -x509 -days 3650 -key "${work_dir}/private.key" -out "${work_dir}/cert.pem" -subj "/CN=bing.com"
     fingerprint=$(openssl x509 -noout -fingerprint -sha256 -in "${work_dir}/cert.pem" | cut -d'=' -f2 | sed 's/:/%3A/g')
 
@@ -3228,7 +3239,9 @@ EOF
       {"tag":"telegram","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/telegram.srs"},
       {"tag":"youtube","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/youtube.srs"}
     ],
-    "rules": [],
+    "rules": [
+      {"ip_cidr": ["127.0.0.0/8", "::1/128"], "action": "reject"}
+    ],
     "final": "direct"
   }
 }
@@ -4679,7 +4692,9 @@ EOF
 
 update_sub_file() {
     local url_file
-    local tmp_file="/tmp/sing-box-sub.txt"
+    local tmp_file
+    tmp_file=$(mktemp)
+    chmod 600 "$tmp_file"
     mkdir -p "$URL_DIR"
     : > "$tmp_file"
     shopt -s nullglob
@@ -10676,7 +10691,7 @@ vps_s() {
     mem_info=$(free -b | awk 'NR==2{printf "%.2f/%.2f MB (%.2f%%)", $3/1024/1024, $2/1024/1024, $3*100/$2}')
     disk_info=$(df -h | awk '$NF=="/"{printf "%d/%dGB (%s)", $3,$2,$5}')
     
-    ip_api_res=$(curl -s --max-time 5 http://ip-api.com/json/?fields=status,country,city,isp)
+    ip_api_res=$(curl -s --max-time 5 https://ip-api.com/json/?fields=status,country,city,isp)
     if echo "$ip_api_res" | grep -q '"success"'; then
         country=$(echo "$ip_api_res" | awk -F'"country":"' '{print $2}' | awk -F'"' '{print $1}')
         city=$(echo "$ip_api_res" | awk -F'"city":"' '{print $2}' | awk -F'"' '{print $1}')
@@ -10815,23 +10830,29 @@ manage_singbox() {
              fi
               ;;
 		4)
+           cf_tmp=$(mktemp)
            jq '.inbounds[] |= if .type == "cloudflared" then .edge_ip_version = 0 else . end' \
-           /etc/sing-box/conf/cloudflared.json > /tmp/cloudflared.json &&
-           mv /tmp/cloudflared.json /etc/sing-box/conf/cloudflared.json
+           /etc/sing-box/conf/cloudflared.json > "$cf_tmp" &&
+           mv "$cf_tmp" /etc/sing-box/conf/cloudflared.json
+           rm -f "$cf_tmp" 2>/dev/null
            systemctl reload sing-box
            green "隧道连接 IP 已切换为：自动"
            ;;
 5)
+    cf_tmp=$(mktemp)
     jq '.inbounds[] |= if .type == "cloudflared" then .edge_ip_version = 4 else . end' \
-        /etc/sing-box/conf/cloudflared.json > /tmp/cloudflared.json &&
-    mv /tmp/cloudflared.json /etc/sing-box/conf/cloudflared.json
+        /etc/sing-box/conf/cloudflared.json > "$cf_tmp" &&
+    mv "$cf_tmp" /etc/sing-box/conf/cloudflared.json
+    rm -f "$cf_tmp" 2>/dev/null
     systemctl reload sing-box
     green "隧道连接 IP 已切换为：仅IPv4"
     ;;
 6)
+    cf_tmp=$(mktemp)
     jq '.inbounds[] |= if .type == "cloudflared" then .edge_ip_version = 6 else . end' \
-        /etc/sing-box/conf/cloudflared.json > /tmp/cloudflared.json &&
-    mv /tmp/cloudflared.json /etc/sing-box/conf/cloudflared.json
+        /etc/sing-box/conf/cloudflared.json > "$cf_tmp" &&
+    mv "$cf_tmp" /etc/sing-box/conf/cloudflared.json
+    rm -f "$cf_tmp" 2>/dev/null
     systemctl reload sing-box
     green "隧道连接 IP 已切换为：仅IPv6"
     ;;
@@ -11609,6 +11630,10 @@ set_global_outbound() {
     "final": "${selected_out}",
     "rules": [
       {
+        "ip_cidr": ["127.0.0.0/8", "::1/128"],
+        "action": "reject"
+      },
+      {
         "ip_is_private": true,
         "outbound": "direct"
       }
@@ -11653,7 +11678,9 @@ restore_direct_outbound() {
       {"tag":"youtube","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/youtube.srs","download_detour":"direct"},
       {"tag":"netflix","type":"remote","format":"binary","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo-lite/geosite/netflix.srs","download_detour":"direct"}
     ],
-    "rules": [],
+    "rules": [
+      {"ip_cidr": ["127.0.0.0/8", "::1/128"], "action": "reject"}
+    ],
     "final": "direct"
   }
 }
