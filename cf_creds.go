@@ -391,25 +391,6 @@ func resolveRenewCreds(domain, credID string) (*cfCreds, string, string, error) 
 	return nil, "", "", fmt.Errorf("先选一个凭证")
 }
 
-// withNamedCred 在 fn 执行期间临时使用指定的已存凭证（不删 acme.sh 的保存，
-// 因为是持久凭证，与一次性凭证的 scrub 行为不同）。
-func withNamedCred(creds *cfCreds, fn func() error) error {
-	if creds == nil {
-		return fn()
-	}
-	cfTempMu.Lock()
-	defer cfTempMu.Unlock()
-	cfTempRW.Lock()
-	cfTemp = creds
-	cfTempRW.Unlock()
-	defer func() {
-		cfTempRW.Lock()
-		cfTemp = nil
-		cfTempRW.Unlock()
-	}()
-	return fn()
-}
-
 // scrubNamedCredSecrets 把所有已存命名凭证的凭证值从字符串里替换成 ***（防进日志/返回）。
 func scrubNamedCredSecrets(s string) string {
 	if s == "" {

@@ -179,9 +179,25 @@ func nginxTestLayout(t *testing.T, lp panelLayout, fake *fakeExec) (srcPath, key
 	if err := os.WriteFile(osPath, []byte("ID=debian\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// 仓库索引默认读不到（404），检查更新退回 apt-cache policy；
+	// 正在跑的 nginx 默认是新二进制。
+	repo := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(repo.Close)
+	oldRepo, oldExe := nginxRepoBaseURL, nginxRunningExe
+	nginxRepoBaseURL = repo.URL
+	nginxRunningExe = func() (string, error) { return "/usr/sbin/nginx", nil }
+	t.Cleanup(func() { nginxRepoBaseURL, nginxRunningExe = oldRepo, oldExe })
 	_ = lp
 	_ = fake
 	return srcPath, keyPath, confPath, osPath
+}
+
+// stubHasCmd 让 hasCmd 不依赖本机有没有 systemctl。
+func stubHasCmd(t *testing.T, ok bool) {
+	t.Helper()
+	old := hasCmd
+	hasCmd = func(string) bool { return ok }
+	t.Cleanup(func() { hasCmd = old })
 }
 
 func TestCheckNginxUpdate(t *testing.T) {
@@ -273,7 +289,7 @@ func TestEnsureNginxMainlineSourceSetup(t *testing.T) {
 	if string(kb) != "DEARMORED-KEY" {
 		t.Errorf("密钥文件内容不对，实际 %q", kb)
 	}
-	if !fake.has("apt install -y curl gnupg2 ca-certificates lsb-release debian-archive-keyring") {
+	if !fake.has("apt install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold curl gnupg2 ca-certificates lsb-release debian-archive-keyring") {
 		t.Error("配源时应先装脚本同款依赖")
 	}
 	// 第二次调应直接跳过，不再装依赖
@@ -290,6 +306,7 @@ func TestEnsureNginxMainlineSourceSetup(t *testing.T) {
 func TestApplyNginxUpdate(t *testing.T) {
 	lp, fake := setupPanel(t)
 	_, _, confPath, _ := nginxTestLayout(t, lp, fake)
+	stubHasCmd(t, true)
 	fake.out["nginx -v"] = "nginx version: nginx/1.27.4\n"
 	fake.out["apt-cache policy nginx"] = "nginx:\n  Installed: 1.22.1-9\n  Candidate: 1.27.4-1~bookworm\n"
 	fake.out["nginx -t"] = "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful\n"
@@ -308,8 +325,8 @@ func TestApplyNginxUpdate(t *testing.T) {
 	if j.Latest != "1.27.4-1~bookworm" {
 		t.Errorf("作业应记下目标版本，实际 %q", j.Latest)
 	}
-	if !fake.has("apt install -y --only-upgrade nginx") {
-		t.Error("升级应用脚本同款命令：apt install -y --only-upgrade nginx")
+	if !fake.has("apt install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --only-upgrade nginx") {
+		t.Errorf("升级应带 --force-confold 跑 apt install --only-upgrade nginx，实际 %v", fake.calls)
 	}
 	if !fake.has("systemctl reload nginx") {
 		t.Error("升级后应用 systemctl reload nginx")

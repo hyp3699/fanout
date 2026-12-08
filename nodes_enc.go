@@ -75,6 +75,67 @@ func encClientKeyFromDecryption(decryption string) (string, error) {
 	return "", fmt.Errorf("VLESS 加密密钥里没有可用的密钥")
 }
 
+// ---- 客户端密钥标记文件（与 sing-box-08.sh 共用） ----
+//
+// 文件：配置目录里与入站同名的 <类型>-<编号>.enc（如 /etc/sing-box/conf/vless-ws-1.enc），
+// 权限 0600，内容一行：客户端 encryption 串（mlkem768x25519plus.<mode>.1rtt.<公钥>）。
+// 只存客户端公钥串，绝不存 decryption（服务端私钥）。脚本重建链接时读它；
+// 面板自己仍以 decryption 推导为准，推导不出来时才读它。
+
+// encMarkerPath 是入站文件对应的 .enc 标记文件路径。
+func encMarkerPath(file string) string {
+	return filepath.Join(panelPaths().ConfDir, strings.TrimSuffix(filepath.Base(file), ".json")+".enc")
+}
+
+// validClientEnc 判断是不是客户端 encryption 串（不能等于服务端 decryption）。
+func validClientEnc(v, dec string) bool {
+	if !strings.HasPrefix(v, vlessEncPrefix+".") || v == dec {
+		return false
+	}
+	parts := strings.Split(v, ".")
+	return len(parts) >= 4 && (parts[2] == "1rtt" || parts[2] == "0rtt")
+}
+
+// readEncMarker 读 .enc 标记里的客户端密钥；不合法返回空。
+func readEncMarker(file, dec string) string {
+	blob, err := os.ReadFile(encMarkerPath(file))
+	if err != nil {
+		return ""
+	}
+	v := strings.TrimSpace(strings.SplitN(string(blob), "\n", 2)[0])
+	if !validClientEnc(v, dec) {
+		return ""
+	}
+	return v
+}
+
+// removeEncMarker 删掉入站的 .enc 标记。
+func removeEncMarker(file string) {
+	if validNodeFile(filepath.Base(file)) {
+		_ = os.Remove(encMarkerPath(file))
+	}
+}
+
+// syncEncMarker 按入站当前配置写/删 .enc 标记：开了加密且推导得出客户端
+// 密钥就写，关了就删；推导不出来时不动已有的标记。
+func syncEncMarker(file string) {
+	if !validNodeFile(filepath.Base(file)) {
+		return
+	}
+	n, _, err := loadNode(file)
+	if err != nil || n == nil {
+		return
+	}
+	if !n.EncOn {
+		removeEncMarker(file)
+		return
+	}
+	if !validClientEnc(n.encKey, "") {
+		return
+	}
+	_ = writeFileAtomic(encMarkerPath(file), []byte(n.encKey+"\n"), 0600)
+}
+
 // vlessEncParam 是 vless:// 链接里的 encryption 参数：开了就带客户端密钥，否则 none。
 func vlessEncParam(n *node) string {
 	if n != nil && n.EncOn && n.encKey != "" {
@@ -111,6 +172,7 @@ func setNodeEnc(file string, on bool) error {
 	if err := saveNodeDoc(file, doc); err != nil {
 		return err
 	}
+	syncEncMarker(file)
 	// 链接文件里的 vless 链接跟着换 encryption 参数（直连、CDN、隧道链接都在这一个文件里），
 	// 顺手把 WS 路径改成配置里的真实路径（老脚本留下的链接文件 path 还是写死的旧值）。
 	urlFile := nodeURLFile(n)

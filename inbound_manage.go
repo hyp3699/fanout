@@ -343,9 +343,9 @@ func handleNodeCDN(w http.ResponseWriter, r *http.Request) {
 	switch body.Action {
 	case "enable":
 		var domain, link string
-		err := withCFOnce(body.cfOnce, func() error {
+		err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
 			var e error
-			domain, link, e = enableCDN(body.File, body.Zone, body.Prefix)
+			domain, link, e = enableCDN(cr, body.File, body.Zone, body.Prefix)
 			return e
 		})
 		recordOp("开启 CDN", body.File+" "+domain, err)
@@ -359,7 +359,7 @@ func handleNodeCDN(w http.ResponseWriter, r *http.Request) {
 		}
 		c.ok(resp)
 	case "disable":
-		err := withCFOnce(body.cfOnce, func() error { return disableCDN(body.File, body.Domain) })
+		err := withCFOnce(body.cfOnce, func(cr *cfCreds) error { return disableCDN(cr, body.File, body.Domain) })
 		recordOp("关闭 CDN", body.File+" "+body.Domain, err)
 		if err != nil {
 			c.failNode(err)
@@ -387,9 +387,9 @@ func handleNodeTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var host, link string
-	err := withCFOnce(body.cfOnce, func() error {
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
 		var e error
-		host, link, e = enableFixedTunnel(body.File, body.Zone, body.Prefix)
+		host, link, e = enableFixedTunnel(cr, body.File, body.Zone, body.Prefix)
 		return e
 	})
 	recordOp("开启固定隧道", body.File+" "+host, err)

@@ -22,8 +22,8 @@ func TestCDNTunnelCredIDUsesNamedCred(t *testing.T) {
 		t.Fatal(err)
 	}
 	// withCFOnce + cred_id：期间 cfCall 用的必须是备用的 Token
-	err = withCFOnce(cfOnce{CredID: p2.ID}, func() error {
-		_, err := cfCall("GET", "/zones?per_page=1", nil)
+	err = withCFOnce(cfOnce{CredID: p2.ID}, func(cr *cfCreds) error {
+		_, err := cfCall(cr, "GET", "/zones?per_page=1", nil)
 		return err
 	})
 	if err != nil {
@@ -33,7 +33,7 @@ func TestCDNTunnelCredIDUsesNamedCred(t *testing.T) {
 		t.Errorf("应使用备用凭证的 Token，实际 Authorization=%q", mock.lastAuth)
 	}
 	// 不存在的 cred_id 报错，不静默回落
-	if err := withCFOnce(cfOnce{CredID: "no-such-id"}, func() error { return nil }); err == nil || !strings.Contains(err.Error(), "凭证不存在") {
+	if err := withCFOnce(cfOnce{CredID: "no-such-id"}, func(cr *cfCreds) error { return nil }); err == nil || !strings.Contains(err.Error(), "凭证不存在") {
 		t.Errorf("不存在的 cred_id 应报错，实际 %v", err)
 	}
 	// handler 层：/api/cf/zones 带 cred_id 能列出域名

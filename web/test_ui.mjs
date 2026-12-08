@@ -1624,6 +1624,46 @@ el('#cfmORFBZone').value = 'example.com';
 await ctx.cfmLoadOriginListFB();
 await flush(20);
 assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '回退后按域名能拉到规则');
+// v1.5.37：删回源规则带上域名与规则 id，后端核对一致才删。
+{
+  const realFetchV1537 = ctx.fetch;
+  const sent = {};
+  ctx.fetch = async (url, opts) => {
+    if (opts && opts.body) sent[url] = JSON.parse(opts.body);
+    if (url === 'api/cf/manage/tunnel-delete') {
+      const b = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => (b.force ? {} : { error: '本机 cloudflared 正在用这个隧道' }) };
+    }
+    return realFetchV1537(url, opts);
+  };
+  responses['api/cf/manage/origin-delete'] = { domain: 'cdn.example.com' };
+  const delP = ctx.cfmDeleteOriginRule('example.com', '0', 'cdn.example.com', null, 'rule-abc');
+  ctx.cfDone(true);
+  await delP;
+  await flush(20);
+  const ob = sent['api/cf/manage/origin-delete'] || {};
+  assert(ob.domain === 'cdn.example.com' && ob.rule_id === 'rule-abc' && ob.index === 0, '删回源规则请求带域名与规则 id');
+  // 删本机正在用的隧道：先报在用，确认后带 force 再删。
+  {
+    const p = ctx.cfmDeleteTunnel('11111111-1111-1111-1111-111111111111', '本机隧道');
+    ctx.cfDone(true);
+    await flush(20);
+    ctx.cfDone(true);
+    await p;
+    await flush(20);
+  }
+  assert((sent['api/cf/manage/tunnel-delete'] || {}).force === true, '本机在用的隧道确认后带 force 重删');
+  assert(el('#toast').textContent.includes('Tunnel 已删除'), '确认后隧道删除成功');
+  // 切凭证后，旧凭证发出、晚回来的响应丢掉。
+  const staleP = ctx.cfmPost('api/cf/manage/tunnels', { cred_id: 'c1' });
+  el('#cfmCred').value = 'c1';
+  el('#cfmCred').onchange();
+  assert((await staleP) === null, '切凭证前发出的请求晚回来时丢弃');
+  const freshR = await ctx.cfmPost('api/cf/manage/tunnels', { cred_id: 'c1' });
+  assert(freshR && !freshR.error, '切凭证后新发的请求照常返回');
+  ctx.fetch = realFetchV1537;
+  await flush(20);
+}
 // 无已保存凭证时打开弹窗：只提示先去设置凭证。
 responses['api/cf/creds'] = { creds: [] };
 await ctx.openCFManage();

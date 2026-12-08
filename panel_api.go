@@ -173,7 +173,7 @@ func handleCerts(w http.ResponseWriter, r *http.Request) {
 		}
 		if first := firstNamedCredPublic(); first != nil {
 			out["cf_hint"] = first.Hint
-			if zones, err := cfZones(); err == nil {
+			if zones, err := cfZones(firstNamedCred()); err == nil {
 				out["zones"] = zones
 			} else {
 				out["zones_error"] = safeErrText(err.Error())
@@ -204,9 +204,9 @@ func handleCertIssue(w http.ResponseWriter, r *http.Request) {
 	defer certIssueMu.Unlock()
 	var item *certItem
 	var logs string
-	err := withCFOnce(spec.cfOnce, func() error {
+	err := withCFOnce(spec.cfOnce, func(cr *cfCreds) error {
 		var e error
-		item, logs, e = issueCert(spec)
+		item, logs, e = issueCert(cr, spec)
 		return e
 	})
 	recordOp("申请证书", func() string {
@@ -361,11 +361,11 @@ func handleCFZonesOnce(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var zones any
-	err := withCFOnce(body, func() error {
-		if e := cfVerify(); e != nil {
+	err := withCFOnce(body, func(cr *cfCreds) error {
+		if e := cfVerify(cr); e != nil {
 			return e
 		}
-		z, e := cfZones()
+		z, e := cfZones(cr)
 		zones = z
 		return e
 	})
@@ -390,19 +390,20 @@ func handleCFStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out["kind"] = first.Kind
 	out["hint"] = first.Hint
-	if err := cfVerify(); err != nil {
+	cr := firstNamedCred()
+	if err := cfVerify(cr); err != nil {
 		out["valid"] = false
 		out["error"] = safeErrText(err.Error())
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	out["valid"] = true
-	if zones, err := cfZones(); err == nil {
+	if zones, err := cfZones(cr); err == nil {
 		out["zones"] = zones
 	}
-	if acct, err := cfAccountID(); err == nil {
+	if acct, err := cfAccountID(cr); err == nil {
 		out["account"] = acct
-		if tunnels, err := cfListTunnels(acct); err == nil {
+		if tunnels, err := cfListTunnels(cr, acct); err == nil {
 			var brief []map[string]any
 			for _, t := range tunnels {
 				brief = append(brief, map[string]any{

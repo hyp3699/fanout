@@ -326,8 +326,14 @@ func quickSyncWatchdog() {
 			if !quickUnitEnabled(unit) {
 				_, _ = adminExec("systemctl", "enable", unit)
 			}
-			if out, err := adminExec("systemctl", "is-active", unit); err != nil || strings.TrimSpace(out) != "active" {
-				_, _ = adminExec("systemctl", "restart", unit)
+			// activating（正在起，ExecStartPost 等域名中）不打断；其余非 active 的
+			// 用 --no-block 排队重启，不在这里同步等（崩溃循环的隧道会把启停
+			// 别的隧道的请求拖很久）。
+			out, _ := adminExec("systemctl", "is-active", unit)
+			switch strings.TrimSpace(out) {
+			case "active", "activating", "reloading":
+			default:
+				_, _ = adminExec("systemctl", "restart", "--no-block", unit)
 			}
 		}
 	}
@@ -1049,6 +1055,8 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		return nil, fmt.Errorf("正在切换协议，请稍候再试")
 	}
 	defer quickSwitchMu.Unlock()
+	confMu.Lock()
+	defer confMu.Unlock()
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return nil, err
@@ -1162,8 +1170,10 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		quickRemoveUnit(quickUnitName(target, number))
 		_ = os.Remove(quickDedicatedPath(target, number))
 		_ = os.Remove(filepath.Join(lp.ConfDir, newFile))
+		removeEncMarker(newFile)
 		if oldConf != nil {
 			_ = writeFileAtomic(filepath.Join(lp.ConfDir, file), oldConf, 0600)
+			syncEncMarker(file)
 		}
 		if oldURL != nil {
 			_ = writeFileAtomic(nodeURLFile(n), oldURL, 0644)
@@ -1208,6 +1218,8 @@ func quickSwitchProtocol(file, target string) (*node, error) {
 		_ = writeFileAtomic(quickDedicatedPath(target, number), nil, 0644)
 	}
 	_ = os.Remove(filepath.Join(lp.ConfDir, file))
+	removeEncMarker(file)
+	syncEncMarker(newFile)
 	_ = os.Remove(nodeURLFile(n))
 	_ = os.MkdirAll(lp.QuickDir, 0755)
 	_ = writeFileAtomic(filepath.Join(lp.URLDir, fmt.Sprintf("%s-%d.txt", target, number)), nil, 0644)
@@ -1441,7 +1453,7 @@ func quickTunnelProbe(domain string) bool {
 
 // enableCDN 给 WS / XHTTP 类入站开 Cloudflare CDN（脚本 enable_ws_cdn）。
 // 返回 CDN 域名与写进链接的节点。
-func enableCDN(file, zoneName, prefix string) (string, string, error) {
+func enableCDN(cr *cfCreds, file, zoneName, prefix string) (string, string, error) {
 	n, _, err := loadNode(file)
 	if err != nil {
 		return "", "", err
@@ -1454,10 +1466,10 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 	if n.Path == "" {
 		return "", "", fmt.Errorf("入站没有 WS/XHTTP 路径")
 	}
-	if loadCFCreds() == nil && !hasNamedCred() {
+	if cr == nil {
 		return "", "", fmt.Errorf("先配置 Cloudflare 凭证")
 	}
-	zone, err := cfFindZone(zoneName)
+	zone, err := cfFindZone(cr, zoneName)
 	if err != nil {
 		return "", "", err
 	}
@@ -1474,18 +1486,22 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 	if ip == "" {
 		return "", "", fmt.Errorf("拿不到本机公网 IP，无法配 DNS")
 	}
+	// 回源规则满了就什么都不动，不替别的节点删规则
+	if err := cfCheckOriginRoom(cr, zone.ID, domain); err != nil {
+		return "", "", err
+	}
 	var steps []string
-	if err := cfUpsertDNS(zone.ID, domain, ip, true); err != nil {
+	if err := cfUpsertDNS(cr, zone.ID, domain, ip, true); err != nil {
 		steps = append(steps, "DNS 失败："+err.Error())
 	}
 	mode := "flexible"
 	if n.TLS {
 		mode = "full"
 	}
-	if err := cfSetSSL(zone.ID, mode); err != nil {
+	if err := cfSetSSL(cr, zone.ID, mode); err != nil {
 		steps = append(steps, "SSL 失败："+err.Error())
 	}
-	if err := cfSetOriginPort(zone.ID, domain, n.Port); err != nil {
+	if err := cfSetOriginPort(cr, zone.ID, domain, n.Port); err != nil {
 		steps = append(steps, "回源规则失败："+err.Error())
 	}
 
@@ -1557,7 +1573,7 @@ func enableCDN(file, zoneName, prefix string) (string, string, error) {
 }
 
 // disableCDN 删掉某个 CDN 域名的回源规则与 DNS，并从链接里去掉。
-func disableCDN(file, domain string) error {
+func disableCDN(cr *cfCreds, file, domain string) error {
 	n, _, err := loadNode(file)
 	if err != nil {
 		return err
@@ -1565,7 +1581,7 @@ func disableCDN(file, domain string) error {
 	if !validDomain(domain) {
 		return fmt.Errorf("域名无效")
 	}
-	if err := cfDeleteCDN(domain); err != nil {
+	if err := cfDeleteCDN(cr, domain); err != nil {
 		return err
 	}
 	urlFile := nodeURLFile(n)
@@ -1589,7 +1605,7 @@ func disableCDN(file, domain string) error {
 }
 
 // enableFixedTunnel 给 WS / XHTTP 类入站加一条固定隧道路由（脚本 enable_ws_argo）。
-func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
+func enableFixedTunnel(cr *cfCreds, file, zoneName, prefix string) (string, string, error) {
 	n, _, err := loadNode(file)
 	if err != nil {
 		return "", "", err
@@ -1606,7 +1622,7 @@ func enableFixedTunnel(file, zoneName, prefix string) (string, string, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	_, hostname, err := cfSetupTunnel([]tunnelRoute{{Path: path, Port: n.Port, HTTPS: n.TLS}}, zoneName, prefix)
+	_, hostname, err := cfSetupTunnel(cr, []tunnelRoute{{Path: path, Port: n.Port, HTTPS: n.TLS}}, zoneName, prefix)
 	if err != nil {
 		return "", "", err
 	}

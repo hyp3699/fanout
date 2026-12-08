@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,12 +39,14 @@ type cfCreds struct {
 
 // ---- 一次性凭证：开 CDN / 开隧道 / 申请证书时可以直接填 Token 或 Global Key，
 // 只在这一次操作里用，不落盘，用完清掉（acme.sh 自己存的 SAVED_CF_* 也一并删）。
+//
+// v1.5.37：去掉了全局临时凭证（cfTemp）。凭证在 withCFOnce 开头定下来，
+// 作为参数一路传给 cfCall，并发请求各用各的账号；长时间的 acme.sh
+// 也不再卡住其他 CF 管理请求。
 
-var (
-	cfTempMu sync.Mutex   // 同一时间只跑一个一次性凭证操作
-	cfTempRW sync.RWMutex // 保护 cfTemp
-	cfTemp   *cfCreds
-)
+// acmeScrubMu 让「一次性凭证用完删 acme.sh 保存」与 acme.sh 申请/续期互斥，
+// 免得删到别的申请刚存进去的凭证。
+var acmeScrubMu sync.Mutex
 
 // cfOnce 是请求里带的一次性凭证字段，嵌进各接口的请求体。
 // CredID 是已存命名凭证的 id：指定它时用该凭证（持久凭证，不 scrub acme.sh 的保存）。
@@ -74,35 +77,56 @@ func (o cfOnce) creds() (*cfCreds, error) {
 	return nil, nil
 }
 
-// withCFOnce 在 fn 执行期间临时使用 o 里的凭证（没填就直接用已保存的），结束后清掉。
-// 指定了已存命名凭证（CredID）时用它，且不 scrub acme.sh 的保存（持久凭证）。
-func withCFOnce(o cfOnce, fn func() error) error {
+// withCFOnce 定下这次操作用的凭证并交给 fn：CredID 指定的命名凭证 >
+// 一次性字段 > 按名字排序的第一条命名凭证（可能为 nil，cfCall 会报「先配置凭证」）。
+// 一次性凭证用完后删掉 acme.sh 的保存，错误里出现的凭证值换成 ***。
+func withCFOnce(o cfOnce, fn func(cr *cfCreds) error) error {
 	if id := strings.TrimSpace(o.CredID); id != "" {
 		c := namedCredByID(id)
 		if c == nil {
 			return fmt.Errorf("凭证不存在（可能已被删除）")
 		}
-		return withNamedCred(c.toCF(), fn)
+		return fn(c.toCF())
 	}
 	c, err := o.creds()
 	if err != nil {
 		return err
 	}
 	if c == nil {
-		return fn()
+		return fn(firstNamedCred())
 	}
-	cfTempMu.Lock()
-	defer cfTempMu.Unlock()
-	cfTempRW.Lock()
-	cfTemp = c
-	cfTempRW.Unlock()
 	defer func() {
-		cfTempRW.Lock()
-		cfTemp = nil
-		cfTempRW.Unlock()
+		acmeScrubMu.Lock()
 		scrubAcmeSavedCF()
+		acmeScrubMu.Unlock()
 	}()
-	return fn()
+	return scrubCredErr(fn(c), c)
+}
+
+// scrubCredErr 把错误文字里出现的一次性凭证值换成 ***。
+func scrubCredErr(err error, c *cfCreds) error {
+	if err == nil || c == nil {
+		return err
+	}
+	msg := err.Error()
+	clean := scrubCredText(msg, c)
+	if clean == msg {
+		return err
+	}
+	return errors.New(clean)
+}
+
+func scrubCredText(s string, c *cfCreds) string {
+	if c == nil {
+		return s
+	}
+	if c.Token != "" {
+		s = strings.ReplaceAll(s, c.Token, "***")
+	}
+	if c.Key != "" {
+		s = strings.ReplaceAll(s, c.Key, "***")
+	}
+	return s
 }
 
 // scrubAcmeSavedCF 删掉 acme.sh 在 account.conf 里自动保存的 Cloudflare 凭证。
@@ -131,33 +155,6 @@ func scrubAcmeSavedCF() {
 	}
 }
 
-// loadCFCreds 读出当前生效的一次性/已选凭证（withCFOnce / withNamedCred
-// 在操作期间临时设置的）；没有时返回 nil。
-// 注意：这里不再读任何落盘的全局凭证文件——全局凭证已迁移成命名凭证，
-// 落盘文件也不再由面板读写；平时要用的凭证走 firstNamedCred()。
-func loadCFCreds() *cfCreds {
-	cfTempRW.RLock()
-	t := cfTemp
-	cfTempRW.RUnlock()
-	if t != nil {
-		cp := *t
-		return &cp
-	}
-	return nil
-}
-
-// effectiveCFCreds 取调 Cloudflare API 时实际用的凭证：操作期间临时指定的
-// 优先，否则用按名字排序的第一条命名凭证；都没有就报错（先配置凭证）。
-func effectiveCFCreds() (*cfCreds, error) {
-	if c := loadCFCreds(); c != nil {
-		return c, nil
-	}
-	if c := firstNamedCred(); c != nil {
-		return c, nil
-	}
-	return nil, fmt.Errorf("先配置凭证")
-}
-
 // masked 给界面看的凭证提示。
 func (c *cfCreds) masked() string {
 	if c == nil {
@@ -177,12 +174,12 @@ func maskSecret(s string) string {
 }
 
 // cfCall 发一次 API 请求，返回解析后的 JSON。Cloudflare 的错误信息原样带出来。
-// 凭证用 effectiveCFCreds：临时指定的优先，否则第一条命名凭证。
-func cfCall(method, path string, payload any) (map[string]any, error) {
-	creds, err := effectiveCFCreds()
-	if err != nil {
-		return nil, err
+// 凭证由调用方传入（withCFOnce 定下的）；nil 时报「先配置凭证」。
+func cfCall(cr *cfCreds, method, path string, payload any) (map[string]any, error) {
+	if cr == nil {
+		return nil, fmt.Errorf("先配置凭证")
 	}
+	creds := cr
 	var body io.Reader
 	if payload != nil {
 		blob, err := json.Marshal(payload)
@@ -251,12 +248,11 @@ func cfResultList(m map[string]any) []any {
 }
 
 // cfVerify 验证凭证是否可用。账户令牌不支持 /user/tokens/verify，所以退一步查 zones。
-// 用 effectiveCFCreds 的凭证（临时指定优先，否则第一条命名凭证）。
-func cfVerify() error {
-	if _, err := effectiveCFCreds(); err != nil {
-		return err
+func cfVerify(cr *cfCreds) error {
+	if cr == nil {
+		return fmt.Errorf("先配置凭证")
 	}
-	if _, err := cfCall("GET", "/zones?per_page=1", nil); err != nil {
+	if _, err := cfCall(cr, "GET", "/zones?per_page=1", nil); err != nil {
 		return fmt.Errorf("凭证无效: %w", err)
 	}
 	return nil
@@ -270,8 +266,8 @@ type cfZone struct {
 	Account string `json:"account"`
 }
 
-func cfZones() ([]cfZone, error) {
-	m, err := cfCall("GET", "/zones?per_page=50", nil)
+func cfZones(cr *cfCreds) ([]cfZone, error) {
+	m, err := cfCall(cr, "GET", "/zones?per_page=50", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -292,8 +288,8 @@ func cfZones() ([]cfZone, error) {
 }
 
 // cfFindZone 找出域名所属的 Zone：取最长的匹配后缀，与脚本 cf_find_zone 一致。
-func cfFindZone(domain string) (cfZone, error) {
-	zones, err := cfZones()
+func cfFindZone(cr *cfCreds, domain string) (cfZone, error) {
+	zones, err := cfZones(cr)
 	if err != nil {
 		return cfZone{}, err
 	}
@@ -312,13 +308,13 @@ func cfFindZone(domain string) (cfZone, error) {
 }
 
 // cfUpsertDNS 新建或覆盖 A/AAAA 记录（开代理）。
-func cfUpsertDNS(zoneID, domain, ip string, proxied bool) error {
+func cfUpsertDNS(cr *cfCreds, zoneID, domain, ip string, proxied bool) error {
 	typ := "A"
 	if strings.Contains(ip, ":") {
 		typ = "AAAA"
 	}
 	clean := strings.Trim(ip, "[]")
-	existing, err := cfCall("GET", "/zones/"+zoneID+"/dns_records?type="+typ+"&name="+domain, nil)
+	existing, err := cfCall(cr, "GET", "/zones/"+zoneID+"/dns_records?type="+typ+"&name="+domain, nil)
 	var recordID string
 	if err == nil {
 		if list := cfResultList(existing); len(list) > 0 {
@@ -327,10 +323,10 @@ func cfUpsertDNS(zoneID, domain, ip string, proxied bool) error {
 	}
 	payload := map[string]any{"type": typ, "name": domain, "content": clean, "proxied": proxied, "ttl": 1}
 	if recordID != "" {
-		_, err = cfCall("PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
+		_, err = cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
 		return err
 	}
-	_, err = cfCall("POST", "/zones/"+zoneID+"/dns_records", payload)
+	_, err = cfCall(cr, "POST", "/zones/"+zoneID+"/dns_records", payload)
 	return err
 }
 
@@ -348,8 +344,8 @@ type cfDNSRecord struct {
 }
 
 // cfListDNS 列出一个 Zone 的全部 DNS 记录（管理弹窗里删记录用）。
-func cfListDNS(zoneID string) ([]cfDNSRecord, error) {
-	m, err := cfCall("GET", "/zones/"+zoneID+"/dns_records?per_page=500", nil)
+func cfListDNS(cr *cfCreds, zoneID string) ([]cfDNSRecord, error) {
+	m, err := cfCall(cr, "GET", "/zones/"+zoneID+"/dns_records?per_page=500", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +433,7 @@ func buildDNSRecordPayload(in cfDNSRecordInput) (map[string]any, error) {
 		payload["proxied"] = proxied
 	case "CNAME", "NS":
 		target := strings.Trim(content, ".")
-		if !validDomain(target) {
+		if !validDomain(target) && !(typ == "CNAME" && validDNSName(target)) {
 			return nil, fmt.Errorf("目标域名无效：%s", content)
 		}
 		payload["content"] = target
@@ -521,12 +517,12 @@ func buildDNSRecordPayload(in cfDNSRecordInput) (map[string]any, error) {
 }
 
 // cfCreateDNSRecord 新增一条 DNS 解析（多类型），返回建好的记录。
-func cfCreateDNSRecord(zoneID string, in cfDNSRecordInput) (map[string]any, error) {
+func cfCreateDNSRecord(cr *cfCreds, zoneID string, in cfDNSRecordInput) (map[string]any, error) {
 	payload, err := buildDNSRecordPayload(in)
 	if err != nil {
 		return nil, err
 	}
-	m, err := cfCall("POST", "/zones/"+zoneID+"/dns_records", payload)
+	m, err := cfCall(cr, "POST", "/zones/"+zoneID+"/dns_records", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -534,32 +530,32 @@ func cfCreateDNSRecord(zoneID string, in cfDNSRecordInput) (map[string]any, erro
 }
 
 // cfUpdateDNSRecord 按记录 ID 更新一条 DNS 解析（内容/TTL/小黄云开关等）。
-func cfUpdateDNSRecord(zoneID, recordID string, in cfDNSRecordInput) error {
+func cfUpdateDNSRecord(cr *cfCreds, zoneID, recordID string, in cfDNSRecordInput) error {
 	payload, err := buildDNSRecordPayload(in)
 	if err != nil {
 		return err
 	}
-	_, err = cfCall("PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
+	_, err = cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
 	return err
 }
 
 // cfDeleteDNSRecord 按记录 ID 删一条 DNS 记录。
-func cfDeleteDNSRecord(zoneID, recordID string) error {
-	_, err := cfCall("DELETE", "/zones/"+zoneID+"/dns_records/"+recordID, nil)
+func cfDeleteDNSRecord(cr *cfCreds, zoneID, recordID string) error {
+	_, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+recordID, nil)
 	return err
 }
 
 // cfGetSSL 读一个 Zone 当前的 SSL 模式（回源规则新建时显示用）。
-func cfGetSSL(zoneID string) (string, error) {
-	m, err := cfCall("GET", "/zones/"+zoneID+"/settings/ssl", nil)
+func cfGetSSL(cr *cfCreds, zoneID string) (string, error) {
+	m, err := cfCall(cr, "GET", "/zones/"+zoneID+"/settings/ssl", nil)
 	if err != nil {
 		return "", err
 	}
 	return str(obj(m["result"])["value"]), nil
 }
 
-func cfDNSRecords(zoneID, name string) ([]cfDNSRecord, error) {
-	m, err := cfCall("GET", "/zones/"+zoneID+"/dns_records?name="+name, nil)
+func cfDNSRecords(cr *cfCreds, zoneID, name string) ([]cfDNSRecord, error) {
+	m, err := cfCall(cr, "GET", "/zones/"+zoneID+"/dns_records?name="+name, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -576,8 +572,8 @@ func cfDNSRecords(zoneID, name string) ([]cfDNSRecord, error) {
 }
 
 // cfDeleteDNS 只删 A / AAAA / CNAME，不碰同名 MX / TXT。
-func cfDeleteDNS(zoneID, domain string) error {
-	recs, err := cfDNSRecords(zoneID, domain)
+func cfDeleteDNS(cr *cfCreds, zoneID, domain string) error {
+	recs, err := cfDNSRecords(cr, zoneID, domain)
 	if err != nil {
 		return err
 	}
@@ -585,7 +581,7 @@ func cfDeleteDNS(zoneID, domain string) error {
 	for _, r := range recs {
 		switch r.Type {
 		case "A", "AAAA", "CNAME":
-			if _, err := cfCall("DELETE", "/zones/"+zoneID+"/dns_records/"+r.ID, nil); err != nil && firstErr == nil {
+			if _, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+r.ID, nil); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -594,8 +590,8 @@ func cfDeleteDNS(zoneID, domain string) error {
 }
 
 // cfSetSSL 设置 Zone 的 SSL 模式。
-func cfSetSSL(zoneID, mode string) error {
-	_, err := cfCall("PATCH", "/zones/"+zoneID+"/settings/ssl", map[string]any{"value": mode})
+func cfSetSSL(cr *cfCreds, zoneID, mode string) error {
+	_, err := cfCall(cr, "PATCH", "/zones/"+zoneID+"/settings/ssl", map[string]any{"value": mode})
 	return err
 }
 
@@ -603,8 +599,8 @@ func cfSetSSL(zoneID, mode string) error {
 var cfSSLModes = []string{"flexible", "full", "strict"}
 
 // cfGetOriginRules 读回源规则；404 表示还没建过，当作空列表（与脚本一致）。
-func cfGetOriginRules(zoneID string) ([]any, error) {
-	m, err := cfCall("GET", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint", nil)
+func cfGetOriginRules(cr *cfCreds, zoneID string) ([]any, error) {
+	m, err := cfCall(cr, "GET", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint", nil)
 	if errors.Is(err, errNotFound) {
 		return nil, nil
 	}
@@ -619,53 +615,42 @@ func cfGetOriginRules(zoneID string) ([]any, error) {
 	return rules, nil
 }
 
-// cfPutOriginRules 整份写回源规则。
-// 超过 10 条时先清掉最老的 Auto_Script: 规则（Cloudflare 的上限），
-// 与脚本 cf_put_origin_rules 的策略一样。
-func cfPutOriginRules(zoneID string, rules []any) error {
-	const maxRules = 10
-	if len(rules) > maxRules {
-		var auto, other []any
-		for _, r := range rules {
-			o := obj(r)
-			if _, ok := o["description"]; ok {
-				if strings.HasPrefix(str(o["description"]), "Auto_Script:") {
-					auto = append(auto, r)
-					continue
-				}
-			}
-			other = append(other, r)
-		}
-		keep := len(auto) - (len(rules) - maxRules)
-		if keep < 0 {
-			keep = 0
-		}
-		rules = append(other, auto[len(auto)-keep:]...)
+// cfOriginRulesMax 是 Cloudflare 每个 Zone 回源规则的上限。
+const cfOriginRulesMax = 10
+
+// errOriginRulesFull 回源规则满了：不替别的节点删规则，让用户自己先删。
+var errOriginRulesFull = fmt.Errorf("回源规则已达上限（%d 条），请先删除再添加", cfOriginRulesMax)
+
+// cfPutOriginRules 整份写回源规则。超过上限直接报错，绝不替用户删别的规则
+// （v1.5.37：原来会静默删掉最老的 Auto_Script 规则，那是别的 CDN 节点的）。
+func cfPutOriginRules(cr *cfCreds, zoneID string, rules []any) error {
+	if len(rules) > cfOriginRulesMax {
+		return errOriginRulesFull
 	}
-	_, err := cfCall("PUT", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint",
+	_, err := cfCall(cr, "PUT", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint",
 		map[string]any{"rules": rules})
 	return err
 }
 
-// cfSetOriginPort 给某个域名加一条回源端口规则（CDN 回源用）。
-func cfSetOriginPort(zoneID, domain string, port int) error {
-	const pfx = "Auto_Script:"
-	rules, err := cfGetOriginRules(zoneID)
-	if err != nil {
-		return err
-	}
+// isOwnOriginRule 是否是 cfSetOriginPort 给 domain 建的那条（会被新规则替换）。
+func isOwnOriginRule(rule any, domain string) bool {
+	o := obj(rule)
+	desc := str(o["description"])
+	expr := strings.ToLower(str(o["expression"]))
+	return strings.HasPrefix(desc, "Auto_Script:") && strings.Contains(expr, `http.host eq "`+strings.ToLower(domain)+`"`)
+}
+
+// originRulesAfterSet 算出给 domain 设回源端口后的整份规则（替换同域名旧规则）。
+func originRulesAfterSet(rules []any, domain string, port int) []any {
 	var kept []any
 	for _, r := range rules {
-		o := obj(r)
-		desc := str(o["description"])
-		expr := strings.ToLower(str(o["expression"]))
-		if strings.HasPrefix(desc, pfx) && strings.Contains(expr, `http.host eq "`+strings.ToLower(domain)+`"`) {
+		if isOwnOriginRule(r, domain) {
 			continue // 这条是同一个域名旧的回源规则，替换掉
 		}
 		kept = append(kept, r)
 	}
-	kept = append(kept, map[string]any{
-		"description": pfx + "VLESS_WSTLS_CDN_" + domain,
+	return append(kept, map[string]any{
+		"description": "Auto_Script:VLESS_WSTLS_CDN_" + domain,
 		"enabled":     true,
 		"expression":  `(http.host eq "` + domain + `")`,
 		"action":      "route",
@@ -673,12 +658,33 @@ func cfSetOriginPort(zoneID, domain string, port int) error {
 			"origin": map[string]any{"port": port},
 		},
 	})
-	return cfPutOriginRules(zoneID, kept)
+}
+
+// cfCheckOriginRoom 在改 DNS/SSL 之前先看回源规则还有没有位置：
+// 满了就报错，什么都不动。同域名已有的规则会被替换，不占新位置。
+func cfCheckOriginRoom(cr *cfCreds, zoneID, domain string) error {
+	rules, err := cfGetOriginRules(cr, zoneID)
+	if err != nil {
+		return err
+	}
+	if len(originRulesAfterSet(rules, domain, 1)) > cfOriginRulesMax {
+		return errOriginRulesFull
+	}
+	return nil
+}
+
+// cfSetOriginPort 给某个域名加一条回源端口规则（CDN 回源用）。
+func cfSetOriginPort(cr *cfCreds, zoneID, domain string, port int) error {
+	rules, err := cfGetOriginRules(cr, zoneID)
+	if err != nil {
+		return err
+	}
+	return cfPutOriginRules(cr, zoneID, originRulesAfterSet(rules, domain, port))
 }
 
 // cfRemoveOriginPort 删掉某个域名自己的回源规则。
-func cfRemoveOriginPort(zoneID, domain string) error {
-	rules, err := cfGetOriginRules(zoneID)
+func cfRemoveOriginPort(cr *cfCreds, zoneID, domain string) error {
+	rules, err := cfGetOriginRules(cr, zoneID)
 	if err != nil {
 		return err
 	}
@@ -691,25 +697,25 @@ func cfRemoveOriginPort(zoneID, domain string) error {
 		}
 		kept = append(kept, r)
 	}
-	return cfPutOriginRules(zoneID, kept)
+	return cfPutOriginRules(cr, zoneID, kept)
 }
 
 // cfDeleteCDN 删掉一个 CDN 域名的回源规则与 DNS（脚本 cf_remove_cdn_rules）。
-func cfDeleteCDN(domain string) error {
+func cfDeleteCDN(cr *cfCreds, domain string) error {
 	if !validDomain(domain) {
 		return nil
 	}
-	if _, err := effectiveCFCreds(); err != nil {
+	if cr == nil {
 		return nil
 	}
-	zone, err := cfFindZone(domain)
+	zone, err := cfFindZone(cr, domain)
 	if err != nil {
 		return err
 	}
-	if err := cfRemoveOriginPort(zone.ID, domain); err != nil {
+	if err := cfRemoveOriginPort(cr, zone.ID, domain); err != nil {
 		return err
 	}
-	return cfDeleteDNS(zone.ID, domain)
+	return cfDeleteDNS(cr, zone.ID, domain)
 }
 
 // ---- Tunnel ----
@@ -722,8 +728,8 @@ type cfTunnel struct {
 	Connections []string // 已连上来的出口 IP
 }
 
-func cfAccountID() (string, error) {
-	zones, err := cfZones()
+func cfAccountID(cr *cfCreds) (string, error) {
+	zones, err := cfZones(cr)
 	if err != nil {
 		return "", err
 	}
@@ -733,7 +739,7 @@ func cfAccountID() (string, error) {
 		}
 	}
 	// 账号下还没有 Zone 时（只有 Tunnel），直接问 /accounts 拿第一个。
-	m, err := cfCall("GET", "/accounts?per_page=1", nil)
+	m, err := cfCall(cr, "GET", "/accounts?per_page=1", nil)
 	if err != nil {
 		return "", fmt.Errorf("没有可用的 Cloudflare 账户")
 	}
@@ -745,8 +751,8 @@ func cfAccountID() (string, error) {
 	return "", fmt.Errorf("没有可用的 Cloudflare 账户")
 }
 
-func cfListTunnels(account string) ([]cfTunnel, error) {
-	m, err := cfCall("GET", "/accounts/"+account+"/cfd_tunnel?per_page=100", nil)
+func cfListTunnels(cr *cfCreds, account string) ([]cfTunnel, error) {
+	m, err := cfCall(cr, "GET", "/accounts/"+account+"/cfd_tunnel?per_page=100", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -771,8 +777,8 @@ func cfListTunnels(account string) ([]cfTunnel, error) {
 	return out, nil
 }
 
-func cfCreateTunnel(account, name string) (cfTunnel, error) {
-	m, err := cfCall("POST", "/accounts/"+account+"/cfd_tunnel",
+func cfCreateTunnel(cr *cfCreds, account, name string) (cfTunnel, error) {
+	m, err := cfCall(cr, "POST", "/accounts/"+account+"/cfd_tunnel",
 		map[string]any{"name": name, "config_src": "cloudflare"})
 	if err != nil {
 		return cfTunnel{}, err
@@ -785,14 +791,14 @@ func cfCreateTunnel(account, name string) (cfTunnel, error) {
 }
 
 // cfDeleteTunnel 删除一个命名 Tunnel（v1.5.34：隧道管理页删隧道）。
-func cfDeleteTunnel(account, id string) error {
-	_, err := cfCall("DELETE", "/accounts/"+account+"/cfd_tunnel/"+id, nil)
+func cfDeleteTunnel(cr *cfCreds, account, id string) error {
+	_, err := cfCall(cr, "DELETE", "/accounts/"+account+"/cfd_tunnel/"+id, nil)
 	return err
 }
 
 // cfTunnelToken 取 Tunnel 的连接 Token（写进 cloudflared 入站）。
-func cfTunnelToken(account, id string) (string, error) {
-	m, err := cfCall("GET", "/accounts/"+account+"/cfd_tunnel/"+id+"/token", nil)
+func cfTunnelToken(cr *cfCreds, account, id string) (string, error) {
+	m, err := cfCall(cr, "GET", "/accounts/"+account+"/cfd_tunnel/"+id+"/token", nil)
 	if err != nil {
 		return "", err
 	}
@@ -804,8 +810,8 @@ func cfTunnelToken(account, id string) (string, error) {
 }
 
 // cfTunnelIngress 取现有 ingress 规则。
-func cfTunnelIngress(account, id string) ([]any, error) {
-	m, err := cfCall("GET", "/accounts/"+account+"/cfd_tunnel/"+id+"/configurations", nil)
+func cfTunnelIngress(cr *cfCreds, account, id string) ([]any, error) {
+	m, err := cfCall(cr, "GET", "/accounts/"+account+"/cfd_tunnel/"+id+"/configurations", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -822,34 +828,34 @@ func cfTunnelIngress(account, id string) ([]any, error) {
 }
 
 // cfPutTunnelIngress 覆盖 ingress 规则。
-func cfPutTunnelIngress(account, id string, ingress []any) error {
-	_, err := cfCall("PUT", "/accounts/"+account+"/cfd_tunnel/"+id+"/configurations",
+func cfPutTunnelIngress(cr *cfCreds, account, id string, ingress []any) error {
+	_, err := cfCall(cr, "PUT", "/accounts/"+account+"/cfd_tunnel/"+id+"/configurations",
 		map[string]any{"config": map[string]any{"ingress": ingress}})
 	return err
 }
 
 // cfUpsertCNAME 让域名 CNAME 到 Tunnel。
-func cfUpsertCNAME(zoneID, hostname, content string) error {
-	recs, err := cfDNSRecords(zoneID, hostname)
+func cfUpsertCNAME(cr *cfCreds, zoneID, hostname, content string) error {
+	recs, err := cfDNSRecords(cr, zoneID, hostname)
 	if err != nil {
 		return err
 	}
 	payload := map[string]any{"type": "CNAME", "name": hostname, "content": content, "proxied": true, "ttl": 1}
 	for _, r := range recs {
 		if r.Type == "CNAME" {
-			_, err := cfCall("PUT", "/zones/"+zoneID+"/dns_records/"+r.ID, payload)
+			_, err := cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+r.ID, payload)
 			return err
 		}
 		return fmt.Errorf("%s 已有 %s 记录，无法改成 Tunnel CNAME", hostname, r.Type)
 	}
-	_, err = cfCall("POST", "/zones/"+zoneID+"/dns_records", payload)
+	_, err = cfCall(cr, "POST", "/zones/"+zoneID+"/dns_records", payload)
 	return err
 }
 
 // cfAddTunnelRoute 给指定的 Tunnel 加一条路由（域名+路径 → 本地端口），
 // 并把域名 CNAME 到该 Tunnel。脚本 cf_add_tunnel_route 的面板版：
 // 脚本是先找本机 Tunnel 再加路由，这里隧道由调用方选好传进来。
-func cfAddTunnelRoute(account, tunnelID, hostname, path string, port int, https bool) error {
+func cfAddTunnelRoute(cr *cfCreds, account, tunnelID, hostname, path string, port int, https bool) error {
 	if !validDomain(hostname) {
 		return fmt.Errorf("隧道域名无效：%s", hostname)
 	}
@@ -862,7 +868,7 @@ func cfAddTunnelRoute(account, tunnelID, hostname, path string, port int, https 
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	ingress, err := cfTunnelIngress(account, tunnelID)
+	ingress, err := cfTunnelIngress(cr, account, tunnelID)
 	if err != nil {
 		return err
 	}
@@ -893,22 +899,56 @@ func cfAddTunnelRoute(account, tunnelID, hostname, path string, port int, https 
 		rule["service"] = fmt.Sprintf("https://127.0.0.1:%d", port)
 		rule["originRequest"] = map[string]any{"noTLSVerify": true, "http2Origin": true}
 	}
-	merged = append(merged, rule)
+	merged = insertIngressRule(merged, rule)
 	merged = append(merged, map[string]any{"service": "http_status:404"})
 	if len(merged) > 500 {
 		return fmt.Errorf("Tunnel 路由太多（%d），先清理一些", len(merged))
 	}
-	if err := cfPutTunnelIngress(account, tunnelID, merged); err != nil {
+	if err := cfPutTunnelIngress(cr, account, tunnelID, merged); err != nil {
 		return fmt.Errorf("下发 Tunnel 路由失败: %w", err)
 	}
-	zone, err := cfFindZone(hostname)
+	zone, err := cfFindZone(cr, hostname)
 	if err != nil {
 		return err
 	}
-	if err := cfUpsertCNAME(zone.ID, hostname, tunnelID+".cfargotunnel.com"); err != nil {
+	if err := cfUpsertCNAME(cr, zone.ID, hostname, tunnelID+".cfargotunnel.com"); err != nil {
 		return fmt.Errorf("设置 Tunnel CNAME 失败: %w", err)
 	}
 	return nil
+}
+
+// ingressPathCovers 判断已有规则的 path 是否会先吃掉新 path 的请求。
+// cloudflared 的 path 是不锚定的正则：空或 "/" 匹配全部路径，
+// "/ws" 也能匹配 "/ws2"，所以已有 path 是新 path 的前缀就算更泛。
+func ingressPathCovers(existing, newPath string) bool {
+	if existing == "" || existing == "/" {
+		return true
+	}
+	return strings.HasPrefix(newPath, existing)
+}
+
+// insertIngressRule 把新路由插到第一条会先匹配到它的规则前面
+// （同 hostname 或不带 hostname、path 更泛的），否则追加到末尾。
+// rules 里不含兜底 404。
+func insertIngressRule(rules []any, rule map[string]any) []any {
+	host := str(rule["hostname"])
+	path := str(rule["path"])
+	for i, e := range rules {
+		o := obj(e)
+		if o == nil {
+			continue
+		}
+		h := str(o["hostname"])
+		if h != "" && !strings.EqualFold(h, host) {
+			continue
+		}
+		if ingressPathCovers(str(o["path"]), path) {
+			out := append([]any{}, rules[:i]...)
+			out = append(out, rule)
+			return append(out, rules[i:]...)
+		}
+	}
+	return append(rules, rule)
 }
 
 // tunnelRoute 是一条「域名+路径 → 本地端口」的隧道路由。
@@ -934,12 +974,64 @@ func writeCloudflaredInbound(token string) error {
 		return err
 	}
 	path := filepath.Join(lp.ConfDir, "cloudflared.json")
-	return writeVerified(path, append(blob, '\n'), 0600, singboxCheck)
+	return writeSingboxConf(path, append(blob, '\n'), 0600)
+}
+
+// localTunnelID 读本机 cloudflared 入站（cloudflared.json）的 token，
+// 解出它连的 Tunnel id；没有或解不出返回空。
+// token 是 base64 的 JSON：{"a":账户,"t":Tunnel id,"s":密钥}。
+func localTunnelID() string {
+	blob, err := os.ReadFile(filepath.Join(panelPaths().ConfDir, "cloudflared.json"))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Inbounds []struct {
+			Type  string `json:"type"`
+			Token string `json:"token"`
+		} `json:"inbounds"`
+	}
+	if json.Unmarshal(blob, &doc) != nil {
+		return ""
+	}
+	for _, in := range doc.Inbounds {
+		if in.Type == "cloudflared" && in.Token != "" {
+			return tunnelIDFromToken(in.Token)
+		}
+	}
+	return ""
+}
+
+func tunnelIDFromToken(tok string) string {
+	tok = strings.TrimSpace(tok)
+	var raw []byte
+	var err error
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if raw, err = enc.DecodeString(tok); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return ""
+	}
+	var t struct {
+		T string `json:"t"`
+	}
+	if json.Unmarshal(raw, &t) != nil {
+		return ""
+	}
+	return strings.ToLower(t.T)
+}
+
+// cfCleanupTunnelConnections 断开 Tunnel 的全部连接（有活动连接时 CF 拒绝删除）。
+func cfCleanupTunnelConnections(cr *cfCreds, account, id string) error {
+	_, err := cfCall(cr, "DELETE", "/accounts/"+account+"/cfd_tunnel/"+id+"/connections", nil)
+	return err
 }
 
 // cfSetupTunnel 配好固定隧道：找到本机的 Tunnel（没有就建）→ 写 cloudflared 入站
 // → 合并 ingress 路由 → CNAME。返回选的 Tunnel 与写进去的路由。
-func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, string, error) {
+func cfSetupTunnel(cr *cfCreds, routes []tunnelRoute, zoneName, prefix string) (cfTunnel, string, error) {
 	if len(routes) == 0 {
 		return cfTunnel{}, "", fmt.Errorf("没有要添加的隧道路由")
 	}
@@ -948,12 +1040,12 @@ func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, str
 			return cfTunnel{}, "", fmt.Errorf("端口无效：%d", r.Port)
 		}
 	}
-	account, err := cfAccountID()
+	account, err := cfAccountID(cr)
 	if err != nil {
 		return cfTunnel{}, "", err
 	}
 	// 先把域名算清楚：Zone 不对就别往配置目录里写 cloudflared 入站
-	zone, err := cfFindZone(zoneName)
+	zone, err := cfFindZone(cr, zoneName)
 	if err != nil {
 		return cfTunnel{}, "", err
 	}
@@ -969,7 +1061,7 @@ func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, str
 		return cfTunnel{}, "", fmt.Errorf("隧道域名无效：%s", hostname)
 	}
 
-	tunnels, err := cfListTunnels(account)
+	tunnels, err := cfListTunnels(cr, account)
 	if err != nil {
 		return cfTunnel{}, "", err
 	}
@@ -991,13 +1083,13 @@ func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, str
 		if host, _ := os.Hostname(); host != "" {
 			name = "sb-" + host
 		}
-		t, err := cfCreateTunnel(account, name)
+		t, err := cfCreateTunnel(cr, account, name)
 		if err != nil {
 			return cfTunnel{}, "", err
 		}
 		picked = &t
 	}
-	token, err := cfTunnelToken(account, picked.ID)
+	token, err := cfTunnelToken(cr, account, picked.ID)
 	if err != nil {
 		return cfTunnel{}, "", err
 	}
@@ -1005,7 +1097,7 @@ func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, str
 		return cfTunnel{}, "", fmt.Errorf("写 cloudflared 入站失败: %w", err)
 	}
 
-	ingress, err := cfTunnelIngress(account, picked.ID)
+	ingress, err := cfTunnelIngress(cr, account, picked.ID)
 	if err != nil {
 		return cfTunnel{}, "", err
 	}
@@ -1056,28 +1148,28 @@ func cfSetupTunnel(routes []tunnelRoute, zoneName, prefix string) (cfTunnel, str
 		if r.HTTPS {
 			rule["originRequest"] = map[string]any{"noTLSVerify": true, "http2Origin": true}
 		}
-		merged = append(merged, rule)
+		merged = insertIngressRule(merged, rule)
 	}
 	merged = append(merged, map[string]any{"service": "http_status:404"})
 
 	if len(merged) > 500 {
 		return cfTunnel{}, "", fmt.Errorf("Tunnel 路由太多（%d），先清理一些", len(merged))
 	}
-	if err := cfPutTunnelIngress(account, picked.ID, merged); err != nil {
+	if err := cfPutTunnelIngress(cr, account, picked.ID, merged); err != nil {
 		return cfTunnel{}, "", fmt.Errorf("下发 Tunnel 路由失败: %w", err)
 	}
-	if err := cfUpsertCNAME(zone.ID, hostname, picked.ID+".cfargotunnel.com"); err != nil {
+	if err := cfUpsertCNAME(cr, zone.ID, hostname, picked.ID+".cfargotunnel.com"); err != nil {
 		return cfTunnel{}, "", fmt.Errorf("设置 Tunnel CNAME 失败: %w", err)
 	}
 	return *picked, hostname, nil
 }
 
 // cfOriginCA 申请 Cloudflare Origin CA 证书（15 年），返回证书与私钥 PEM。
-func cfOriginCA(domain string) (string, string, error) {
+func cfOriginCA(cr *cfCreds, domain string) (string, string, error) {
 	if !validDomain(domain) {
 		return "", "", fmt.Errorf("域名格式无效")
 	}
-	m, err := cfCall("POST", "/certificates", map[string]any{
+	m, err := cfCall(cr, "POST", "/certificates", map[string]any{
 		"hostnames":          []string{domain},
 		"requested_validity": 5475,
 		"request_type":       "origin-ecc",

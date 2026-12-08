@@ -37,9 +37,9 @@ func TestCFManageTunnels(t *testing.T) {
 	mock, _ := setupCF(t)
 	credID := setupManageCred(t)
 	mock.tunnels = []map[string]any{
-		{"id": "tun-1", "name": "主隧道", "status": "healthy",
+		{"id": "11111111-1111-1111-1111-111111111111", "name": "主隧道", "status": "healthy",
 			"connections": []any{map[string]any{"origin_ip": "203.0.113.9"}}},
-		{"id": "tun-2", "name": "备用隧道", "status": "down", "connections": []any{}},
+		{"id": "22222222-2222-2222-2222-222222222222", "name": "备用隧道", "status": "down", "connections": []any{}},
 	}
 	mock.ingress = []any{
 		map[string]any{"hostname": "a.example.com", "service": "http://127.0.0.1:8080"},
@@ -80,10 +80,10 @@ func TestCFManageTunnelRoute(t *testing.T) {
 	mock, _ := setupCF(t)
 	credID := setupManageCred(t)
 	mock.tunnels = []map[string]any{
-		{"id": "tun-1", "name": "主隧道", "status": "healthy", "connections": []any{}},
+		{"id": "11111111-1111-1111-1111-111111111111", "name": "主隧道", "status": "healthy", "connections": []any{}},
 	}
 	mock.ingress = []any{}
-	body := map[string]any{"cred_id": credID, "tunnel_id": "tun-1",
+	body := map[string]any{"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111",
 		"hostname": "node.example.com", "path": "/ws", "port": 8080}
 	out := callCFManage(t, handleCFManageTunnelRoute, body)
 	if out["error"] != nil {
@@ -102,7 +102,7 @@ func TestCFManageTunnelRoute(t *testing.T) {
 	foundCNAME := false
 	for _, rec := range mock.dns {
 		if str(rec["type"]) == "CNAME" && str(rec["name"]) == "node.example.com" &&
-			str(rec["content"]) == "tun-1.cfargotunnel.com" {
+			str(rec["content"]) == "11111111-1111-1111-1111-111111111111.cfargotunnel.com" {
 			foundCNAME = true
 		}
 	}
@@ -120,8 +120,8 @@ func TestCFManageTunnelRoute(t *testing.T) {
 		body map[string]any
 		want string
 	}{
-		{"端口无效", map[string]any{"cred_id": credID, "tunnel_id": "tun-1", "hostname": "x.example.com", "port": 0}, "端口无效"},
-		{"域名无效", map[string]any{"cred_id": credID, "tunnel_id": "tun-1", "hostname": "not a domain", "port": 8080}, "隧道域名无效"},
+		{"端口无效", map[string]any{"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111", "hostname": "x.example.com", "port": 0}, "端口无效"},
+		{"域名无效", map[string]any{"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111", "hostname": "not a domain", "port": 8080}, "隧道域名无效"},
 		{"没选隧道", map[string]any{"cred_id": credID, "hostname": "x.example.com", "port": 8080}, "先选一个 Tunnel"},
 	} {
 		out := callCFManage(t, handleCFManageTunnelRoute, tc.body)
@@ -228,7 +228,7 @@ func TestCFManageOriginRules(t *testing.T) {
 	}
 	// 删除第 0 条（old.example.com）：规则没了，DNS 也一起删
 	out = callCFManage(t, handleCFManageOriginDelete, map[string]any{
-		"cred_id": credID, "zone": "example.com", "index": 0})
+		"cred_id": credID, "zone": "example.com", "index": 0, "domain": "old.example.com"})
 	if out["error"] != nil {
 		t.Fatalf("删除回源规则应成功，实际 %v", out["error"])
 	}
@@ -240,8 +240,8 @@ func TestCFManageOriginRules(t *testing.T) {
 	}
 	// 序号越界拒绝
 	out = callCFManage(t, handleCFManageOriginDelete, map[string]any{
-		"cred_id": credID, "zone": "example.com", "index": 9})
-	if out["error"] == nil || !strings.Contains(out["error"].(string), "规则不存在") {
+		"cred_id": credID, "zone": "example.com", "index": 9, "domain": "old.example.com"})
+	if out["error"] == nil || !strings.Contains(out["error"].(string), "规则已变化") {
 		t.Errorf("序号越界应报错，实际 %v", out["error"])
 	}
 }
@@ -322,7 +322,7 @@ func TestCFManageTunnelIngress(t *testing.T) {
 		map[string]any{"service": "http_status:404"},
 		map[string]any{"service": ""},
 	}
-	out := callCFManage(t, handleCFManageTunnelIngress, map[string]any{"cred_id": credID, "tunnel_id": "tun-1"})
+	out := callCFManage(t, handleCFManageTunnelIngress, map[string]any{"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111"})
 	if out["error"] != nil {
 		t.Fatalf("列路由应成功，实际 %v", out["error"])
 	}
@@ -355,12 +355,12 @@ func TestCFManageTunnelRouteDelete(t *testing.T) {
 		map[string]any{"service": "http_status:404"},
 	}
 	mock.dns = []map[string]any{
-		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "tun-1.cfargotunnel.com"},
-		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "tun-1.cfargotunnel.com"},
+		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "11111111-1111-1111-1111-111111111111.cfargotunnel.com"},
+		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "11111111-1111-1111-1111-111111111111.cfargotunnel.com"},
 	}
 	// 删 a.example.com /（path 留空也应匹配 "/"）
 	out := callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
-		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "a.example.com", "path": ""})
+		"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111", "hostname": "a.example.com", "path": ""})
 	if out["error"] != nil {
 		t.Fatalf("删除路由应成功，实际 %v", out["error"])
 	}
@@ -378,13 +378,13 @@ func TestCFManageTunnelRouteDelete(t *testing.T) {
 	}
 	// 删不存在的路由拒绝
 	out = callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
-		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "no.example.com", "path": "/"})
+		"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111", "hostname": "no.example.com", "path": "/"})
 	if out["error"] == nil || !strings.Contains(out["error"].(string), "路由不存在") {
 		t.Errorf("删不存在的路由应报错，实际 %v", out["error"])
 	}
 	// 校验分支
 	out = callCFManage(t, handleCFManageTunnelRouteDelete, map[string]any{
-		"cred_id": credID, "tunnel_id": "tun-1", "hostname": "not a domain"})
+		"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111", "hostname": "not a domain"})
 	if out["error"] == nil || !strings.Contains(out["error"].(string), "隧道域名无效") {
 		t.Errorf("域名无效应报错，实际 %v", out["error"])
 	}
@@ -394,8 +394,8 @@ func TestCFManageTunnelDelete(t *testing.T) {
 	mock, _ := setupCF(t)
 	credID := setupManageCred(t)
 	mock.tunnels = []map[string]any{
-		{"id": "tun-1", "name": "主隧道", "status": "healthy", "connections": []any{}},
-		{"id": "tun-2", "name": "备用隧道", "status": "down", "connections": []any{}},
+		{"id": "11111111-1111-1111-1111-111111111111", "name": "主隧道", "status": "healthy", "connections": []any{}},
+		{"id": "22222222-2222-2222-2222-222222222222", "name": "备用隧道", "status": "down", "connections": []any{}},
 	}
 	mock.ingress = []any{
 		map[string]any{"hostname": "a.example.com", "path": "/", "service": "http://127.0.0.1:8080"},
@@ -403,17 +403,17 @@ func TestCFManageTunnelDelete(t *testing.T) {
 		map[string]any{"service": "http_status:404"},
 	}
 	mock.dns = []map[string]any{
-		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "tun-1.cfargotunnel.com"},
-		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "tun-1.cfargotunnel.com"},
+		{"id": "a-rec", "type": "CNAME", "name": "a.example.com", "content": "11111111-1111-1111-1111-111111111111.cfargotunnel.com"},
+		{"id": "b-rec", "type": "CNAME", "name": "b.example.com", "content": "11111111-1111-1111-1111-111111111111.cfargotunnel.com"},
 	}
-	out := callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "tun-1"})
+	out := callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "11111111-1111-1111-1111-111111111111"})
 	if out["error"] != nil {
 		t.Fatalf("删除 Tunnel 应成功，实际 %v", out["error"])
 	}
 	if out["dns_failed"] != nil {
 		t.Errorf("DNS 应清干净，不应有 dns_failed：%v", out["dns_failed"])
 	}
-	if len(mock.tunnels) != 1 || str(mock.tunnels[0]["id"]) != "tun-2" {
+	if len(mock.tunnels) != 1 || str(mock.tunnels[0]["id"]) != "22222222-2222-2222-2222-222222222222" {
 		t.Errorf("删后应只剩备用隧道，实际 %v", mock.tunnels)
 	}
 	if len(mock.dns) != 0 {
@@ -424,7 +424,7 @@ func TestCFManageTunnelDelete(t *testing.T) {
 		map[string]any{"hostname": "x.other.net", "path": "/", "service": "http://127.0.0.1:8080"},
 		map[string]any{"service": "http_status:404"},
 	}
-	out = callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "tun-2"})
+	out = callCFManage(t, handleCFManageTunnelDelete, map[string]any{"cred_id": credID, "tunnel_id": "22222222-2222-2222-2222-222222222222"})
 	if out["error"] != nil {
 		t.Fatalf("删除 Tunnel 应成功（DNS 失败也不拦），实际 %v", out["error"])
 	}

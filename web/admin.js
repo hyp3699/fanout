@@ -985,13 +985,21 @@ function cfManageBoxHTML(){
   let html = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>'
     + cfSavedCredSelectHTML('cfm') + '</div>';
   if(!named.length){
-    return html + '<div class="hintline">还没有已保存的凭证，先去 Nginx与证书 → 设置凭证里添加 Cloudflare 凭证。</div>';
+    return html + '<div class="hintline">还没有已保存的凭证</div>';
   }
   return html
     + '<div class="rowbtn"><button class="primary" id="cfmNavTun">隧道管理</button>'
     + '<button class="primary" id="cfmNavDNS">DNS 管理</button>'
     + '<button class="primary" id="cfmNavOR">回源管理</button></div>'
     + '<div id="cfmPage"></div>';
+}
+
+// 切凭证时 +1；旧凭证发出、晚回来的响应丢掉，不渲染到新凭证的页面上。
+let cfmGen = 0;
+async function cfmPost(path, body){
+  const gen = cfmGen;
+  const d = await postJSON(path, body);
+  return gen === cfmGen ? d : null;
 }
 
 // 发 CF 管理请求时的凭证字段：用当前选中的已保存凭证（cred_id）。
@@ -1051,6 +1059,7 @@ function bindCFManage(){
   if(cred) cred.onchange = () => {
     // 切凭证后当前页按新凭证重拉（子页里没有单独的凭证选择器）。
     // 隧道管理弹窗关掉，免得还显示旧凭证的隧道与路由。
+    cfmGen++;
     cfmZonesPromise = null; cfmZoneNames = [];
     cfmTunDetailId = ''; cfmDNSZone = ''; cfmDNSRecords = []; cfmDNSEditID = '';
     closeModal('cfmtundetail'); closeModal('cfmtunroute');
@@ -1112,7 +1121,8 @@ async function cfmLoadTunnels(){
   if(!body) return;
   const list = $('#cfmTunList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
-  const d = await postJSON('/api/cf/manage/tunnels', body);
+  const d = await cfmPost('/api/cf/manage/tunnels', body);
+  if(!d) return;
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
   cfmTunnels = d.tunnels || [];
   if(!list) return;
@@ -1169,7 +1179,8 @@ function cfmEnsureZones(){
   cfmZonesPromise = (async () => {
     const body = cfCredRequestBody('cfm');
     if(!body) return [];
-    const d = await postJSON('/api/cf/zones', body);
+    const d = await cfmPost('/api/cf/zones', body);
+    if(!d) return [];
     if(d.error){ toast(d.error, true); return []; }
     cfmZoneNames = (d.zones || []).map(z => z.name || z);
     return cfmZoneNames;
@@ -1182,7 +1193,8 @@ async function cfmLoadTunRoutes(tid){
   if(!body) return;
   const list = $('#cfmTunDetailRoutes');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
-  const d = await postJSON('/api/cf/manage/tunnel-ingress', Object.assign({tunnel_id: tid}, body));
+  const d = await cfmPost('/api/cf/manage/tunnel-ingress', Object.assign({tunnel_id: tid}, body));
+  if(!d) return;
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
   if(!list) return;
   const routes = d.routes || [];
@@ -1256,7 +1268,7 @@ async function cfmAddTunRoute(tid){
 }
 
 async function cfmDeleteTunRoute(tid, hostname, path){
-  if(!(await confirmBox('删掉路由 ' + hostname + (path && path !== '/' ? path : '') + '？会同时删掉该域名的 DNS 解析。'))) return;
+  if(!(await confirmBox('删掉路由 ' + hostname + (path && path !== '/' ? path : '') + '？该域名无其他路由时一并删 DNS。'))) return;
   const cred = cfmCredBody();
   if(!cred) return;
   const d = await postJSON('/api/cf/manage/tunnel-route-delete', Object.assign({tunnel_id: tid, hostname, path}, cred));
@@ -1271,7 +1283,11 @@ async function cfmDeleteTunnel(tid, name){
   if(!(await confirmBox('删掉 Tunnel ' + name + '？会同时删掉它下面的所有路由和指向它的 DNS 解析，删了就没了。'))) return;
   const cred = cfmCredBody();
   if(!cred) return;
-  const d = await postJSON('/api/cf/manage/tunnel-delete', Object.assign({tunnel_id: tid}, cred));
+  let d = await postJSON('/api/cf/manage/tunnel-delete', Object.assign({tunnel_id: tid}, cred));
+  if(d.error && d.error.includes('本机 cloudflared 正在用')){
+    if(!(await confirmBox('本机正在用隧道 ' + name + '，仍然删除？'))) return;
+    d = await postJSON('/api/cf/manage/tunnel-delete', Object.assign({tunnel_id: tid, force: true}, cred));
+  }
   if(d.error) return toast(d.error, true);
   if(cfmTunDetailId === tid){ cfmTunDetailId = ''; closeModal('cfmtundetail'); }
   if(d.dns_failed && d.dns_failed.length) toast('Tunnel 已删除，但以下域名的 DNS 没清掉：' + d.dns_failed.join('、'), true);
@@ -1303,7 +1319,8 @@ async function cfmLoadDNSZones(){
   if(!body) return;
   const list = $('#cfmDNSZoneList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
-  const d = await postJSON('/api/cf/zones', body);
+  const d = await cfmPost('/api/cf/zones', body);
+  if(!d) return;
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
   const zones = (d.zones || []).map(z => z.name || z);
   if(!list) return;
@@ -1366,7 +1383,8 @@ function cfmSSLLabel(mode){
 async function cfmLoadZoneSSL(){
   const body = cfmCredBody();
   if(!body || !cfmDNSZone) return;
-  const d = await postJSON('/api/cf/manage/zone-ssl', Object.assign({zone: cfmDNSZone}, body));
+  const d = await cfmPost('/api/cf/manage/zone-ssl', Object.assign({zone: cfmDNSZone}, body));
+  if(!d) return;
   const label = $('#cfmZoneSSLNow');
   const sel = $('#cfmZoneSSL');
   if(d.error){ if(label) label.textContent = '读不到'; return; }
@@ -1406,7 +1424,8 @@ async function cfmLoadDNSRecords(){
   if(!body || !cfmDNSZone) return;
   const list = $('#cfmDNSRecList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
-  const d = await postJSON('/api/cf/manage/dns-list', Object.assign({zone: cfmDNSZone}, body));
+  const d = await cfmPost('/api/cf/manage/dns-list', Object.assign({zone: cfmDNSZone}, body));
+  if(!d) return;
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
   if(!list) return;
   cfmDNSRecords = d.records || [];
@@ -1645,7 +1664,8 @@ async function cfmLoadOriginAll(){
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
   const fb = $('#cfmORFallback');
   if(fb) fb.innerHTML = '';
-  const d = await postJSON('/api/cf/manage/origin-list-all', body);
+  const d = await cfmPost('/api/cf/manage/origin-list-all', body);
+  if(!d) return;
   if(d.error){
     // zones 取不到时回退到按域名单独查，页面不空掉。
     if(list) list.innerHTML = '<div class="errline">汇总失败：' + esc(d.error) + '（可按域名单独查）</div>';
@@ -1661,7 +1681,7 @@ async function cfmLoadOriginAll(){
   if(!rules.length){ list.innerHTML = '<div class="hintline">当前凭证下还没有回源规则。</div>'; return; }
   list.innerHTML = rules.map(r => cfmOriginRowHTML(r)).join('');
   list.querySelectorAll('[data-cfmordel]').forEach(b => {
-    b.onclick = () => cfmDeleteOriginRule(b.dataset.cfmorzone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginAll);
+    b.onclick = () => cfmDeleteOriginRule(b.dataset.cfmorzone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginAll, b.dataset.cfmorid);
   });
 }
 
@@ -1671,15 +1691,15 @@ function cfmOriginRowHTML(r){
     + (r.ssl ? ' · SSL ' + esc(cfmSSLLabel(r.ssl)) : '')
     + '<br><span class="dim">所属域名：' + esc(r.zone || '') + '</span>'
     + (r.enabled === false ? ' <span class="dim">（已停用）</span>' : '')
-    + '</span><button class="danger" data-cfmordel="' + r.index + '" data-cfmorzone="' + esc(r.zone || '') + '" data-cfmordomain="' + esc(r.domain || '') + '">删除</button></div>';
+    + '</span><button class="danger" data-cfmordel="' + r.index + '" data-cfmorzone="' + esc(r.zone || '') + '" data-cfmordomain="' + esc(r.domain || '') + '" data-cfmorid="' + esc(r.id || '') + '">删除</button></div>';
 }
 
-async function cfmDeleteOriginRule(zone, index, domain, reload){
+async function cfmDeleteOriginRule(zone, index, domain, reload, ruleId){
   if(!(await confirmBox('删掉回源规则 ' + (domain || '') + '？会同时删掉该域名的 DNS 解析。'))) return;
   const cred = cfmCredBody();
   if(!cred) return;
-  const dd = await postJSON('/api/cf/manage/origin-delete', Object.assign({zone, index: Number(index)}, cred));
-  if(dd.error) return toast(dd.error, true);
+  const dd = await postJSON('/api/cf/manage/origin-delete', Object.assign({zone, index: Number(index), domain: domain || '', rule_id: ruleId || ''}, cred));
+  if(dd.error){ toast(dd.error, true); if(reload) reload(); return; }
   toast('回源规则已删除' + (dd.domain ? '：' + dd.domain : ''));
   if(reload) reload();
 }
@@ -1700,14 +1720,15 @@ async function cfmLoadOriginListFB(){
   if(!zone) return toast('先填域名', true);
   const list = $('#cfmORDelList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
-  const d = await postJSON('/api/cf/manage/origin-list', Object.assign({zone}, body));
+  const d = await cfmPost('/api/cf/manage/origin-list', Object.assign({zone}, body));
+  if(!d) return;
   if(d.error){ if(list) list.innerHTML = '<div class="errline">' + esc(d.error) + '</div>'; return; }
   if(!list) return;
   const rules = d.rules || [];
   if(!rules.length){ list.innerHTML = '<div class="hintline">该域名没有回源规则。</div>'; return; }
   list.innerHTML = rules.map(r => cfmOriginRowHTML(Object.assign({}, r, {zone}))).join('');
   list.querySelectorAll('[data-cfmordel]').forEach(b => {
-    b.onclick = () => cfmDeleteOriginRule(zone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginListFB);
+    b.onclick = () => cfmDeleteOriginRule(zone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginListFB, b.dataset.cfmorid);
   });
 }
 
@@ -1719,8 +1740,8 @@ async function cfmLoadORSSLNow(){
   if(!zone){ label.textContent = ''; return; }
   const body = cfmCredBody();
   if(!body) return;
-  const d = await postJSON('/api/cf/manage/origin-list', Object.assign({zone}, body));
-  if(!d.error && d.ssl) label.textContent = '（当前：' + cfmSSLLabel(d.ssl) + '）';
+  const d = await cfmPost('/api/cf/manage/origin-list', Object.assign({zone}, body));
+  if(d && !d.error && d.ssl) label.textContent = '（当前：' + cfmSSLLabel(d.ssl) + '）';
 }
 
 

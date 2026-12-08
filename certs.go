@@ -504,7 +504,7 @@ func renewOriginCACert(item *certItem, creds *cfCreds) error {
 	if creds == nil {
 		return fmt.Errorf("先选一个凭证")
 	}
-	certPEM, keyPEM, err := cfOriginCA(item.Domain)
+	certPEM, keyPEM, err := cfOriginCA(creds, item.Domain)
 	if err != nil {
 		return fmt.Errorf("Cloudflare Origin CA 重签失败: %w", err)
 	}
@@ -534,6 +534,8 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 			env = append(env, "CF_Email="+creds.Email, "CF_Key="+creds.Key)
 		}
 	}
+	acmeScrubMu.Lock()
+	defer acmeScrubMu.Unlock()
 	acme, err := ensureAcmeSh(log)
 	if err != nil {
 		return err
@@ -648,14 +650,7 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 		}
 		return nil
 	}
-	var err error
-	if creds != nil {
-		// 让续期全程（包括 Origin CA 的 cfCall）都用选中的凭证
-		err = withNamedCred(creds, run)
-	} else {
-		err = run()
-	}
-	if err != nil {
+	if err := run(); err != nil {
 		return nil, log.String(), "", err
 	}
 	// 续期成功：把本次用的命名凭证记为该域名的默认。
@@ -718,7 +713,7 @@ func deleteCert(domain string, deleteDNS bool) (string, error) {
 	}
 	dnsNote := ""
 	if deleteDNS {
-		if err := cfDeleteCDN(domain); err != nil {
+		if err := cfDeleteCDN(firstNamedCred(), domain); err != nil {
 			dnsNote = "；但 Cloudflare DNS 没删掉：" + err.Error()
 		} else {
 			dnsNote = "；Cloudflare DNS 已删除"
@@ -805,7 +800,7 @@ func runWithTimeout(env []string, timeout time.Duration, name string, args ...st
 }
 
 // issueCert 申请证书。acme.sh + DNS-01，或者 Cloudflare Origin CA。
-func issueCert(spec certIssueSpec) (*certItem, string, error) {
+func issueCert(cr *cfCreds, spec certIssueSpec) (*certItem, string, error) {
 	if spec.Mode == "ip" {
 		return issueIPCert(spec)
 	}
@@ -813,9 +808,12 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 		return issueSelfSignedCert(spec)
 	}
 	lp := panelPaths()
-	// 申请要用的凭证：withCFOnce 期间临时指定的（CredID 指定的命名凭证或
-	// 一次性字段）；都没指定就报错，不再回落任何已保存的全局凭证。
-	creds := loadCFCreds()
+	// 申请要用的凭证：调用方明确指定的（CredID 指定的命名凭证或
+	// 一次性字段）；都没指定就报错，不回落第一条命名凭证。
+	if strings.TrimSpace(spec.CredID) == "" && spec.CFToken == "" && spec.CFKey == "" {
+		return nil, "", fmt.Errorf("先选一个凭证")
+	}
+	creds := cr
 	if creds == nil {
 		return nil, "", fmt.Errorf("先选一个凭证")
 	}
@@ -823,7 +821,7 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	zone, err := cfFindZone(strings.TrimPrefix(domain, "*."))
+	zone, err := cfFindZone(cr, strings.TrimPrefix(domain, "*."))
 	if err != nil {
 		return nil, "", err
 	}
@@ -834,7 +832,7 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 	var log strings.Builder
 
 	if spec.Mode == "origin_ca" {
-		certPEM, keyPEM, err := cfOriginCA(domain)
+		certPEM, keyPEM, err := cfOriginCA(cr, domain)
 		if err != nil {
 			return nil, "", fmt.Errorf("Cloudflare Origin CA 申请失败: %w", err)
 		}
@@ -846,6 +844,8 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 		}
 		log.WriteString("已签发 Cloudflare Origin CA 证书（15 年）\n")
 	} else {
+		acmeScrubMu.Lock()
+		defer acmeScrubMu.Unlock()
 		acme, err := ensureAcmeSh(&log)
 		if err != nil {
 			return nil, log.String(), err
@@ -888,9 +888,9 @@ func issueCert(spec certIssueSpec) (*certItem, string, error) {
 	// 该域名没有任何 DNS 记录时补一条 A 记录（脚本同样的克制：不覆盖已有解析）
 	if !strings.HasPrefix(domain, "*.") {
 		if ip := hostPublicIP(); ip != "" {
-			recs, err := cfDNSRecords(zone.ID, domain)
+			recs, err := cfDNSRecords(cr, zone.ID, domain)
 			if err == nil && len(recs) == 0 {
-				_ = cfUpsertDNS(zone.ID, domain, ip, true)
+				_ = cfUpsertDNS(cr, zone.ID, domain, ip, true)
 				log.WriteString("\n已添加 DNS A 记录 → " + ip)
 			}
 		}

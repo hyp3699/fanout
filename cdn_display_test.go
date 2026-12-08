@@ -46,9 +46,9 @@ func TestCDNDomainsFromLinks(t *testing.T) {
 func TestEnableCDNDisplaysDomain(t *testing.T) {
 	mock, _ := setupCF(t)
 	lp, _ := setupPanel(t)
-	setupNamedCredForCF(t)
+	cr := setupNamedCredForCF(t)
 	writeTestNode(t, lp, "vless-ws-1.json", vlessWSSample)
-	domain, _, err := enableCDN("vless-ws-1.json", "example.com", "cdn")
+	domain, _, err := enableCDN(cr, "vless-ws-1.json", "example.com", "cdn")
 	if err != nil {
 		t.Fatalf("开启 CDN 应成功，实际 %v", err)
 	}
@@ -74,7 +74,7 @@ func TestEnableCDNDisplaysDomain(t *testing.T) {
 		t.Errorf("CDN 的 DNS 解析没写进去，mock DNS=%v", mock.dns)
 	}
 	// 关掉后 cdn_domains 为空。
-	if err := disableCDN("vless-ws-1.json", "cdn.example.com"); err != nil {
+	if err := disableCDN(cr, "vless-ws-1.json", "cdn.example.com"); err != nil {
 		t.Fatalf("关闭 CDN 应成功，实际 %v", err)
 	}
 	nodes, err = listNodes()

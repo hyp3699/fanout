@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -204,14 +203,6 @@ func registerAdminAPI(mux *http.ServeMux) {
 
 // safeErrText 去掉可能出现在错误里的敏感串（Token 之类）。
 func safeErrText(s string) string {
-	creds := loadCFCreds()
-	if creds != nil {
-		if creds.Token != "" {
-			s = strings.ReplaceAll(s, creds.Token, "***")
-		}
-		if creds.Key != "" {
-			s = strings.ReplaceAll(s, creds.Key, "***")
-		}
-	}
+	// 一次性凭证的值由 withCFOnce 在返回错误前换掉（scrubCredErr）
 	return scrubNamedCredSecrets(s)
 }

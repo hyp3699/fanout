@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -114,24 +115,55 @@ func fanoutWorkDir() string {
 // 故意不走 inMainNetns：这些命令跟隧道无关，走 setns 反而在非 root 环境
 // （单测）里直接失败。单测会把 adminExec 换掉。
 var adminExec = func(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return runAdminCmd(nil, "", false, name, args...)
 }
 
 // adminExecInput 跟 adminExec 一样，但把 stdin 喂进去（acme.sh 之类）。
 var adminExecInput = func(stdin string, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return runAdminCmd(nil, stdin, true, name, args...)
 }
 
 // adminExecEnv 带额外环境变量执行，acme.sh 需要 CF_Token 之类。
 var adminExecEnv = func(env []string, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), env...)
+	return runAdminCmd(env, "", false, name, args...)
+}
+
+// adminExecTimeoutOverride 非零时所有命令都用它（单测用）。
+var adminExecTimeoutOverride time.Duration
+
+// adminExecTimeout 按命令给超时：apt/dpkg/下载/安装脚本可能很久，给 10 分钟；
+// systemctl 这类服务管理命令卡住就是出问题了，给 90 秒；其余 3 分钟。
+func adminExecTimeout(name string) time.Duration {
+	if adminExecTimeoutOverride > 0 {
+		return adminExecTimeoutOverride
+	}
+	switch filepath.Base(name) {
+	case "apt", "apt-get", "apt-cache", "dpkg", "curl", "wget", "bash":
+		return 10 * time.Minute
+	case "systemctl", "rc-service", "service", "journalctl":
+		return 90 * time.Second
+	}
+	return 3 * time.Minute
+}
+
+// runAdminCmd 带超时跑一个管理命令；超时后杀掉进程并报超时，
+// handler 的 goroutine 不会一直挂着。
+func runAdminCmd(env []string, stdin string, withStdin bool, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), adminExecTimeout(name))
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// 子进程拿着输出管道不放时，最多再等 5 秒就返回
+	cmd.WaitDelay = 5 * time.Second
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if withStdin {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("执行超时：%s %s", name, strings.Join(args, " "))
+	}
 	return string(out), err
 }
 
@@ -159,6 +191,12 @@ func trimOut(s string) string {
 
 var (
 	reDomain = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	// 单个域名标签（发行版 ID / 代号拼进 URL 前用）
+	reDomainLabel = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	// DNS 记录名（TXT/CNAME 用）：标签里允许下划线，如 _dmarc、_acme-challenge、s1._domainkey
+	reDNSName = regexp.MustCompile(`^(?i)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$`)
+	// Cloudflare 的 Tunnel / DNS 记录 id：32 位十六进制或带横线的 UUID
+	reCFID = regexp.MustCompile(`^[0-9a-f-]{32,36}$`)
 	// 订阅用户名：脚本用 [A-Za-z0-9._-]+，这里同样限制长度，顺便挡住 ".."
 	reUserName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
 	// Nginx 站点文件名：只允许 conf.d 里平铺的 *.conf
@@ -166,6 +204,24 @@ var (
 	// 入站配置文件名：{类型}-{编号}.json
 	reNodeFile = regexp.MustCompile(`^([a-z0-9-]{1,32})-([0-9]{1,3})\.json$`)
 )
+
+// validDNSName 校验 DNS 记录名：同 validDomain，但标签可以带下划线。
+func validDNSName(d string) bool {
+	d = strings.TrimSpace(d)
+	if d == "" || len(d) > 253 {
+		return false
+	}
+	d = strings.TrimPrefix(d, "*.")
+	if strings.ContainsAny(d, "/\\ \t\n:?&#{}[]") {
+		return false
+	}
+	return reDNSName.MatchString(d)
+}
+
+// validCFID 校验拼进 Cloudflare API 路径的 id（防 ../ ? 打到别的端点）。
+func validCFID(id string) bool {
+	return reCFID.MatchString(id)
+}
 
 // validDomain 只接受普通域名（可选通配前缀 *），挡掉路径穿越和奇怪字符。
 func validDomain(d string) bool {

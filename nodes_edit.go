@@ -37,14 +37,20 @@ func loadNode(file string) (*node, map[string]any, error) {
 
 // deleteNode 删入站：临时隧道、端口规则、流量统计用户、配置与链接一起清掉。
 func deleteNode(file string, removeCDN bool) error {
+	if removeCDN {
+		// 先在锁外删 CDN（要走网络），免得拖住别的新建/删除
+		if n, _, err := loadNode(file); err == nil {
+			cr := firstNamedCred()
+			for _, d := range n.CDNDomains {
+				_ = cfDeleteCDN(cr, d)
+			}
+		}
+	}
+	confMu.Lock()
+	defer confMu.Unlock()
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return err
-	}
-	if removeCDN {
-		for _, d := range n.CDNDomains {
-			_ = cfDeleteCDN(d)
-		}
 	}
 	// 临时隧道服务先拆掉，否则 systemd 会一直拉起一个指向已删入站的 cloudflared
 	if n.Quick || quickUnitExists(quickUnitName(n.Kind, n.Number)) {
@@ -67,6 +73,7 @@ func deleteNode(file string, removeCDN bool) error {
 	if err := os.Remove(filepath.Join(lp.ConfDir, file)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	removeEncMarker(file)
 	// ShadowTLS 入站删了，内层 SS 一起清掉，不留孤儿入站（v1.5.24）。
 	_ = removeInnerSS(n)
 	_ = os.Remove(nodeURLFile(n))

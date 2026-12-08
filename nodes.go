@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // 这里处理 sing-box-08.sh 建的入站：读写 /etc/sing-box/conf/{类型}-{编号}.json。
@@ -317,6 +318,10 @@ func describeNode(file string, doc map[string]any) *node {
 	if dec := str(ib["decryption"]); dec != "" && dec != "none" {
 		n.EncOn = true
 		n.encKey, _ = encClientKeyFromDecryption(dec)
+		if n.encKey == "" {
+			// 推导不出来（脚本生成的陌生格式）：用脚本存的客户端密钥标记
+			n.encKey = readEncMarker(file, dec)
+		}
 	}
 	if tls := obj(ib["tls"]); tls != nil && tls["enabled"] == true {
 		n.TLS = true
@@ -594,6 +599,22 @@ func nextNodeNumber(kind string) int {
 	return 0
 }
 
+// confMu 包住改入站集合的整段流程：选编号 → 写文件 → sing-box check → 重载
+// （新建、删除、切换协议）。否则两个请求会抢到同一个编号，或者一个的 check
+// 撞上另一个写了一半的配置、把自己没问题的改动误回滚（v1.5.37）。
+var confMu sync.Mutex
+
+// sbWriteMu 让「写一个配置文件 + 整目录 sing-box check + 失败回滚」原子化，
+// 所有写 sing-box 配置目录的地方都过它（saveNodeDoc、cloudflared 入站）。
+var sbWriteMu sync.Mutex
+
+// writeSingboxConf 写 sing-box 配置目录里的一个文件并校验整个目录，失败回滚。
+func writeSingboxConf(path string, blob []byte, mode os.FileMode) error {
+	sbWriteMu.Lock()
+	defer sbWriteMu.Unlock()
+	return writeVerified(path, blob, mode, singboxCheck)
+}
+
 // saveNodeDoc 写回入站文件：先 check 再落盘，失败自动回滚。
 func saveNodeDoc(file string, doc map[string]any) error {
 	lp := panelPaths()
@@ -602,7 +623,7 @@ func saveNodeDoc(file string, doc map[string]any) error {
 		return err
 	}
 	blob = append(blob, '\n')
-	return writeVerified(filepath.Join(lp.ConfDir, file), blob, 0600, singboxCheck)
+	return writeSingboxConf(filepath.Join(lp.ConfDir, file), blob, 0600)
 }
 
 // singboxCheck 用 sing-box 自己的校验器检查整个配置目录。
@@ -1190,6 +1211,8 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	if !ok {
 		return nil, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
 	}
+	confMu.Lock()
+	defer confMu.Unlock()
 	number := nextNodeNumber(info.Kind)
 	if number == 0 {
 		return nil, fmt.Errorf("编号用完了，先清理一些旧入站")
@@ -1222,8 +1245,10 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	if err := saveNodeDoc(file, doc); err != nil {
 		return nil, err
 	}
+	syncEncMarker(file)
 	cleanup := func() {
 		_ = os.Remove(filepath.Join(lp.ConfDir, file))
+		removeEncMarker(file)
 	}
 	// ShadowTLS 入站裸着走不通：建站时就配好内层 SS + detour
 	// （v1.5.24；内层文件只听 127.0.0.1，不对外放行）。

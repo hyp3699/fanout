@@ -252,12 +252,7 @@ func applyCloudflaredUpdateInner(j *updateJob) error {
 	}
 	// 原子替换：先写到同目录临时文件再 rename，避免替一半崩了留下坏二进制。
 	j.setStage("正在替换", "正在替换二进制")
-	staged := self + ".new"
-	if err := copyFileMode(binPath, staged, 0755); err != nil {
-		return fmt.Errorf("写入新版本失败: %w", err)
-	}
-	if err := os.Rename(staged, self); err != nil {
-		os.Remove(staged)
+	if err := replaceBinaryAtomic(binPath, self); err != nil {
 		return fmt.Errorf("替换二进制失败: %w", err)
 	}
 
@@ -266,12 +261,34 @@ func applyCloudflaredUpdateInner(j *updateJob) error {
 	if len(running) > 0 {
 		j.setStage("正在重启", "正在重启正在跑的隧道，让新版生效")
 		if err := restartQuickTunnels(running); err != nil {
-			if pathExists(backup) {
-				_ = copyFileMode(backup, self, 0755)
-				_ = restartQuickTunnels(running)
+			if !pathExists(backup) {
+				return fmt.Errorf("重启隧道失败（没有旧版本可回滚）: %w", err)
+			}
+			// 回滚也走 .new + rename：单元 Restart=always 可能已把新进程拉起，
+			// 原地覆盖正在跑的二进制会 ETXTBSY。
+			if rbErr := replaceBinaryAtomic(backup, self); rbErr != nil {
+				return fmt.Errorf("重启隧道失败（%v），回滚旧版本也失败: %v", err, rbErr)
+			}
+			if rsErr := restartQuickTunnels(running); rsErr != nil {
+				return fmt.Errorf("重启隧道失败，已回滚旧版本，但旧版本也没起来: %v", rsErr)
 			}
 			return fmt.Errorf("重启隧道失败，已回滚旧版本: %w", err)
 		}
+	}
+	return nil
+}
+
+// replaceBinaryAtomic 把 src 复制到 dst 同目录的 .new 再 rename 过去，
+// 不原地覆盖正在跑的二进制（会 ETXTBSY 或替一半）。
+func replaceBinaryAtomic(src, dst string) error {
+	staged := dst + ".new"
+	if err := copyFileMode(src, staged, 0755); err != nil {
+		os.Remove(staged)
+		return err
+	}
+	if err := os.Rename(staged, dst); err != nil {
+		os.Remove(staged)
+		return err
 	}
 	return nil
 }

@@ -1,11 +1,16 @@
 package main
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 系统页 nginx 网页更新（v1.5.25）：1:1 复现 sing-box-08.sh 里自带的 nginx 更新
@@ -34,6 +39,23 @@ var nginxMainlineKeyringPath = "/usr/share/keyrings/nginx-archive-keyring.gpg"
 var nginxMainConfPath = "/etc/nginx/nginx.conf"
 var osReleasePath = "/etc/os-release"
 var nginxSigningKeyURL = "https://nginx.org/keys/nginx_signing.key"
+
+// nginxRepoBaseURL 是 nginx.org mainline 仓库；「检查更新」直接读它的
+// Packages 索引，不写源、不装依赖、不 apt-get update（v1.5.37：检查无副作用）。
+var nginxRepoBaseURL = "https://nginx.org/packages/mainline"
+var nginxRepoHTTP = &http.Client{Timeout: 30 * time.Second}
+
+// nginxPIDFile 是 nginx master 的 pid 文件；单测里换掉。
+var nginxPIDFile = "/run/nginx.pid"
+
+// nginxAptOpts 让 dpkg 遇到改过的 conffile 时保留本机版本、不弹交互
+// （nginx.org 包替换发行版包时 /etc/nginx 下的文件会冲突）。
+var nginxAptOpts = []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
+
+func aptInstallArgs(extra ...string) []string {
+	args := append([]string{"install", "-y"}, nginxAptOpts...)
+	return append(args, extra...)
+}
 
 const nginxMainlineSourceTmpl = "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/mainline/%s %s nginx\n"
 
@@ -132,7 +154,7 @@ func ensureNginxMainlineSource() error {
 	}
 	// 脚本：apt install -y curl gnupg2 ca-certificates lsb-release debian-archive-keyring
 	env := []string{"DEBIAN_FRONTEND=noninteractive"}
-	if out, err := adminExecEnv(env, "apt", "install", "-y", "curl", "gnupg2", "ca-certificates", "lsb-release", "debian-archive-keyring"); err != nil {
+	if out, err := adminExecEnv(env, "apt", aptInstallArgs("curl", "gnupg2", "ca-certificates", "lsb-release", "debian-archive-keyring")...); err != nil {
 		return fmt.Errorf("安装依赖失败: %s", trimOut(out))
 	}
 	// 脚本：curl -s https://nginx.org/keys/nginx_signing.key | gpg --dearmor | tee /usr/share/keyrings/nginx-archive-keyring.gpg
@@ -196,13 +218,128 @@ func nginxLatestVersion() (string, error) {
 	return v, nil
 }
 
-// checkNginxUpdate 比对当前 nginx 版本与 mainline 源里的最新候选版本。
+// nginxMainlineConfigured 只读地看 mainline 源是否已配好（源文件 + 密钥）。
+func nginxMainlineConfigured() bool {
+	blob, err := os.ReadFile(nginxMainlineSourcePath)
+	if err != nil || !strings.Contains(string(blob), "nginx.org/packages/mainline") {
+		return false
+	}
+	_, err = os.Stat(nginxMainlineKeyringPath)
+	return err == nil
+}
+
+// nginxDistro 只读地取发行版 ID 与代号（/etc/os-release，缺代号时问 lsb_release）。
+func nginxDistro() (string, string) {
+	osID, codename := "debian", ""
+	if blob, err := os.ReadFile(osReleasePath); err == nil {
+		if id := parseOsReleaseID(string(blob)); id != "" {
+			osID = id
+		}
+		for _, line := range strings.Split(string(blob), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "VERSION_CODENAME=") {
+				codename = strings.Trim(strings.TrimPrefix(line, "VERSION_CODENAME="), `"'`)
+			}
+		}
+	}
+	if codename == "" {
+		if out, err := adminExec("lsb_release", "-cs"); err == nil {
+			codename = strings.TrimSpace(out)
+		}
+	}
+	return osID, codename
+}
+
+// nginxDebArch 取 dpkg 的架构名（amd64 / arm64 …）。
+func nginxDebArch() string {
+	if out, err := adminExec("dpkg", "--print-architecture"); err == nil {
+		if a := strings.TrimSpace(out); a != "" && !strings.ContainsAny(a, " /\n") {
+			return a
+		}
+	}
+	return runtime.GOARCH
+}
+
+// parseRepoPackagesLatest 从 Packages 索引里取 nginx 包的最高版本。
+func parseRepoPackagesLatest(text string) string {
+	best := ""
+	for _, stanza := range strings.Split(text, "\n\n") {
+		pkg, ver := "", ""
+		for _, line := range strings.Split(stanza, "\n") {
+			switch {
+			case strings.HasPrefix(line, "Package:"):
+				pkg = strings.TrimSpace(strings.TrimPrefix(line, "Package:"))
+			case strings.HasPrefix(line, "Version:"):
+				ver = strings.TrimSpace(strings.TrimPrefix(line, "Version:"))
+			}
+		}
+		if pkg == "nginx" && ver != "" && (best == "" || compareDebianVersion(ver, best) > 0) {
+			best = ver
+		}
+	}
+	return best
+}
+
+// nginxRepoLatest 直接读 nginx.org mainline 仓库的 Packages.gz 拿最新版本。
+func nginxRepoLatest() (string, error) {
+	osID, codename := nginxDistro()
+	if codename == "" || !reDomainLabel.MatchString(codename) || !reDomainLabel.MatchString(osID) {
+		return "", fmt.Errorf("读不到发行版代号")
+	}
+	arch := nginxDebArch()
+	url := fmt.Sprintf("%s/%s/dists/%s/nginx/binary-%s/Packages.gz", nginxRepoBaseURL, osID, codename, arch)
+	resp, err := nginxRepoHTTP.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("nginx.org 返回 HTTP %d", resp.StatusCode)
+	}
+	zr, err := gzip.NewReader(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", err
+	}
+	blob, err := io.ReadAll(io.LimitReader(zr, 32<<20))
+	if err != nil {
+		return "", err
+	}
+	v := parseRepoPackagesLatest(string(blob))
+	if v == "" {
+		return "", fmt.Errorf("nginx.org 仓库里没有 nginx 包")
+	}
+	return v, nil
+}
+
+// nginxLatestVersionReadOnly 是「检查更新」用的最新版查询：只读，
+// 先读 nginx.org 仓库索引；读不到且本机已配 mainline 源时退回 apt-cache policy。
+func nginxLatestVersionReadOnly() (string, error) {
+	if err := nginxAptReady(); err != nil {
+		return "", err
+	}
+	v, repoErr := nginxRepoLatest()
+	if repoErr == nil {
+		return v, nil
+	}
+	if nginxMainlineConfigured() {
+		out, err := adminExec("apt-cache", "policy", "nginx")
+		if c := parseAptCandidate(out); c != "" {
+			return c, nil
+		}
+		if err != nil && strings.TrimSpace(out) == "" {
+			return "", fmt.Errorf("读 apt 候选版本失败: %v", err)
+		}
+	}
+	return "", fmt.Errorf("读不到 nginx.org 最新版本: %v", repoErr)
+}
+
+// checkNginxUpdate 比对当前 nginx 版本与 mainline 的最新版本。只读，没有副作用。
 func checkNginxUpdate() (*NginxUpdateStatus, error) {
 	cur, err := nginxCurrentVersion()
 	if err != nil {
 		return nil, err
 	}
-	latest, err := nginxLatestVersion()
+	latest, err := nginxLatestVersionReadOnly()
 	if err != nil {
 		return nil, err
 	}
@@ -371,9 +508,9 @@ func applyNginxUpdateInner(j *updateJob) error {
 
 	j.setStage("正在升级", "正在升级 nginx 到 "+latest)
 	env := []string{"DEBIAN_FRONTEND=noninteractive"}
-	if _, err := adminExecEnv(env, "apt", "install", "-y", "--only-upgrade", "nginx"); err != nil {
+	if _, err := adminExecEnv(env, "apt", aptInstallArgs("--only-upgrade", "nginx")...); err != nil {
 		// 脚本同款回退：--only-upgrade 不行就直接装
-		if out2, err2 := adminExecEnv(env, "apt", "install", "-y", "nginx"); err2 != nil {
+		if out2, err2 := adminExecEnv(env, "apt", aptInstallArgs("nginx")...); err2 != nil {
 			return fmt.Errorf("升级 nginx 失败: %s", trimOut(out2))
 		}
 	}
@@ -399,7 +536,18 @@ func applyNginxUpdateInner(j *updateJob) error {
 		return fmt.Errorf("nginx 重载失败: %s", trimOut(out))
 	}
 
-	j.setStage("正在确认", "正在确认新版本号")
+	// reload 不会换掉 master 进程的二进制：正在跑的还是旧版时重启一次。
+	j.setStage("正在确认", "正在确认正在运行的是新版本")
+	if nginxRunningOld() {
+		if hasCmd("systemctl") {
+			if out, err := adminExec("systemctl", "restart", "nginx"); err != nil {
+				return fmt.Errorf("nginx 重启失败: %s", trimOut(out))
+			}
+		}
+		if nginxRunningOld() {
+			return fmt.Errorf("nginx 仍在运行旧版本，请手动重启 nginx")
+		}
+	}
 	newVer, err := nginxCurrentVersion()
 	if err != nil {
 		return err
@@ -409,6 +557,30 @@ func applyNginxUpdateInner(j *updateJob) error {
 		return fmt.Errorf("升级后版本仍是 %s，不是目标 %s", newVer, latest)
 	}
 	return nil
+}
+
+// nginxRunningExe 读 nginx master 进程正在跑的二进制路径（/proc/<pid>/exe）。
+// 二进制被包管理器换掉后，旧进程的路径带 " (deleted)" 后缀。
+var nginxRunningExe = func() (string, error) {
+	blob, err := os.ReadFile(nginxPIDFile)
+	if err != nil {
+		return "", err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(blob)))
+	if err != nil || pid <= 0 {
+		return "", fmt.Errorf("pid 文件内容不对")
+	}
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
+// nginxRunningOld 正在跑的 nginx master 是否还是被替换掉的旧二进制。
+// 读不到（没在跑、没权限）时返回 false，交给后面的版本确认。
+func nginxRunningOld() bool {
+	exe, err := nginxRunningExe()
+	if err != nil {
+		return false
+	}
+	return strings.HasSuffix(exe, " (deleted)")
 }
 
 // ensureSitesEnabledInclude 是脚本那段 sed 的 Go 版：

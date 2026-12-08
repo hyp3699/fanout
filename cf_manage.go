@@ -42,6 +42,7 @@ func originRuleView(index int, rule any) map[string]any {
 	enabled, _ := o["enabled"].(bool)
 	return map[string]any{
 		"index":       index,
+		"id":          str(o["id"]),
 		"description": str(o["description"]),
 		"domain":      parseOriginRuleDomain(str(o["expression"])),
 		"port":        port,
@@ -72,15 +73,55 @@ type cfManageBody struct {
 	Prefix     string         `json:"prefix"`
 	SSL        string         `json:"ssl"` // keep / full / flexible（新建回源规则用）；off / flexible / full / strict（改域名 SSL 用）
 	Index      int            `json:"index"`
+	Domain     string         `json:"domain"`  // 删回源规则时核对用
+	RuleID     string         `json:"rule_id"` // 删回源规则时核对用（可空）
+	Force      bool           `json:"force"`   // 删本机正在用的隧道时确认过
 }
 
-func (b *cfManageBody) decodeZone(c *apiCtx) (cfZone, bool) {
+// needTunnelID 校验请求里的 Tunnel id（拼进 API 路径前必须过）。
+func (b *cfManageBody) needTunnelID(c *apiCtx) bool {
+	b.TunnelID = strings.ToLower(strings.TrimSpace(b.TunnelID))
+	if b.TunnelID == "" {
+		c.fail(http.StatusBadRequest, "先选一个 Tunnel")
+		return false
+	}
+	if !validCFID(b.TunnelID) {
+		c.fail(http.StatusBadRequest, "Tunnel id 无效")
+		return false
+	}
+	return true
+}
+
+// needRecordID 校验请求里的 DNS 记录 id。
+func (b *cfManageBody) needRecordID(c *apiCtx) bool {
+	b.RecordID = strings.ToLower(strings.TrimSpace(b.RecordID))
+	if b.RecordID == "" {
+		c.fail(http.StatusBadRequest, "先选一条 DNS 记录")
+		return false
+	}
+	if !validCFID(b.RecordID) {
+		c.fail(http.StatusBadRequest, "记录 id 无效")
+		return false
+	}
+	return true
+}
+
+// validRecordName 记录名校验：TXT/CNAME 允许下划线（_dmarc 等），其余同域名。
+func validRecordName(typ, name string) bool {
+	switch typ {
+	case "TXT", "CNAME":
+		return validDNSName(name)
+	}
+	return validDomain(name)
+}
+
+func (b *cfManageBody) decodeZone(c *apiCtx, cr *cfCreds) (cfZone, bool) {
 	zone := strings.TrimSpace(b.Zone)
 	if zone == "" {
 		c.fail(http.StatusOK, "先选域名")
 		return cfZone{}, false
 	}
-	z, err := cfFindZone(zone)
+	z, err := cfFindZone(cr, zone)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 		return cfZone{}, false
@@ -101,18 +142,18 @@ func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []map[string]any
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
-		tunnels, err := cfListTunnels(acct)
+		tunnels, err := cfListTunnels(cr, acct)
 		if err != nil {
 			return err
 		}
 		for _, t := range tunnels {
 			var hostnames []string
-			if ingress, err := cfTunnelIngress(acct, t.ID); err == nil {
+			if ingress, err := cfTunnelIngress(cr, acct, t.ID); err == nil {
 				seen := map[string]bool{}
 				for _, e := range ingress {
 					if h := str(obj(e)["hostname"]); h != "" && !seen[h] {
@@ -154,8 +195,7 @@ func handleCFManageTunnelRoute(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusBadRequest, "隧道域名无效")
 		return
 	}
-	if strings.TrimSpace(body.TunnelID) == "" {
-		c.fail(http.StatusBadRequest, "先选一个 Tunnel")
+	if !body.needTunnelID(c) {
 		return
 	}
 	if !validPort(body.Port) {
@@ -166,12 +206,12 @@ func handleCFManageTunnelRoute(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		path = "/"
 	}
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
-		return cfAddTunnelRoute(acct, body.TunnelID, hostname, path, body.Port, body.HTTPS)
+		return cfAddTunnelRoute(cr, acct, body.TunnelID, hostname, path, body.Port, body.HTTPS)
 	})
 	recordOp("添加 Tunnel 路由", hostname+path, err)
 	if err != nil {
@@ -246,12 +286,12 @@ func handleCFManageTunnelCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created cfTunnel
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
-		created, err = cfCreateTunnel(acct, name)
+		created, err = cfCreateTunnel(cr, acct, name)
 		return err
 	})
 	recordOp("新建 Tunnel", name, err)
@@ -272,17 +312,16 @@ func handleCFManageTunnelIngress(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
-	if strings.TrimSpace(body.TunnelID) == "" {
-		c.fail(http.StatusBadRequest, "先选一个 Tunnel")
+	if !body.needTunnelID(c) {
 		return
 	}
 	var routes []map[string]any
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
-		ingress, err := cfTunnelIngress(acct, body.TunnelID)
+		ingress, err := cfTunnelIngress(cr, acct, body.TunnelID)
 		if err != nil {
 			return err
 		}
@@ -303,8 +342,8 @@ func handleCFManageTunnelIngress(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"routes": routes})
 }
 
-// handleCFManageTunnelRouteDelete 删除一条隧道路由（域名+路径），同时删掉
-// 该域名的 DNS 解析（CNAME），不留死记录。DNS 清理失败时路由已经删了，
+// handleCFManageTunnelRouteDelete 删除一条隧道路由（域名+路径）；该域名
+// 没有别的路由了才删它的 DNS 解析（CNAME），不留死记录。DNS 清理失败时路由已经删了，
 // 用 dns_warn 带回原因，不把整件事报成失败。
 func handleCFManageTunnelRouteDelete(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
@@ -320,23 +359,23 @@ func handleCFManageTunnelRouteDelete(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusBadRequest, "隧道域名无效")
 		return
 	}
-	if strings.TrimSpace(body.TunnelID) == "" {
-		c.fail(http.StatusBadRequest, "先选一个 Tunnel")
+	if !body.needTunnelID(c) {
 		return
 	}
 	path := normRoutePath(body.Path)
 	var dnsWarn string
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
-		ingress, err := cfTunnelIngress(acct, body.TunnelID)
+		ingress, err := cfTunnelIngress(cr, acct, body.TunnelID)
 		if err != nil {
 			return err
 		}
 		kept := []any{}
 		removed := false
+		hostStillUsed := false
 		for _, e := range ingress {
 			o := obj(e)
 			if o == nil {
@@ -349,18 +388,24 @@ func handleCFManageTunnelRouteDelete(w http.ResponseWriter, r *http.Request) {
 				removed = true
 				continue
 			}
+			if strings.EqualFold(str(o["hostname"]), hostname) {
+				hostStillUsed = true
+			}
 			kept = append(kept, e)
 		}
 		if !removed {
 			return fmt.Errorf("路由不存在：%s%s", hostname, path)
 		}
 		kept = append(kept, map[string]any{"service": "http_status:404"})
-		if err := cfPutTunnelIngress(acct, body.TunnelID, kept); err != nil {
+		if err := cfPutTunnelIngress(cr, acct, body.TunnelID, kept); err != nil {
 			return err
 		}
-		if zone, err := cfFindZone(hostname); err != nil {
+		if hostStillUsed {
+			return nil // 同域名还有别的路径路由，DNS 留着
+		}
+		if zone, err := cfFindZone(cr, hostname); err != nil {
 			dnsWarn = "找不到该域名所在的 Zone：" + safeErrText(err.Error())
-		} else if err := cfDeleteDNS(zone.ID, hostname); err != nil {
+		} else if err := cfDeleteDNS(cr, zone.ID, hostname); err != nil {
 			dnsWarn = "DNS 没清掉：" + safeErrText(err.Error())
 		}
 		return nil
@@ -377,6 +422,9 @@ func handleCFManageTunnelRouteDelete(w http.ResponseWriter, r *http.Request) {
 	c.ok(resp)
 }
 
+// errTunnelInUseLocal 本机 cloudflared 入站正连着这个隧道（前端认这句话弹确认）。
+const errTunnelInUseLocal = "本机 cloudflared 正在用这个隧道"
+
 // handleCFManageTunnelDelete 删除一个 Tunnel，并清理指向它的路由 DNS 记录
 // （每个 ingress 域名对应的 A/AAAA/CNAME），否则留下死记录。DNS 清理失败
 // 的域名列在 dns_failed 里带回，隧道本身已经删了。
@@ -389,18 +437,24 @@ func handleCFManageTunnelDelete(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
-	if strings.TrimSpace(body.TunnelID) == "" {
-		c.fail(http.StatusBadRequest, "先选一个 Tunnel")
+	if !body.needTunnelID(c) {
+		return
+	}
+	if local := localTunnelID(); local != "" && local == body.TunnelID && !body.Force {
+		c.fail(http.StatusOK, "%s", errTunnelInUseLocal)
 		return
 	}
 	var dnsFailed []string
-	err := withCFOnce(body.cfOnce, func() error {
-		acct, err := cfAccountID()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		acct, err := cfAccountID(cr)
 		if err != nil {
 			return err
 		}
+		if body.Force {
+			_ = cfCleanupTunnelConnections(cr, acct, body.TunnelID)
+		}
 		var hostnames []string
-		if ingress, err := cfTunnelIngress(acct, body.TunnelID); err == nil {
+		if ingress, err := cfTunnelIngress(cr, acct, body.TunnelID); err == nil {
 			seen := map[string]bool{}
 			for _, e := range ingress {
 				if h := str(obj(e)["hostname"]); h != "" && !seen[h] {
@@ -409,16 +463,16 @@ func handleCFManageTunnelDelete(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if err := cfDeleteTunnel(acct, body.TunnelID); err != nil {
+		if err := cfDeleteTunnel(cr, acct, body.TunnelID); err != nil {
 			return err
 		}
 		for _, h := range hostnames {
-			zone, err := cfFindZone(h)
+			zone, err := cfFindZone(cr, h)
 			if err != nil {
 				dnsFailed = append(dnsFailed, h)
 				continue
 			}
-			if err := cfDeleteDNS(zone.ID, h); err != nil {
+			if err := cfDeleteDNS(cr, zone.ID, h); err != nil {
 				dnsFailed = append(dnsFailed, h)
 			}
 		}
@@ -447,12 +501,12 @@ func handleCFManageDNSList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var recs []map[string]any
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
-		list, err := cfListDNS(zone.ID)
+		list, err := cfListDNS(cr, zone.ID)
 		if err != nil {
 			return err
 		}
@@ -533,17 +587,17 @@ func handleCFManageDNSAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	var domain string
 	var created map[string]any
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
 		domain = composeRecordName(zone.Name, host)
-		if typ != "SRV" && !validDomain(domain) {
+		if typ != "SRV" && !validRecordName(typ, domain) {
 			return fmt.Errorf("域名无效：%s", domain)
 		}
 		var err error
-		created, err = cfCreateDNSRecord(zone.ID, cfDNSRecordInput{
+		created, err = cfCreateDNSRecord(cr, zone.ID, cfDNSRecordInput{
 			Type: typ, Name: domain, Content: content, TTL: body.TTL,
 			Proxied: body.Proxied, Priority: body.Priority, Data: body.Data,
 		})
@@ -574,8 +628,7 @@ func handleCFManageDNSUpdate(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
-	if strings.TrimSpace(body.RecordID) == "" {
-		c.fail(http.StatusBadRequest, "先选一条 DNS 记录")
+	if !body.needRecordID(c) {
 		return
 	}
 	typ := strings.ToUpper(strings.TrimSpace(body.RecordType))
@@ -592,16 +645,16 @@ func handleCFManageDNSUpdate(w http.ResponseWriter, r *http.Request) {
 		content = strings.TrimSpace(body.IP)
 	}
 	var domain string
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
 		domain = composeRecordName(zone.Name, host)
-		if typ != "SRV" && !validDomain(domain) {
+		if typ != "SRV" && !validRecordName(typ, domain) {
 			return fmt.Errorf("域名无效：%s", domain)
 		}
-		return cfUpdateDNSRecord(zone.ID, body.RecordID, cfDNSRecordInput{
+		return cfUpdateDNSRecord(cr, zone.ID, body.RecordID, cfDNSRecordInput{
 			Type: typ, Name: domain, Content: content, TTL: body.TTL,
 			Proxied: body.Proxied, Priority: body.Priority, Data: body.Data,
 		})
@@ -627,16 +680,15 @@ func handleCFManageDNSDelete(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
-	if strings.TrimSpace(body.RecordID) == "" {
-		c.fail(http.StatusBadRequest, "先选一条 DNS 记录")
+	if !body.needRecordID(c) {
 		return
 	}
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
-		return cfDeleteDNSRecord(zone.ID, body.RecordID)
+		return cfDeleteDNSRecord(cr, zone.ID, body.RecordID)
 	})
 	recordOp("删除 DNS 解析", body.RecordID, err)
 	if err != nil {
@@ -661,14 +713,14 @@ func handleCFManageZoneSSL(w http.ResponseWriter, r *http.Request) {
 	}
 	var mode string
 	var zoneName string
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
 		zoneName = zone.Name
 		var err error
-		mode, err = cfGetSSL(zone.ID)
+		mode, err = cfGetSSL(cr, zone.ID)
 		return err
 	})
 	if err != nil {
@@ -700,13 +752,13 @@ func handleCFManageZoneSSLSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var zoneName string
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
 		zoneName = zone.Name
-		return cfSetSSL(zone.ID, ssl)
+		return cfSetSSL(cr, zone.ID, ssl)
 	})
 	recordOp("设置域名 SSL", zoneName+" → "+ssl, err)
 	if err != nil {
@@ -731,19 +783,19 @@ func handleCFManageOriginList(w http.ResponseWriter, r *http.Request) {
 	}
 	var views []map[string]any
 	ssl := ""
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
-		rules, err := cfGetOriginRules(zone.ID)
+		rules, err := cfGetOriginRules(cr, zone.ID)
 		if err != nil {
 			return err
 		}
 		for i, rule := range rules {
 			views = append(views, originRuleView(i, rule))
 		}
-		if mode, err := cfGetSSL(zone.ID); err == nil {
+		if mode, err := cfGetSSL(cr, zone.ID); err == nil {
 			ssl = mode
 		}
 		return nil
@@ -773,18 +825,18 @@ func handleCFManageOriginListAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var views []map[string]any
-	err := withCFOnce(body.cfOnce, func() error {
-		zones, err := cfZones()
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zones, err := cfZones(cr)
 		if err != nil {
 			return err
 		}
 		for _, z := range zones {
-			rules, err := cfGetOriginRules(z.ID)
+			rules, err := cfGetOriginRules(cr, z.ID)
 			if err != nil {
 				return err
 			}
 			ssl := ""
-			if mode, err := cfGetSSL(z.ID); err == nil {
+			if mode, err := cfGetSSL(cr, z.ID); err == nil {
 				ssl = mode
 			}
 			for i, rule := range rules {
@@ -835,8 +887,8 @@ func handleCFManageOriginAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var domain string
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
@@ -844,8 +896,11 @@ func handleCFManageOriginAdd(w http.ResponseWriter, r *http.Request) {
 		if !validDomain(domain) {
 			return fmt.Errorf("域名无效：%s", domain)
 		}
+		if err := cfCheckOriginRoom(cr, zone.ID, domain); err != nil {
+			return err
+		}
 		if ssl == "full" || ssl == "flexible" {
-			if err := cfSetSSL(zone.ID, ssl); err != nil {
+			if err := cfSetSSL(cr, zone.ID, ssl); err != nil {
 				return err
 			}
 		}
@@ -853,10 +908,10 @@ func handleCFManageOriginAdd(w http.ResponseWriter, r *http.Request) {
 		if ip == "" {
 			return fmt.Errorf("拿不到本机公网 IP，无法配 DNS")
 		}
-		if err := cfUpsertDNS(zone.ID, domain, ip, true); err != nil {
+		if err := cfUpsertDNS(cr, zone.ID, domain, ip, true); err != nil {
 			return err
 		}
-		return cfSetOriginPort(zone.ID, domain, body.Port)
+		return cfSetOriginPort(cr, zone.ID, domain, body.Port)
 	})
 	recordOp("新建回源规则", domain, err)
 	if err != nil {
@@ -872,7 +927,8 @@ func handleCFManageOriginAdd(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"domain": domain, "port": body.Port, "ssl": ssl})
 }
 
-// handleCFManageOriginDelete 删除回源规则：按序号删一条，同时删掉
+// handleCFManageOriginDelete 删除回源规则：按序号删一条（核对域名/规则 id
+// 与前端看到的一致才删），同时删掉
 // 该域名的 DNS 解析（与脚本 cf_delete_origin_rule_menu 一致）。
 func handleCFManageOriginDelete(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
@@ -883,28 +939,39 @@ func handleCFManageOriginDelete(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
+	want := strings.ToLower(strings.Trim(strings.TrimSpace(body.Domain), "."))
+	if want == "" {
+		c.fail(http.StatusBadRequest, "缺少规则域名，请刷新")
+		return
+	}
 	var domain string
-	err := withCFOnce(body.cfOnce, func() error {
-		zone, ok := body.decodeZone(c)
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
 		}
-		rules, err := cfGetOriginRules(zone.ID)
+		rules, err := cfGetOriginRules(cr, zone.ID)
 		if err != nil {
 			return err
 		}
 		if body.Index < 0 || body.Index >= len(rules) {
-			return fmt.Errorf("规则不存在")
+			return fmt.Errorf("规则已变化，请刷新")
 		}
-		domain = parseOriginRuleDomain(str(obj(rules[body.Index])["expression"]))
+		rule := obj(rules[body.Index])
+		domain = parseOriginRuleDomain(str(rule["expression"]))
 		if domain == "" {
 			return fmt.Errorf("无法从回源规则中获取域名")
 		}
+		// 列表可能过期：序号对应的规则必须还是前端看到的那条，否则不删
+		if !strings.EqualFold(domain, want) || (body.RuleID != "" && str(rule["id"]) != body.RuleID) {
+			domain = ""
+			return fmt.Errorf("规则已变化，请刷新")
+		}
 		kept := append(append([]any{}, rules[:body.Index]...), rules[body.Index+1:]...)
-		if err := cfPutOriginRules(zone.ID, kept); err != nil {
+		if err := cfPutOriginRules(cr, zone.ID, kept); err != nil {
 			return err
 		}
-		return cfDeleteDNS(zone.ID, domain)
+		return cfDeleteDNS(cr, zone.ID, domain)
 	})
 	recordOp("删除回源规则", domain, err)
 	if err != nil {

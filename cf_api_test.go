@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/md5"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,7 +151,7 @@ func (m *cfMock) dnsHandler(w http.ResponseWriter, r *http.Request, body []byte,
 	case http.MethodPost, http.MethodPut:
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
-		payload["id"] = str(payload["name"]) + "-rec"
+		payload["id"] = fmt.Sprintf("%x", md5.Sum([]byte(str(payload["name"])+"|"+str(payload["type"]))))
 		if r.Method == http.MethodPut {
 			// PUT /dns_records/<id>：按 id 找，找到了就地替换（改名也生效）。
 			id := filepath.Base(r.URL.Path)
@@ -203,18 +205,16 @@ func setupCF(t *testing.T) (*cfMock, *httptest.Server) {
 
 // setupNamedCredForCF 加一条命名凭证给 Cloudflare API 测试用（全局凭证已移除，
 // cfCall 默认用按名字排序的第一条命名凭证）。
-func setupNamedCredForCF(t *testing.T) {
+func setupNamedCredForCF(t *testing.T) *cfCreds {
 	t.Helper()
 	if _, err := addNamedCred(&namedCred{Name: "测试", Kind: "token", Token: "abcdefghijklmnopqrstuvwxyz123456"}); err != nil {
 		t.Fatal(err)
 	}
+	return firstNamedCred()
 }
 
 func TestCFTokenFileMigratesToNamedCred(t *testing.T) {
 	lp, _ := setupPanel(t)
-	if c := loadCFCreds(); c != nil {
-		t.Fatal("一开始不该有凭证")
-	}
 	if firstNamedCred() != nil {
 		t.Fatal("一开始不该有命名凭证")
 	}
@@ -236,49 +236,45 @@ func TestCFTokenFileMigratesToNamedCred(t *testing.T) {
 	if strings.Contains(c.masked(), c.Token) {
 		t.Error("脱敏后不该出现完整 Token")
 	}
-	// loadCFCreds 只返回操作期间的临时凭证，不再读落盘文件
-	if loadCFCreds() != nil {
-		t.Error("没有临时凭证时 loadCFCreds 应返回 nil")
-	}
 	// 删掉命名凭证后，Cloudflare API 应该报“先配置凭证”
 	if err := deleteNamedCred(loadCredStore().Creds[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cfCall("GET", "/zones", nil); err == nil || !strings.Contains(err.Error(), "先配置凭证") {
+	if _, err := cfCall(firstNamedCred(), "GET", "/zones", nil); err == nil || !strings.Contains(err.Error(), "先配置凭证") {
 		t.Errorf("没有凭证时 cfCall 应该报“先配置凭证”，实际 %v", err)
 	}
 }
 
 func TestCFZonesAndFind(t *testing.T) {
 	_, _ = setupCF(t)
-	setupNamedCredForCF(t)
-	zones, err := cfZones()
+	cr := setupNamedCredForCF(t)
+	zones, err := cfZones(cr)
 	if err != nil || len(zones) != 2 {
 		t.Fatalf("域名列表不对: %v %+v", err, zones)
 	}
-	zone, err := cfFindZone("node.example.com")
+	zone, err := cfFindZone(cr, "node.example.com")
 	if err != nil || zone.ID != "zone-example" {
 		t.Fatalf("Zone 匹配不对: %v %+v", err, zone)
 	}
-	if _, err := cfFindZone("other.net"); err == nil {
+	if _, err := cfFindZone(cr, "other.net"); err == nil {
 		t.Error("不存在的域名应该报错")
 	}
-	if err := cfVerify(); err != nil {
+	if err := cfVerify(cr); err != nil {
 		t.Errorf("凭证应该有效: %v", err)
 	}
 }
 
 func TestCFDNSLifecycle(t *testing.T) {
 	mock, _ := setupCF(t)
-	setupNamedCredForCF(t)
-	if err := cfUpsertDNS("zone-example", "node.example.com", "203.0.113.9", true); err != nil {
+	cr := setupNamedCredForCF(t)
+	if err := cfUpsertDNS(cr, "zone-example", "node.example.com", "203.0.113.9", true); err != nil {
 		t.Fatalf("加 DNS 失败: %v", err)
 	}
 	if len(mock.dns) != 1 || str(mock.dns[0]["type"]) != "A" {
 		t.Fatalf("DNS 记录不对: %+v", mock.dns)
 	}
 	// 再调一次应该是 PUT 覆盖，而不是再加一条
-	if err := cfUpsertDNS("zone-example", "node.example.com", "203.0.113.10", true); err != nil {
+	if err := cfUpsertDNS(cr, "zone-example", "node.example.com", "203.0.113.10", true); err != nil {
 		t.Fatalf("改 DNS 失败: %v", err)
 	}
 	if len(mock.dns) != 1 || str(mock.dns[0]["content"]) != "203.0.113.10" {
@@ -286,14 +282,14 @@ func TestCFDNSLifecycle(t *testing.T) {
 	}
 	// 同名 MX 不该被删
 	mock.dns = append(mock.dns, map[string]any{"id": "mx-1", "type": "MX", "name": "node.example.com", "content": "mail"})
-	if err := cfDeleteDNS("zone-example", "node.example.com"); err != nil {
+	if err := cfDeleteDNS(cr, "zone-example", "node.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if len(mock.dns) != 1 || str(mock.dns[0]["type"]) != "MX" {
 		t.Fatalf("只该删 A/AAAA/CNAME: %+v", mock.dns)
 	}
 	// IPv6 用 AAAA
-	if err := cfUpsertDNS("zone-example", "v6.example.com", "2001:db8::1", true); err != nil {
+	if err := cfUpsertDNS(cr, "zone-example", "v6.example.com", "2001:db8::1", true); err != nil {
 		t.Fatal(err)
 	}
 	last := mock.dns[len(mock.dns)-1]
@@ -304,21 +300,21 @@ func TestCFDNSLifecycle(t *testing.T) {
 
 func TestCFOriginRules(t *testing.T) {
 	mock, _ := setupCF(t)
-	setupNamedCredForCF(t)
-	rules, err := cfGetOriginRules("zone-example")
+	cr := setupNamedCredForCF(t)
+	rules, err := cfGetOriginRules(cr, "zone-example")
 	if err != nil || len(rules) > 0 {
 		t.Fatalf("一开始没有回源规则，应返回空而不是报错: %v %+v", err, rules)
 	}
 	// 手工加一条别人的规则，确认不会被我们覆盖
 	mock.origin = []any{map[string]any{"description": "手写的", "expression": `(http.host eq "keep.example.com")`}}
-	if err := cfSetOriginPort("zone-example", "node.example.com", 2053); err != nil {
+	if err := cfSetOriginPort(cr, "zone-example", "node.example.com", 2053); err != nil {
 		t.Fatalf("设置回源端口失败: %v", err)
 	}
 	if len(mock.origin) != 2 {
 		t.Fatalf("应该保留别人的规则并加一条新的: %+v", mock.origin)
 	}
 	// 同一个域名再来一次应该替换
-	if err := cfSetOriginPort("zone-example", "node.example.com", 8443); err != nil {
+	if err := cfSetOriginPort(cr, "zone-example", "node.example.com", 8443); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
@@ -334,7 +330,7 @@ func TestCFOriginRules(t *testing.T) {
 	if count != 1 || int(port) != 8443 {
 		t.Fatalf("同域名规则应该被替换: count=%d port=%v", count, port)
 	}
-	if err := cfRemoveOriginPort("zone-example", "node.example.com"); err != nil {
+	if err := cfRemoveOriginPort(cr, "zone-example", "node.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if len(mock.origin) != 1 {
@@ -344,13 +340,13 @@ func TestCFOriginRules(t *testing.T) {
 
 func TestCFDeleteCDN(t *testing.T) {
 	mock, _ := setupCF(t)
-	setupNamedCredForCF(t)
+	cr := setupNamedCredForCF(t)
 	mock.origin = []any{map[string]any{
 		"description": "Auto_Script:VLESS_WSTLS_CDN_cdn.example.com",
 		"expression":  `(http.host eq "cdn.example.com")`,
 	}}
 	mock.dns = []map[string]any{{"id": "cdn-rec", "type": "A", "name": "cdn.example.com", "content": "203.0.113.9"}}
-	if err := cfDeleteCDN("cdn.example.com"); err != nil {
+	if err := cfDeleteCDN(cr, "cdn.example.com"); err != nil {
 		t.Fatalf("删 CDN 失败: %v", err)
 	}
 	if len(mock.dns) != 0 {
@@ -364,8 +360,8 @@ func TestCFDeleteCDN(t *testing.T) {
 func TestCFSetupTunnel(t *testing.T) {
 	mock, _ := setupCF(t)
 	lp, _ := setupPanel(t)
-	setupNamedCredForCF(t)
-	tun, host, err := cfSetupTunnel([]tunnelRoute{{Path: "/ws", Port: 23456}}, "example.com", "node")
+	cr := setupNamedCredForCF(t)
+	tun, host, err := cfSetupTunnel(cr, []tunnelRoute{{Path: "/ws", Port: 23456}}, "example.com", "node")
 	if err != nil {
 		t.Fatalf("配隧道失败: %v", err)
 	}
@@ -409,31 +405,31 @@ func TestCFSetupTunnel(t *testing.T) {
 		t.Errorf("没建 Tunnel CNAME: %+v", mock.dns)
 	}
 	// 重复路由要拒绝
-	if _, _, err := cfSetupTunnel([]tunnelRoute{{Path: "/ws", Port: 23456}}, "example.com", "node"); err == nil {
+	if _, _, err := cfSetupTunnel(cr, []tunnelRoute{{Path: "/ws", Port: 23456}}, "example.com", "node"); err == nil {
 		t.Error("重复路由应该报错")
 	}
 }
 
 func TestCFOriginCA(t *testing.T) {
 	_, _ = setupCF(t)
-	setupNamedCredForCF(t)
-	cert, key, err := cfOriginCA("origin.example.com")
+	cr := setupNamedCredForCF(t)
+	cert, key, err := cfOriginCA(cr, "origin.example.com")
 	if err != nil {
 		t.Fatalf("申请 Origin CA 失败: %v", err)
 	}
 	if !strings.Contains(cert, "BEGIN CERTIFICATE") || !strings.Contains(key, "BEGIN PRIVATE KEY") {
 		t.Error("返回的证书不对")
 	}
-	if _, _, err := cfOriginCA("bad domain"); err == nil {
+	if _, _, err := cfOriginCA(cr, "bad domain"); err == nil {
 		t.Error("非法域名应该报错")
 	}
 }
 
 func TestCFErrorMessage(t *testing.T) {
 	_, _ = setupCF(t)
-	setupNamedCredForCF(t)
+	cr := setupNamedCredForCF(t)
 	// 未知接口返回 success:false，错误信息要带出来
-	_, err := cfCall("GET", "/nope", nil)
+	_, err := cfCall(cr, "GET", "/nope", nil)
 	if err == nil || !strings.Contains(err.Error(), "unknown endpoint") {
 		t.Fatalf("Cloudflare 的错误信息没带出来: %v", err)
 	}
@@ -441,10 +437,11 @@ func TestCFErrorMessage(t *testing.T) {
 
 func TestCFRequiresCreds(t *testing.T) {
 	_, _ = setupPanel(t)
-	if _, err := cfZones(); err == nil {
+	var cr *cfCreds
+	if _, err := cfZones(cr); err == nil {
 		t.Fatal("没凭证时应该报错")
 	}
-	if _, err := cfCall("GET", "/zones", nil); err == nil {
+	if _, err := cfCall(cr, "GET", "/zones", nil); err == nil {
 		t.Fatal("没凭证时 cfCall 应该报错")
 	}
 }

@@ -241,7 +241,8 @@ func TestV1518Hy2CreateWithDomainCert(t *testing.T) {
 
 func TestV1518IssueSelfSignedCert(t *testing.T) {
 	lp, _ := setupPanel(t)
-	item, log, err := issueCert(certIssueSpec{Mode: "self", Domain: "self.example.com"})
+	var cr *cfCreds
+	item, log, err := issueCert(cr, certIssueSpec{Mode: "self", Domain: "self.example.com"})
 	if err != nil {
 		t.Fatalf("生成指定域名自签证书失败: %v", err)
 	}
@@ -273,21 +274,21 @@ func TestV1518IssueSelfSignedCert(t *testing.T) {
 		t.Error("listCerts 里找不到新生成的自签证书")
 	}
 	// 域名无效
-	if _, _, err := issueCert(certIssueSpec{Mode: "self", Domain: "not a domain!!"}); err == nil {
+	if _, _, err := issueCert(cr, certIssueSpec{Mode: "self", Domain: "not a domain!!"}); err == nil {
 		t.Error("无效域名应报错")
 	}
 	// 泛域名不支持
-	if _, _, err := issueCert(certIssueSpec{Mode: "self", Domain: "*.example.com"}); err == nil {
+	if _, _, err := issueCert(cr, certIssueSpec{Mode: "self", Domain: "*.example.com"}); err == nil {
 		t.Error("泛域名自签应报错")
 	}
 	// 已有 CA 证书的域名不许覆盖
 	domPEM, domKey := makeCAIssuedCert(t, "node.example.com", "Test CA")
 	writeTestCertDir(t, lp, "node.example.com", domPEM, domKey)
-	if _, _, err := issueCert(certIssueSpec{Mode: "self", Domain: "node.example.com"}); err == nil || !strings.Contains(err.Error(), "已有 CA") {
+	if _, _, err := issueCert(cr, certIssueSpec{Mode: "self", Domain: "node.example.com"}); err == nil || !strings.Contains(err.Error(), "已有 CA") {
 		t.Errorf("已有 CA 证书的域名生成自签应报错，实际 %v", err)
 	}
 	// IP 也能签（SAN-IP）
-	item, _, err = issueCert(certIssueSpec{Mode: "self", Domain: "203.0.113.10"})
+	item, _, err = issueCert(cr, certIssueSpec{Mode: "self", Domain: "203.0.113.10"})
 	if err != nil {
 		t.Fatalf("IP 自签失败: %v", err)
 	}

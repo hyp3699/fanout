@@ -127,11 +127,11 @@ func TestCFOnceIsNotSaved(t *testing.T) {
 	setupPanel(t)
 	o := cfOnce{CFToken: strings.Repeat("a", 40)}
 	var seen *cfCreds
-	_ = withCFOnce(o, func() error { seen = loadCFCreds(); return nil })
+	_ = withCFOnce(o, func(cr *cfCreds) error { seen = cr; return nil })
 	if seen == nil || seen.Token != o.CFToken {
 		t.Fatal("一次性凭证期间应使用它")
 	}
-	if loadCFCreds() != nil {
+	if c := firstNamedCred(); c != nil {
 		t.Fatal("一次性凭证用完不应留下")
 	}
 	if pathExists(panelPaths().CFTokenFile) {

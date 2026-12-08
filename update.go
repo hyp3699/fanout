@@ -359,7 +359,8 @@ func restartSelf() {
 	fmt.Println("fanout: 已替换二进制，但未检测到 systemd/openrc，请手动重启服务")
 }
 
-func hasCmd(name string) bool {
+// hasCmd 判断命令在不在 PATH 里；做成变量是为了单测不依赖真实的 systemctl。
+var hasCmd = func(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
 }
