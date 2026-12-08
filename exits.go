@@ -115,12 +115,13 @@ func (m *Manager) ExitsOf() ExitsView {
 
 	byHost := map[string]int{}
 	for i, t := range tunnels {
-		byHost[sanitizeTag(t.Node.HostName)] = i
+		node := t.node()
+		byHost[sanitizeTag(node.HostName)] = i
 		cred := t.credential()
 		view.Exits = append(view.Exits, Exit{
-			Slot: t.Slot, Port: t.Port, Host: t.Node.HostName, Label: exitLabel(t),
-			Region: t.Node.CountryCode, Country: nodeLabel(t.Node),
-			ExitIP: t.ExitIP, Status: t.Status, Err: t.Err, Since: t.Since,
+			Slot: t.Slot, Port: t.port(), Host: node.HostName, Label: exitLabel(t),
+			Region: node.CountryCode, Country: nodeLabel(node),
+			ExitIP: t.exitIP(), Status: t.status(), Err: t.errText(), Since: t.Since,
 			SocksUser: cred.User, SocksPass: cred.Pass, Rules: []ExitRule{},
 		})
 	}

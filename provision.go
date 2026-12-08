@@ -73,11 +73,11 @@ func (m *Manager) runProvision(job *Job, picks []Node) {
 		go func(i int, t *Tunnel) {
 			defer wg.Done()
 			m.waitUp(t)
-			if t.Status == "up" {
-				job.Set(i, "ok", t.ExitIP)
+			if t.status() == "up" {
+				job.Set(i, "ok", t.exitIP())
 				return
 			}
-			job.Set(i, "failed", firstLine(t.Err))
+			job.Set(i, "failed", firstLine(t.errText()))
 		}(i, t)
 	}
 	wg.Wait()
@@ -89,7 +89,8 @@ func (m *Manager) waitUp(t *Tunnel) {
 	const maxWait = 5 * time.Minute
 	deadline := time.Now().Add(maxWait)
 	for time.Now().Before(deadline) {
-		if t.Status == "up" || t.Status == "failed" || t.Status == "stopped" {
+		switch t.status() {
+		case "up", "failed", "stopped":
 			return
 		}
 		time.Sleep(time.Second)
@@ -106,7 +107,7 @@ func (m *Manager) pickNodes(region string, count int, avoid map[string]bool) ([]
 
 	used := map[string]bool{}
 	for _, t := range m.tunnels {
-		used[t.Node.HostName] = true
+		used[t.nodeHost()] = true
 	}
 
 	pool := m.nodePoolLocked()
@@ -143,7 +144,7 @@ func (m *Manager) pickEveryRegion(perRegion int) ([]Node, error) {
 	m.mu.RLock()
 	used := map[string]bool{}
 	for _, t := range m.tunnels {
-		used[t.Node.HostName] = true
+		used[t.nodeHost()] = true
 	}
 	room := m.maxSlots - len(m.tunnels)
 	pool := m.nodePoolLocked()
@@ -244,7 +245,7 @@ func (m *Manager) Regions() []RegionStat {
 
 	used := map[string]bool{}
 	for _, t := range m.tunnels {
-		used[t.Node.HostName] = true
+		used[t.nodeHost()] = true
 	}
 
 	byCode := map[string]*RegionStat{}

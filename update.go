@@ -102,7 +102,9 @@ func checkUpdate() (*UpdateStatus, error) {
 }
 
 // versionLess 判断 cur 是否比 latest 旧。解析 vX.Y.Z 做数值比较；
-// dev 或无法解析时保守认为"有更新"（让用户能装上正式版）。
+// cur 为空/dev 时保守认为"有更新"（让用户能装上正式版）；
+// 解析失败时不提示更新——否则新版可能被"更新"成旧版
+// （L1-12：远端 tag 不是标准 vX.Y.Z 时不再回退到字符串比较）。
 func versionLess(cur, latest string) bool {
 	if latest == "" {
 		return false
@@ -113,7 +115,7 @@ func versionLess(cur, latest string) bool {
 	cn, cok := parseSemver(cur)
 	ln, lok := parseSemver(latest)
 	if !cok || !lok {
-		return cur != latest
+		return false
 	}
 	for i := 0; i < 3; i++ {
 		if cn[i] != ln[i] {
@@ -144,17 +146,11 @@ func parseSemver(v string) ([3]int, bool) {
 	return out, true
 }
 
-// applyUpdate 下载最新版对应架构的包、校验、替换当前二进制，然后重启服务。
-// 成功后本进程会被 init 系统拉起成新版本，所以正常情况下这里返回后进程即被替换。
-func applyUpdate() error {
-	rel, err := fetchLatestRelease()
-	if err != nil {
-		return err
-	}
-
-	arch := assetArch()
+// fanoutReleaseAssets 从 release 里挑本架构的包与校验和文件（S5）。
+// 没有 checksums.txt 就拒绝：校验和是证明包没被篡改的唯一凭证，
+// 上游没提供就不能装，不能像以前那样"有就核对、没有就裸装"。
+func fanoutReleaseAssets(rel *releaseInfo, arch string) (assetURL, sumsURL string, err error) {
 	assetName := fmt.Sprintf("fanout-linux-%s.tar.gz", arch)
-	var assetURL, sumsURL string
 	for _, a := range rel.Assets {
 		switch a.Name {
 		case assetName:
@@ -164,8 +160,53 @@ func applyUpdate() error {
 		}
 	}
 	if assetURL == "" {
-		return fmt.Errorf("最新版里找不到适配 %s 的包", arch)
+		return "", "", fmt.Errorf("最新版里找不到适配 %s 的包", arch)
 	}
+	if sumsURL == "" {
+		return "", "", fmt.Errorf("最新版没有 checksums.txt，无法验证包的完整性，拒绝安装")
+	}
+	return assetURL, sumsURL, nil
+}
+
+// checkBinaryVersion 跑新二进制 -version，要求输出的版本等于发布 tag（S5）：
+// 校验和只能证明包在传输中没被改过，不能证明包里装的就是这个版本；
+// 版本对不上说明包内容与发布信息不符，同样不能装。
+// 必须在替换当前二进制之前调——跑的是下载来的二进制，
+// 校验和那关过了才能跑它。
+func checkBinaryVersion(bin, wantTag string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "-version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("新二进制跑不起来: %s", trimOut(string(out)))
+	}
+	got := ""
+	if line := strings.TrimSpace(string(out)); strings.HasPrefix(line, "fanout ") {
+		got = strings.TrimSpace(strings.TrimPrefix(line, "fanout"))
+	}
+	if got == "" {
+		return fmt.Errorf("新二进制 -version 输出读不懂：%q", trimOut(string(out)))
+	}
+	if got != strings.TrimSpace(wantTag) {
+		return fmt.Errorf("新二进制版本是 %s，不是目标 %s", got, strings.TrimSpace(wantTag))
+	}
+	return nil
+}
+
+// applyUpdate 下载最新版对应架构的包、校验、替换当前二进制，然后重启服务。
+// 成功后本进程会被 init 系统拉起成新版本，所以正常情况下这里返回后进程即被替换。
+func applyUpdate() error {
+	rel, err := fetchLatestRelease()
+	if err != nil {
+		return err
+	}
+
+	arch := assetArch()
+	assetURL, sumsURL, err := fanoutReleaseAssets(rel, arch)
+	if err != nil {
+		return err
+	}
+	assetName := fmt.Sprintf("fanout-linux-%s.tar.gz", arch)
 
 	tmp, err := os.MkdirTemp("", "fanout-update-")
 	if err != nil {
@@ -178,16 +219,19 @@ func applyUpdate() error {
 		return fmt.Errorf("下载失败: %w", err)
 	}
 
-	// 有校验和就核对，防止下到损坏或被篡改的包
-	if sumsURL != "" {
-		if err := verifyChecksum(tarPath, assetName, sumsURL); err != nil {
-			return err
-		}
+	// 校验和必须核对（S5：上面已保证 checksums.txt 存在）
+	if err := verifyChecksum(tarPath, assetName, sumsURL); err != nil {
+		return err
 	}
 
 	newBin := filepath.Join(tmp, "fanout")
 	if err := extractBinary(tarPath, "fanout", newBin); err != nil {
 		return fmt.Errorf("解包失败: %w", err)
+	}
+
+	// 替换之前先跑一下新二进制，确认版本就是这次要装的 tag（S5）
+	if err := checkBinaryVersion(newBin, rel.TagName); err != nil {
+		return err
 	}
 
 	self, err := os.Executable()
@@ -219,6 +263,11 @@ func applyUpdate() error {
 	return nil
 }
 
+// maxDownloadBytes 是 downloadFile 单次下载的上限（L1-11）：
+// fanout/sing-box/cloudflared 的包都在几十 MB 内，
+// 没上限的话磁盘会被一次恶意/损坏的响应打满。
+const maxDownloadBytes = 256 << 20
+
 func downloadFile(url, dst string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -235,13 +284,26 @@ func downloadFile(url, dst string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	if resp.ContentLength > maxDownloadBytes {
+		return fmt.Errorf("下载内容太大（%d 字节，超过上限 %d）", resp.ContentLength, maxDownloadBytes)
+	}
 	f, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxDownloadBytes+1))
+	// Close 的错误也要查：磁盘满时 Copy 可能报成功，真正失败在刷盘时
+	// （L1-11：以前 defer f.Close() 直接丢掉了这个错误）。
+	if closeErr := f.Close(); closeErr != nil {
+		return fmt.Errorf("写下载文件失败: %w", closeErr)
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	if fi, err := os.Stat(dst); err == nil && fi.Size() > maxDownloadBytes {
+		return fmt.Errorf("下载内容太大（超过上限 %d 字节）", maxDownloadBytes)
+	}
+	return nil
 }
 
 func verifyChecksum(path, name, sumsURL string) error {
@@ -344,7 +406,12 @@ func copyFileMode(src, dst string, mode os.FileMode) error {
 }
 
 // restartSelf 通过 init 系统重启 fanout 服务，拉起刚替换的新二进制。
-// systemd / openrc 各一套；都不可用时退回直接自我 exec。
+// systemd / openrc 各一套；都不可用时直接退出，让外部守护（若有）拉起；
+// 没有守护就只能等下次手动启动。以前这里只打印一行提示就继续跑旧版本，
+// 界面却显示"正在重启"（L1-8），现在按注释说的退出，不再静默跑旧版。
+// exitFunc 做成变量，单测里替换掉、避免真退出进程。
+var exitFunc = os.Exit
+
 func restartSelf() {
 	if hasCmd("systemctl") && dirExists("/run/systemd/system") {
 		_ = exec.Command("systemctl", "--no-block", "restart", "fanout").Start()
@@ -354,9 +421,8 @@ func restartSelf() {
 		_ = exec.Command("rc-service", "fanout", "restart").Start()
 		return
 	}
-	// 没有 init 系统托管：直接退出，让外部守护（若有）拉起；
-	// 没有守护就只能等下次手动启动。日志留个痕。
-	fmt.Println("fanout: 已替换二进制，但未检测到 systemd/openrc，请手动重启服务")
+	log.Printf("fanout: 已替换二进制，但未检测到 systemd/openrc，进程退出，请手动重启服务")
+	exitFunc(0)
 }
 
 // hasCmd 判断命令在不在 PATH 里；做成变量是为了单测不依赖真实的 systemctl。

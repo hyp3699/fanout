@@ -81,7 +81,7 @@ const fanoutTagPrefix = "fanout-"
 // tunnelTag 用节点主机名而非槽位号做标识：槽位在 fanout 重启后会重新分配，
 // 用它做 tag 会让已有的分流规则悄悄串到别的节点上。
 func tunnelTag(t *Tunnel) string {
-	return fanoutTagPrefix + "exit-" + sanitizeTag(t.Node.HostName)
+	return fanoutTagPrefix + "exit-" + sanitizeTag(t.nodeHost())
 }
 
 // sanitizeTag 把主机名收敛成安全的 tag 片段（也用于文件名）。
@@ -104,14 +104,15 @@ func sanitizeTag(name string) string {
 // exitLabel 给出口起个好认的名字：国旗 + 中文国名 + VPN Gate 节点的完整 IP。
 // 同一地区可能有多条隧道，带上 IP 才能区分。界面上规则指向哪个出口就用它显示。
 func exitLabel(t *Tunnel) string {
-	place := nodeLabel(t.Node)
+	node := t.node()
+	place := nodeLabel(node)
 
-	addr := t.Node.IP
+	addr := node.IP
 	if addr == "" {
-		addr = t.ExitIP
+		addr = t.exitIP()
 	}
 	if addr == "" {
-		addr = t.Node.HostName
+		addr = node.HostName
 	}
 
 	if place == "" {

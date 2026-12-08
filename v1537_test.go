@@ -164,6 +164,10 @@ func TestV1537EnableCDNOriginFull(t *testing.T) {
 func TestV1537OriginDeleteVerifiesDomain(t *testing.T) {
 	mock, _ := setupCF(t)
 	credID := setupManageCred(t)
+	// 面板建的 DNS 指向本机公网 IP（P2：只有这种记录才会被顺带删掉），
+	// 测试里把本机 IP 定死成 mock 里的 1.2.3.4。
+	setPublicIPOverride("1.2.3.4")
+	t.Cleanup(func() { setPublicIPOverride("") })
 	mock.origin = fullOriginRules(3)
 	mock.dns = []map[string]any{{"id": "r1", "type": "A", "name": "n0.example.com", "content": "1.2.3.4"}}
 	out := callCFManage(t, handleCFManageOriginDelete, map[string]any{

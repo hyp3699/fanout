@@ -87,7 +87,7 @@ func (m *Manager) Start(node Node) (*Tunnel, error) {
 		taken[p] = true
 	}
 	for _, other := range m.tunnels {
-		taken[other.Port] = true
+		taken[other.port()] = true
 	}
 	port, err := freeRandomPort(taken)
 	if err != nil {
@@ -142,20 +142,21 @@ func (m *Manager) bringUpPersist(t *Tunnel, notify bool, persist bool) {
 		if m.tryCandidates(t, notify) {
 			return
 		}
-		// 隧道已被用户停掉或从管理器移除，别再重试
-		if !persist || !m.tunnelActive(t) {
-			if persist {
-				return
-			}
-			t.Status = "failed"
+		// 隧道已被用户停掉或从管理器移除，别再重试，也别改状态
+		// （M1④：停掉的隧道不能再被改写成 failed）。
+		if !m.tunnelActive(t) {
+			return
+		}
+		if !persist {
+			t.setStatus("failed")
 			if serr := m.saveState(); serr != nil {
 				log.Printf("保存状态失败: %v", serr)
 			}
 			return
 		}
 
-		t.Status = "starting"
-		t.Err = fmt.Sprintf("暂无可用节点，%.0f 秒后重试", backoff.Seconds())
+		t.setStatus("starting")
+		t.setErr(fmt.Sprintf("暂无可用节点，%.0f 秒后重试", backoff.Seconds()))
 		log.Printf("隧道 %d 一轮候选均失败，%.0f 秒后刷新节点重试", t.Slot, backoff.Seconds())
 		time.Sleep(backoff)
 		if !m.tunnelActive(t) {
@@ -186,16 +187,16 @@ func (m *Manager) tryCandidates(t *Tunnel, notify bool) bool {
 		if i > 0 && m.nodeInUse(node.HostName, t.Slot) {
 			continue
 		}
-		t.Node = node
-		t.Status = "starting"
+		t.setNode(node)
+		t.setStatus("starting")
 		if i > 0 {
-			t.Err = fmt.Sprintf("已换到第 %d 个候选节点", i+1)
+			t.setErr(fmt.Sprintf("已换到第 %d 个候选节点", i+1))
 		}
 
 		err := m.tryNode(t)
 		if err == nil {
-			t.Status = "up"
-			t.Err = ""
+			t.setStatus("up")
+			t.setErr("")
 			if serr := m.saveState(); serr != nil {
 				log.Printf("保存状态失败: %v", serr)
 			}
@@ -213,7 +214,7 @@ func (m *Manager) tryCandidates(t *Tunnel, notify bool) bool {
 // 用指针比对：Stop 会从 map 里删除并把 Status 置 stopped，
 // 重连循环据此退出，避免对着一条已经不存在的隧道空转。
 func (m *Manager) tunnelActive(t *Tunnel) bool {
-	if t.Status == "stopped" {
+	if t.status() == "stopped" {
 		return false
 	}
 	m.mu.RLock()
@@ -223,24 +224,49 @@ func (m *Manager) tunnelActive(t *Tunnel) bool {
 }
 
 // tryNode 尝试用当前节点把隧道拉起来。
+// 每步之后都检查隧道是不是还活着（M1④）：用户可能在拉起过程中
+// 点了停，那样后面几步（尤其是 startOpenVPN 起新进程、serve 重新监听）
+// 必须停下来，不能给一条已停的隧道续命。
 func (m *Manager) tryNode(t *Tunnel) error {
 	if err := t.setupNetns(); err != nil {
 		return err
 	}
+	if !m.tunnelActive(t) {
+		return fmt.Errorf("隧道已被停掉")
+	}
 	if err := t.startOpenVPN(m.workDir); err != nil {
 		return err
 	}
-	if t.listener == nil {
+	if !m.tunnelActive(t) {
+		return fmt.Errorf("隧道已被停掉")
+	}
+	if !t.hasListener() {
 		if err := t.serve(); err != nil {
 			return err
 		}
+	}
+	if !m.tunnelActive(t) {
+		return fmt.Errorf("隧道已被停掉")
 	}
 	ip, err := t.probeExitIP()
 	if err != nil {
 		return err
 	}
-	t.ExitIP = ip
+	// S1：出口 IP 还是母机公网 IP，说明流量根本没进隧道——
+	// openvpn 可能没拿到 redirect-gateway，或者已经死了。
+	// 标失败也不让它 up，否则用户以为走了 VPN，其实全走母机。
+	if exitIPIsHostIP(ip) {
+		return fmt.Errorf("出口 IP 仍是母机公网 IP %s，隧道没有真正接通", ip)
+	}
+	t.setExitIP(ip)
 	return nil
+}
+
+// exitIPIsHostIP 判断出口 IP 是不是母机公网 IP（S1）：
+// 是就说明流量没进隧道，up 状态会是假的。
+func exitIPIsHostIP(ip string) bool {
+	host := hostPublicIP()
+	return host != "" && ip == host
 }
 
 // candidatesFor 以这条隧道当前的节点打头，后面跟上同地区的其他节点作为备选。
@@ -250,7 +276,7 @@ func (m *Manager) tryNode(t *Tunnel) error {
 // 让重连悄悄换回去等于撤销了他的操作。
 func (m *Manager) candidatesFor(t *Tunnel) []Node {
 	const maxTries = 6
-	first := t.Node
+	first := t.node()
 	avoid := t.swapAvoid()
 
 	m.mu.RLock()
@@ -258,7 +284,7 @@ func (m *Manager) candidatesFor(t *Tunnel) []Node {
 
 	used := map[string]bool{first.HostName: true}
 	for _, other := range m.tunnels {
-		used[other.Node.HostName] = true
+		used[other.nodeHost()] = true
 	}
 
 	// 地区决定了备选范围，缺失时先从当前列表补一次，
@@ -325,17 +351,25 @@ func (m *Manager) Swap(slot int) error {
 	if !ok {
 		return fmt.Errorf("槽位 %d 没有运行中的隧道", slot)
 	}
-	if t.Status == "starting" {
+	if t.status() == "starting" {
 		return fmt.Errorf("这个出口正在连接中，稍等一下")
+	}
+	// M1③(a)：先抢"正在重连"标志。健康检查的自动重连可能正在跑，
+	// 两路同时 bringUpPersist 会同时建 netns、同时杀 openvpn。
+	// 抢不到就直接拒绝，让用户稍后再点；抢到的那路在 reconnect
+	// 的 goroutine 收尾时才放标志。
+	if !t.tryBeginReconnect() {
+		return fmt.Errorf("这个出口正在重连，稍等一下")
 	}
 
 	node, err := m.pickSwapTarget(t)
 	if err != nil {
+		t.endReconnect()
 		return err
 	}
-	oldHost := t.Node.HostName
-	t.Node = node
-	m.reconnect(t, oldHost)
+	oldHost := t.nodeHost()
+	t.setNode(node)
+	m.reconnectClaimed(t, oldHost)
 	return nil
 }
 
@@ -346,17 +380,17 @@ func (m *Manager) Swap(slot int) error {
 // 于是下次点换节点又从它开始试一遍，白等一轮握手超时。
 func (m *Manager) pickSwapTarget(t *Tunnel) (Node, error) {
 	avoid := t.swapAvoid()
-	picks, err := m.pickNodes(t.Node.CountryCode, 1, avoid)
+	picks, err := m.pickNodes(t.node().CountryCode, 1, avoid)
 	if err != nil && len(avoid) > 1 {
 		// 这个地区的节点都换过一轮了。清掉历史重新开始，
 		// 总比告诉用户"没得换了"好——转一圈之后原来那些节点未必还是当初的状态。
 		t.forgetSwaps()
-		picks, err = m.pickNodes(t.Node.CountryCode, 1, t.swapAvoid())
+		picks, err = m.pickNodes(t.node().CountryCode, 1, t.swapAvoid())
 	}
 	if err != nil {
 		return Node{}, err
 	}
-	t.rememberSwap(t.Node.HostName)
+	t.rememberSwap(t.nodeHost())
 	t.rememberSwap(picks[0].HostName)
 	return picks[0], nil
 }
@@ -457,7 +491,7 @@ func (m *Manager) nodeInUse(host string, exceptSlot int) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for slot, t := range m.tunnels {
-		if slot != exceptSlot && t.Node.HostName == host {
+		if slot != exceptSlot && t.nodeHost() == host {
 			return true
 		}
 	}

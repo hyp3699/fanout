@@ -25,6 +25,9 @@ import (
 // 面板只听 127.0.0.1，外网打不到面板端口；唯一入口是订阅站 nginx 上
 // 的随机路径 <subPath>-json（见 writeNginxUserConf），与现有 base64
 // 订阅同一套“随机路径即密钥”的模型。
+// S3：光这些不够——本机代理流量也能直接打到面板端口。
+// handleSubJSON 额外校验每用户随机令牌 X-Fanout-Sub-Token
+// （nginx 转发时带上，见 writeNginxUserConf），对不上就 403。
 
 // handleSubJSON 处理 GET /sub-json/<用户名>，返回该用户全部
 // ShadowTLS 节点的出站数组；一个 ShadowTLS 节点都没有返回 []。
@@ -41,6 +44,15 @@ func handleSubJSON(w http.ResponseWriter, r *http.Request) {
 	lp := panelPaths()
 	if !pathExists(filepath.Join(lp.URLDir, name, name+"-uuid")) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有用户 " + name})
+		return
+	}
+	// S3：只认 loopback 不够——本机任何进程（包括走代理上来的用户流量）
+	// 都能直接打到面板端口。nginx 转发时带每用户随机令牌
+	// X-Fanout-Sub-Token，对不上就 403。
+	// 令牌文件不存在是 v1.5.40 之前的老用户，先放行；
+	// 启动迁移（ensureSubTokenHeaders）会补令牌，之后按令牌校验。
+	if !subTokenValid(name, r.Header.Get("X-Fanout-Sub-Token")) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "订阅令牌不对"})
 		return
 	}
 	nodes, _ := listNodes()

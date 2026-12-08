@@ -664,7 +664,7 @@ function nodeSheetHTML(n, config){
 
     + '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>基本信息</h3>'
     + '<div class="kvgrid">'
-    + '<div class="kvitem"><b>' + n.port + '</b><span>监听端口（' + (n.listen || '::') + '）</span></div>'
+    + '<div class="kvitem"><b>' + n.port + '</b><span>监听端口（' + esc(n.listen || '::') + '）</span></div>'
     + '<div class="kvitem"><b>' + (n.users || []).length + '</b><span>用户</span></div>'
     + '<div class="kvitem"><b>' + esc(n.protocol) + '</b><span>协议</span></div>'
     + '<div class="kvitem"><b>' + esc(n.file) + '</b><span>配置文件</span></div>'

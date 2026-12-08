@@ -9,27 +9,6 @@ import (
 	"time"
 )
 
-func TestNormalizeListenAddr(t *testing.T) {
-	cases := map[string]string{
-		"":          "",
-		"0.0.0.0":   "",
-		"all":       "",
-		"127.0.0.1": "127.0.0.1",
-	}
-	for in, want := range cases {
-		got, err := normalizeListenAddr(in)
-		if err != nil {
-			t.Fatalf("normalizeListenAddr(%q) 意外报错: %v", in, err)
-		}
-		if got != want {
-			t.Fatalf("normalizeListenAddr(%q)=%q，想要 %q", in, got, want)
-		}
-	}
-	if _, err := normalizeListenAddr("not-an-ip"); err == nil {
-		t.Fatal("非法监听地址应当报错")
-	}
-}
-
 func TestValidatePort(t *testing.T) {
 	for _, p := range []int{1, 8899, 65535} {
 		if err := validatePort(p); err != nil {
@@ -102,13 +81,13 @@ func TestWebServerReloadSwitchesPort(t *testing.T) {
 
 	// 用两个系统分配的空闲端口验证切换
 	p1 := freePort(t)
-	if err := srv.reload(WebSettings{Port: p1, ListenAddr: "127.0.0.1"}); err != nil {
+	if err := srv.reload(WebSettings{Port: p1}); err != nil {
 		t.Fatalf("reload p1: %v", err)
 	}
 	waitServe(t, p1)
 
 	p2 := freePort(t)
-	if err := srv.applyWebSettings(WebSettings{Port: p2, ListenAddr: "127.0.0.1"}); err != nil {
+	if err := srv.applyWebSettings(WebSettings{Port: p2}); err != nil {
 		t.Fatalf("applyWebSettings p2: %v", err)
 	}
 	waitServe(t, p2)
@@ -121,7 +100,7 @@ func TestWebServerReloadSwitchesPort(t *testing.T) {
 	}
 
 	// 非法端口应被拒，且不影响现有监听
-	if err := srv.applyWebSettings(WebSettings{Port: 70000, ListenAddr: "127.0.0.1"}); err == nil {
+	if err := srv.applyWebSettings(WebSettings{Port: 70000}); err == nil {
 		t.Fatal("非法端口应被拒")
 	}
 	waitServe(t, p2)

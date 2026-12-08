@@ -3,7 +3,7 @@
 # 根据 speed_limits.json 生成 /etc/sing-box/conf/00-limiter.json：
 # 限速用户先进入 bandwidth-limiter，再在其内部 route 中执行与外层相同的分流规则，
 # 因此同一用户名的限速和分流同时生效。
-import copy, glob, json, os, shutil, subprocess, sys
+import copy, fcntl, glob, json, os, shutil, subprocess, sys
 
 CONF_DIR = os.environ.get("SB_CONF_DIR", "/etc/sing-box/conf")
 STORE = os.environ.get("SB_SPEED_STORE", "/etc/sing-box/user_manager/speed_limits.json")
@@ -77,6 +77,22 @@ def build():
 
 
 def main():
+    # 与 Go 的 syncLimiterFile 用同一个锁文件互斥（flock，跨进程）。
+    # 以前两边各写各的 00-limiter.json，并发时会互相覆盖。
+    lock_path = os.path.join(CONF_DIR, ".limiter.lock")
+    lock_f = open(lock_path, "a")
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        _main_locked()
+    finally:
+        try:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
+
+
+def _main_locked():
     cfg = build()
     bak = OUT + ".bak"
     had_old = os.path.exists(OUT)
@@ -86,9 +102,13 @@ def main():
         if had_old:
             os.remove(OUT)
     else:
-        with open(OUT + ".tmp", "w", encoding="utf-8") as f:
+        # 临时文件名带 pid：固定 .tmp 会被并发的另一份写入截断/覆盖；
+        # 用 O_EXCL + 0600 建文件，不给同机其他用户留读/预置符号链接的窗口。
+        tmp = OUT + ".tmp.%d" % os.getpid()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
-        os.replace(OUT + ".tmp", OUT)
+        os.replace(tmp, OUT)
     if cfg is not None and os.path.exists(SB_BIN) and "--no-check" not in sys.argv:
         p = subprocess.run([SB_BIN, "check", "-C", CONF_DIR], capture_output=True, text=True)
         if p.returncode != 0:

@@ -263,7 +263,13 @@ func TestHandleSubJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	// alice 的 JSON 订阅：两条出站。
+	// S3：直接调 handleSubJSON 也要带订阅令牌（nginx 转发时带上）。
+	tok, err := subTokenFor("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodGet, "/sub-json/alice", nil)
+	req.Header.Set("X-Fanout-Sub-Token", tok)
 	rec := httptest.NewRecorder()
 	handleSubJSON(rec, req)
 	if rec.Code != http.StatusOK {
@@ -287,6 +293,11 @@ func TestHandleSubJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/sub-json/carol", nil)
+	carolTok, err := subTokenFor("carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Fanout-Sub-Token", carolTok)
 	rec = httptest.NewRecorder()
 	handleSubJSON(rec, req)
 	if rec.Code != http.StatusOK {

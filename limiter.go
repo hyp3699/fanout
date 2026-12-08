@@ -19,9 +19,36 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"golang.org/x/sys/unix"
 )
 
 const limiterTag = "limit-users"
+
+// limiterLockFile 是 Go 与 Python 两条路径共用的锁文件（L1-6）：
+// limiterMu 是进程内锁，管不到独立跑的 speed_limit_sync.py
+// （systemd ExecReload 时跑），两边曾并发写同一个 00-limiter.json。
+// 锁文件与 00-limiter.json 同目录。
+func limiterLockPath(confDir string) string {
+	return filepath.Join(confDir, ".limiter.lock")
+}
+
+// lockLimiterFile 对 00-limiter.json 加跨进程排他锁（flock），
+// 调用方在操作结束前调返回的 unlock 放掉。
+func lockLimiterFile(confDir string) (func(), error) {
+	f, err := os.OpenFile(limiterLockPath(confDir), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
 
 // limiterSpeedStore 非空时覆盖限速数据文件路径（测试用）；默认取布局里的 SpeedStore。
 var limiterSpeedStore = ""
@@ -157,12 +184,23 @@ func loadLimiterUsers() (map[string]map[string]any, bool) {
 func syncLimiterFile(confDir string) (restore func(), changed bool, err error) {
 	limiterMu.Lock()
 	defer limiterMu.Unlock()
+	// 跨进程锁：Python 的 speed_limit_sync.py 也写这个文件（L1-6）。
+	unlock, lerr := lockLimiterFile(confDir)
+	if lerr != nil {
+		return nil, false, lerr
+	}
+	defer unlock()
 	path := filepath.Join(confDir, limiterFile)
 	old, rerr := os.ReadFile(path)
 	had := rerr == nil
 	restore = func() {
 		limiterMu.Lock()
 		defer limiterMu.Unlock()
+		unlock, lerr := lockLimiterFile(confDir)
+		if lerr != nil {
+			return
+		}
+		defer unlock()
 		if had {
 			_ = writeFileAtomic(path, old, 0600)
 		} else {

@@ -38,8 +38,17 @@ func (s *webServer) serve() error {
 
 // reload 切换到新的监听地址：先探测能否绑上，绑得上再关旧的、启新的。
 // 绑不上就保持旧监听不动，返回错误让调用方回报给用户。
+// 地址没变时直接返回：以前是先绑新监听再关旧的，同地址必然因端口
+// 被旧监听占着而报"无法监听"（L1-2 的 reload 失败路径）。
 func (s *webServer) reload(cfg WebSettings) error {
 	addr := cfg.listenAddrString()
+
+	s.mu.Lock()
+	if s.ln != nil && s.addr == addr {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -82,15 +91,10 @@ func (s *webServer) applyWebSettings(next WebSettings) error {
 	if err := validatePort(next.Port); err != nil {
 		return err
 	}
-	norm, err := normalizeListenAddr(next.ListenAddr)
-	if err != nil {
-		return err
-	}
-	next.ListenAddr = norm
 
 	cur := getWebSettings()
-	// 端口和监听地址都没变就只需要确保已生效，避免无谓重绑
-	if next.Port == cur.Port && next.ListenAddr == cur.ListenAddr {
+	// 端口没变就只需要确保已生效，避免无谓重绑
+	if next.Port == cur.Port {
 		return nil
 	}
 

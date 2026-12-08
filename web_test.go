@@ -8,8 +8,10 @@ import (
 )
 
 // 页面是四份文件拼起来的：占位符必须全部替换掉，标签页和关键容器都要在。
+// {{NONCE}} 例外：它是每请求 CSP nonce 的占位符，handleIndex 里才换掉（L1-15）。
 func TestIndexHTMLAssembled(t *testing.T) {
-	if strings.Contains(indexHTML, "{{") {
+	assembled := strings.ReplaceAll(indexHTML, "{{NONCE}}", "")
+	if strings.Contains(assembled, "{{") {
 		t.Fatal("indexHTML 里还有没替换掉的占位符")
 	}
 	for _, want := range []string{

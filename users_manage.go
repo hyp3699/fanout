@@ -545,12 +545,27 @@ func writeNginxUserConf(name, subPath string) error {
 	if err := os.MkdirAll(lp.NginxUserDir, 0755); err != nil {
 		return err
 	}
+	// S3：每用户一个随机订阅令牌（写在 URLDir/<用户>/<用户>-subtoken，0600），
+	// nginx 转发订阅时带上；面板 /sub-json/ 与 sub_service.py 都验它。
+	// 光靠"随机路径 + loopback"不够：本机代理流量也能直接打到这两个服务。
+	tok, err := subTokenFor(name)
+	if err != nil {
+		return err
+	}
+	// 反代密钥：面板反代配置里的 X-Fanout-Proxy（S3），让面板知道
+	// 这次请求确实是 nginx 转来的，不是本机别的进程伪造的。
+	proxyKey := currentProxyKey()
+	proxyHdr := ""
+	if proxyKey != "" {
+		proxyHdr = "proxy_set_header X-Fanout-Proxy " + proxyKey + ";\n"
+	}
 	conf := fmt.Sprintf(`location = %s {
 proxy_pass %s/sub/%s;
 proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Fanout-Sub-Token %s;
 proxy_no_cache 1;
 proxy_cache_bypass 1;
 }
@@ -559,12 +574,51 @@ proxy_pass http://127.0.0.1:%d/sub-json/%s;
 proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Proto https;
-proxy_no_cache 1;
+proxy_set_header X-Fanout-Sub-Token %s;
+%sproxy_no_cache 1;
 proxy_cache_bypass 1;
 }
-`, subPath, lp.SubServiceURL, name, subPath, getWebSettings().Port, name)
+`, subPath, lp.SubServiceURL, name, tok, subPath, getWebSettings().Port, name, tok, proxyHdr)
 	path := filepath.Join(lp.NginxUserDir, name+".conf")
 	return writeVerified(path, []byte(conf), 0644, nginxTest)
+}
+
+// subTokenFile 是某用户的订阅令牌文件。
+func subTokenFile(name string) string {
+	lp := panelPaths()
+	return filepath.Join(lp.URLDir, name, name+"-subtoken")
+}
+
+// subTokenFor 取（没有就生成）某用户的订阅令牌。
+// 令牌是 24 字节随机 hex，只写在用户目录里（0600），不进面板日志。
+func subTokenFor(name string) (string, error) {
+	p := subTokenFile(name)
+	if blob, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(blob)) != "" {
+		return strings.TrimSpace(string(blob)), nil
+	}
+	tok, err := randomToken(24)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		return "", err
+	}
+	if err := writeFileAtomic(p, []byte(tok+"\n"), 0600); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// subTokenValid 校验订阅令牌（S3）：
+// 令牌文件存在时必须对上（恒定时间比较）；文件不存在是 v1.5.40 之前
+// 建的老用户，令牌还没生成——先放行，启动迁移（ensureSubTokenHeaders）
+// 会给它补令牌并重写 nginx 片段，之后就按令牌校验。
+func subTokenValid(name, tok string) bool {
+	blob, err := os.ReadFile(subTokenFile(name))
+	if err != nil {
+		return true
+	}
+	return eqConst(strings.TrimSpace(tok), strings.TrimSpace(string(blob)))
 }
 
 // reSubJSONProxy 匹配用户片段里 JSON 订阅的反代目标（端口要跟着面板走）。
@@ -606,11 +660,13 @@ func repointSubJSONProxies(port int) error {
 // ensureSubJSONLocation 给老用户的 nginx 片段补 -json 订阅 location
 // （v1.5.24 新增；新用户建的时候 writeNginxUserConf 直接带上）。
 // 片段里已有就什么都不做；没有就重写片段并重载 nginx（只补一次）。
+// S3：同时检查订阅令牌头——片段缺 X-Fanout-Sub-Token 时也重写，
+// 顺带把老用户的令牌补上。
 func ensureSubJSONLocation(name string) {
 	lp := panelPaths()
 	path := filepath.Join(lp.NginxUserDir, name+".conf")
 	blob, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(blob), "-json") {
+	if err == nil && strings.Contains(string(blob), "-json") && strings.Contains(string(blob), "X-Fanout-Sub-Token") {
 		return
 	}
 	subPath := ""
@@ -624,6 +680,43 @@ func ensureSubJSONLocation(name string) {
 		return
 	}
 	_ = nginxApply()
+}
+
+// ensureSubTokenHeaders 启动迁移（S3）：给全部已有用户的 nginx 片段
+// 补订阅令牌头。没有 -json 订阅的用户（纯 base64 订阅）也要补，
+// 因为 plain 订阅同样走 sub_service.py，同样要验令牌。
+// 每个用户只在片段缺头时重写一次。
+func ensureSubTokenHeaders() {
+	lp := panelPaths()
+	entries, err := os.ReadDir(lp.NginxUserDir)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		blob, err := os.ReadFile(filepath.Join(lp.NginxUserDir, e.Name()))
+		if err != nil || strings.Contains(string(blob), "X-Fanout-Sub-Token") {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".conf")
+		subPath := ""
+		if b, err := os.ReadFile(filepath.Join(lp.URLDir, name, name+"-path")); err == nil {
+			subPath = strings.TrimSpace(string(b))
+		}
+		if subPath == "" {
+			continue
+		}
+		if err := writeNginxUserConf(name, subPath); err != nil {
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		_ = nginxApply()
+	}
 }
 
 // writeSubscriberFile 写用户的 <用户名>-sub（base64 的流量行 + 链接）。

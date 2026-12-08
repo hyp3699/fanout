@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import os
 import re
@@ -8,6 +9,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TRAFFIC_STATE = "/etc/sing-box/user_manager/traffic/state.json"
 LIMIT_DIR = "/etc/sing-box/user_manager/limits"
 URL_DIR = "/etc/sing-box/url"
+
+# S3：每用户随机订阅令牌（面板写在 /etc/sing-box/url/<用户>/<用户>-subtoken，
+# 0600）。nginx 转发订阅时带 X-Fanout-Sub-Token 头；令牌文件存在时必须
+# 对上才给订阅，否则 403。文件不存在是 v1.5.40 之前的老用户，令牌还没
+# 生成——先放行，面板启动迁移会补令牌并重写 nginx 片段，之后按令牌校验。
+def sub_token_valid(username, got):
+    try:
+        with open(os.path.join(URL_DIR, username, username + "-subtoken"),
+                  "r", encoding="utf-8") as f:
+            want = f.read().strip()
+    except Exception:
+        return True  # 老用户，令牌还没生成（见上）
+    if not want:
+        return True
+    return hmac.compare_digest(got or "", want)
 
 def format_bytes(value):
     try:
@@ -74,7 +90,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        content = make_subscription(match.group(1))
+        username = match.group(1)
+        # S3：没带对令牌不给订阅（令牌文件不存在的老用户先放行，见上）。
+        if not sub_token_valid(username, self.headers.get("X-Fanout-Sub-Token")):
+            self.send_response(403)
+            self.end_headers()
+            return
+        content = make_subscription(username)
         if content is None:
             self.send_response(404)
             self.end_headers()

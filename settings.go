@@ -8,18 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 )
 
-// WebSettings 是落盘的可改配置：管理界面的监听端口与地址，外加几个功能开关。
+// WebSettings 是落盘的可改配置：管理界面的监听端口，外加几个功能开关。
 // 界面改完即时生效。访问口令与访问路径各有专门的文件（password / basepath），
 // 不放这里，但都能在设置面板里改。
+// 注意：面板只监听 127.0.0.1（见 panelListenHost），外面一律经 nginx HTTPS
+// 反代进来；以前的 listen_addr 字段已被删掉——它声称能改监听地址，
+// 实际从未生效（L1-2），留着只会误导人；旧 settings.json 里的
+// listen_addr 读盘时会被忽略。
 type WebSettings struct {
 	// Port 是管理界面监听端口。
 	Port int `json:"port"`
-	// ListenAddr 是监听地址：空或 0.0.0.0 表示所有网卡；127.0.0.1 表示只本机。
-	ListenAddr string `json:"listen_addr"`
 	// ResidentialOnly 决定挑节点时是否只用志愿者家宽，跳过 vpngate 自营机房。
 	// 用指针是为了区分"没配过"和"明确关掉"：老版本升上来的配置文件里没有这个
 	// 字段，nil 按默认的开启处理。
@@ -62,7 +63,7 @@ func webSettingsFilePath(dir string) string { return filepath.Join(dir, "setting
 func loadWebSettings(dir string, defaultPort int, portExplicit bool) (WebSettings, error) {
 	webSettingsPath = webSettingsFilePath(dir)
 
-	s := WebSettings{Port: defaultPort, ListenAddr: ""}
+	s := WebSettings{Port: defaultPort}
 	blob, err := os.ReadFile(webSettingsPath)
 	switch {
 	case os.IsNotExist(err):
@@ -113,18 +114,6 @@ func saveWebSettings() error {
 	return os.Rename(tmp, webSettingsPath)
 }
 
-// normalizeListenAddr 把用户填的监听地址规整成合法值：空 / 0.0.0.0 / 127.0.0.1 / 具体 IP。
-func normalizeListenAddr(addr string) (string, error) {
-	addr = strings.TrimSpace(addr)
-	if addr == "" || addr == "0.0.0.0" || strings.EqualFold(addr, "all") {
-		return "", nil
-	}
-	if ip := net.ParseIP(addr); ip != nil {
-		return addr, nil
-	}
-	return "", fmt.Errorf("监听地址必须是合法 IP，或留空表示所有网卡")
-}
-
 // validatePort 校验端口范围。
 func validatePort(p int) error {
 	if p < 1 || p > 65535 {
@@ -141,11 +130,14 @@ func (s WebSettings) listenAddrString() string {
 
 const panelListenHost = "127.0.0.1"
 
-// httpsOnly 拒绝明文 HTTP：只放行 nginx 带 X-Forwarded-Proto: https 转来的请求，
-// 以及脚本在本机带 X-Fanout-Local 调的接口（由 auth 再校验令牌）。
-func httpsOnly(h http.Handler) http.Handler {
+// httpsOnly 拒绝明文 HTTP：只放行 TLS 直连、可信反代带
+// X-Forwarded-Proto: https 转来的请求，以及脚本在本机带
+// X-Fanout-Local 调的接口（由 auth 再校验令牌）。
+// S3：X-Forwarded-Proto 只采信带 X-Fanout-Proxy 密钥的可信反代，
+// 以前任何 loopback 请求带上这个头就放行，代理用户能直接绕过。
+func httpsOnly(auth *Auth, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		if r.TLS != nil || auth.isHTTPS(r) ||
 			(r.Header.Get("X-Fanout-Local") != "" && fromLoopback(r)) {
 			h.ServeHTTP(w, r)
 			return

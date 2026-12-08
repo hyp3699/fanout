@@ -405,8 +405,11 @@ func handleCFManageTunnelRouteDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		if zone, err := cfFindZone(cr, hostname); err != nil {
 			dnsWarn = "找不到该域名所在的 Zone：" + safeErrText(err.Error())
-		} else if err := cfDeleteDNS(cr, zone.ID, hostname); err != nil {
+		} else if skipped, err := cfDeleteOwnDNS(cr, zone.ID, hostname); err != nil {
 			dnsWarn = "DNS 没清掉：" + safeErrText(err.Error())
+		} else if len(skipped) > 0 {
+			// 面板建的 CNAME 已删；手写的记录留着，并告诉用户（P2 同款）。
+			dnsWarn = "以下 DNS 记录不是面板建的，已保留：" + strings.Join(skipped, "、")
 		}
 		return nil
 	})
@@ -945,6 +948,7 @@ func handleCFManageOriginDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var domain string
+	var dnsWarn string
 	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
 		zone, ok := body.decodeZone(c, cr)
 		if !ok {
@@ -971,7 +975,14 @@ func handleCFManageOriginDelete(w http.ResponseWriter, r *http.Request) {
 		if err := cfPutOriginRules(cr, zone.ID, kept); err != nil {
 			return err
 		}
-		return cfDeleteDNS(cr, zone.ID, domain)
+		// DNS 只删面板自己建的那条（指向本机 IP 的 A/AAAA）；
+		// 不是面板建的留着，并告诉用户（P2）。
+		if skipped, err := cfDeleteOwnDNS(cr, zone.ID, domain); err != nil {
+			return err
+		} else if len(skipped) > 0 {
+			dnsWarn = "以下 DNS 记录不是面板建的，已保留：" + strings.Join(skipped, "、")
+		}
+		return nil
 	})
 	recordOp("删除回源规则", domain, err)
 	if err != nil {
@@ -981,7 +992,11 @@ func handleCFManageOriginDelete(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 		return
 	}
-	c.ok(map[string]any{"domain": domain})
+	resp := map[string]any{"domain": domain}
+	if dnsWarn != "" {
+		resp["dns_warn"] = dnsWarn
+	}
+	c.ok(resp)
 }
 
 // handleCFManageServerIP 返回本机公网 IP（DNS 添加时默认填它）。

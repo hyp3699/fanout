@@ -118,7 +118,7 @@ func main() {
 	mux := http.NewServeMux()
 	registerCoreRoutes(mux, mgr)
 
-	srv := newWebServer(httpsOnly(StripBasePath(auth.Wrap(mux))))
+	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(mux))))
 	registerSettingsRoutes(mux, auth, srv)
 
 	log.Printf("管理界面只监听 %s，经 nginx HTTPS 反代访问（路径 %s/）", webCfg.listenAddrString(), currentBasePath())
@@ -134,6 +134,12 @@ func main() {
 				log.Printf("订阅 include 生效失败: %v", err)
 			}
 		}
+		// S3 启动迁移：面板反代配置补 X-Fanout-Proxy 密钥头，
+		// 全部已有用户的订阅片段补 X-Fanout-Sub-Token 令牌头。
+		if err := ensurePanelProxyKey(); err != nil {
+			log.Printf("反代密钥头写入失败: %v", err)
+		}
+		ensureSubTokenHeaders()
 		log.Printf("正在拉取节点列表...")
 		if n, err := mgr.RefreshNodes(); err != nil {
 			log.Printf("拉取失败（可在 Web 界面重试）: %v", err)
@@ -223,7 +229,7 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 
 // registerSettingsRoutes 挂上设置与更新接口（依赖 auth 和 srv，所以在 srv 建好后注册）。
 func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
-	// 设置面板：改密码 / 改路径 / 改端口 / 改本地监听。
+	// 设置面板：改密码 / 改路径 / 改端口。
 	mux.HandleFunc("/api/settings", apiSettings(auth, srv))
 	mux.HandleFunc("/api/settings/totp", apiTOTP(auth))
 	mux.HandleFunc("/api/settings/sessions", apiSessions(auth))
@@ -396,7 +402,7 @@ func apiCred(m *Manager) http.HandlerFunc {
 	}
 }
 
-// apiSettings 管理界面自身的设置：改密码 / 改路径 / 改端口 / 改本地监听。
+// apiSettings 管理界面自身的设置：改密码 / 改路径 / 改端口。
 // GET 返回当前值（不含明文口令）；POST 按传入的字段逐项应用，任一项失败即整体回报。
 func apiSettings(auth *Auth, srv *webServer) http.HandlerFunc {
 	type settingsReq struct {
@@ -515,10 +521,19 @@ func apiTOTP(auth *Auth) http.HandlerFunc {
 			recordOp("开启两步验证", auth.Username(), nil)
 			writeJSON(w, http.StatusOK, map[string]any{"enabled": true})
 		case "disable":
+			// 关 2FA 也走登录节流（L1-4）：这个接口只剩"猜 6 位验证码"一道关，
+			// 不限流就是无限猜。已登录会话才能调，节流按来源 IP 计。
+			ip := auth.clientIP(r)
+			if auth.blocked(ip) {
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "失败次数过多，请 2 分钟后再试"})
+				return
+			}
 			if err := auth.TOTPDisable(in.Code); err != nil {
+				auth.recordFail(ip)
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
+			auth.clearFails(ip)
 			recordOp("关闭两步验证", auth.Username(), nil)
 			writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 		default:

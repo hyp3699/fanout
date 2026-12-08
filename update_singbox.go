@@ -21,9 +21,45 @@ import (
 // 所以列 releases 挑最新 -xhttp-limiter 结尾的正式版。
 //
 // 注意：ssssssssssiiii 的 Release 里只有两个 tar.gz，没有 checksums.txt，
-// 所以这里不用哈希校验，改用两道实质校验：新二进制 `version` 输出的版本
-// 号必须等于目标版本，再用它跑 `sing-box check -C <配置目录>` 通过，
-// 才允许替换；换完重启后还要再 check 一次，不过就回滚旧二进制并重启。
+// 所以校验分两档（S5）：Release 自带 checksums.txt 就用它验（
+// 上游将来补了直接生效）；没有就用代码里钉死的固定哈希表验；
+// 两者都没有就拒绝安装，绝不裸装。
+// 校验必须在执行包里任何二进制之前做——下面的版本/配置两道校验
+// 跑的都是下载来的二进制，哈希不过就根本不跑它。
+//
+// singboxPinnedHashes 是 sing-box limiter 版发布包的固定 SHA256 表（S5）：
+// key 是 "tag/linux-架构"，值是发布包的 SHA256。
+// 新版本发布后，要先在可信环境里下载核对哈希再加进来；
+// 表里没有的版本一律拒绝安装。
+// 2026-12-08 已核对 v1.14.8-xhttp-limiter：从 hyp3699/sssssssssssiiii 的
+// Release 直接下载（browser_download_url，大小与 API 一致）并算 SHA256。
+var singboxPinnedHashes = map[string]string{
+	"v1.14.8-xhttp-limiter/linux-amd64": "6a6780622aeff298c2e66ef14d74eb2332b499197cfae43386d474f50723060c",
+	"v1.14.8-xhttp-limiter/linux-arm64": "48ebc9f9b1c4e79d0723b695012a3bef6b9b9fe7c2b8163f37ada3ad1327728a",
+}
+
+// verifySingboxTarball 校验下载的 tarball（S5）：
+// 优先用 Release 自带的 checksums.txt，没有就用固定哈希表；
+// 两者都没有就拒绝。
+func verifySingboxTarball(rel *releaseInfo, assetName, tarPath string) error {
+	for _, a := range rel.Assets {
+		if a.Name == "checksums.txt" {
+			return verifyChecksum(tarPath, assetName, a.URL)
+		}
+	}
+	key := strings.TrimSpace(rel.TagName) + "/linux-" + assetArch()
+	if want, ok := singboxPinnedHashes[key]; ok && want != "" {
+		got, err := sha256File(tarPath)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(want, got) {
+			return fmt.Errorf("sing-box 包校验和不匹配，包可能损坏或被篡改")
+		}
+		return nil
+	}
+	return fmt.Errorf("sing-box %s 没有可用的校验和（Release 里没有 checksums.txt，代码里的固定哈希表也没有这一版），拒绝安装；请先在可信环境核对哈希再更新", strings.TrimSpace(rel.TagName))
+}
 
 const singboxRepo = "hyp3699/sssssssssssiiii"
 const singboxReleaseSuffix = "-xhttp-limiter"
@@ -162,6 +198,14 @@ func (j *updateJob) setStage(stage, detail string) {
 	j.mu.Unlock()
 }
 
+// setLatest 在后台作业 goroutine 里写最新版本号（L1-13：直接写 j.Latest
+// 与 snapshot() 的读构成数据竞争，必须走锁）。
+func (j *updateJob) setLatest(latest string) {
+	j.mu.Lock()
+	j.Latest = latest
+	j.mu.Unlock()
+}
+
 func (j *updateJob) finish(err error) {
 	j.mu.Lock()
 	j.Done = true
@@ -280,7 +324,7 @@ func applySingboxUpdateInner(j *updateJob) error {
 		return fmt.Errorf("最新版里找不到适配 %s 的包", arch)
 	}
 	latest := strings.TrimSpace(rel.TagName)
-	j.Latest = latest
+	j.setLatest(latest)
 	wantVer := ""
 	if m := reSemverToken.FindString(latest); m != "" {
 		wantVer = strings.TrimPrefix(m, "v")
@@ -296,6 +340,14 @@ func applySingboxUpdateInner(j *updateJob) error {
 	tarPath := filepath.Join(tmp, assetName)
 	if err := downloadFile(assetURL, tarPath); err != nil {
 		return fmt.Errorf("下载失败: %w", err)
+	}
+
+	// S5：先验包的哈希，再解包、再跑里面的二进制。
+	// 以前是先解包先跑 version/check，哈希根本没有——
+	// 恶意包在版本校验之前就已经被执行过了。
+	j.setStage("正在校验", "正在验证下载包的校验和")
+	if err := verifySingboxTarball(rel, assetName, tarPath); err != nil {
+		return err
 	}
 
 	j.setStage("正在校验", "正在验证新二进制")
@@ -341,13 +393,21 @@ func applySingboxUpdateInner(j *updateJob) error {
 	j.setStage("正在重启", "正在重启 sing-box 载入新版本")
 	if err := restartSingboxForUpdate(); err != nil {
 		// 重启失败：回滚旧二进制再重启一次，服务不能挂着。
-		_ = copyFileMode(backup, self, 0755)
+		// 回滚走 .new + rename：新版进程可能已在跑，原地覆盖会 ETXTBSY
+		// （M2②，与 cloudflared 同款）；回滚失败要明说，不能谎报"已回滚"。
+		if rbErr := replaceBinaryAtomic(backup, self); rbErr != nil {
+			return fmt.Errorf("重启 sing-box 失败（%v），回滚旧版本也失败: %v", err, rbErr)
+		}
 		_ = restartSingboxForUpdate()
 		return fmt.Errorf("重启 sing-box 失败，已回滚旧版本: %w", err)
 	}
 	// 重启后确认一次新二进制确实在跑且配置没坏。
 	if err := singboxCheck(); err != nil {
-		_ = copyFileMode(backup, self, 0755)
+		// 此时新版 sing-box 正在跑 self，原地覆盖必撞 ETXTBSY，
+		// 同样走原子回滚并检查错误（M2②）。
+		if rbErr := replaceBinaryAtomic(backup, self); rbErr != nil {
+			return fmt.Errorf("新版本启动后配置校验失败（%v），回滚旧版本也失败: %v", err, rbErr)
+		}
 		_ = restartSingboxForUpdate()
 		return fmt.Errorf("新版本启动后配置校验失败，已回滚旧版本：%s", err.Error())
 	}

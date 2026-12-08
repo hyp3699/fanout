@@ -2,7 +2,9 @@
 //
 //   GET /vpngate  -> https://www.vpngate.net/api/iphone/
 //
-// 要带 X-Fanout-Key（或 ?k=）匹配 ACCESS_KEY，不带就一律 404。
+// 要带 X-Fanout-Key 匹配 ACCESS_KEY，不带就一律 404。
+// 只接受请求头：?k= 会把密钥写进 Cloudflare 访问日志、浏览器历史
+// 与沿途代理的 URL 记录里（L1-7），已去掉。
 // 这层只挡公网无差别扫描和被当免费代理白嫖，挡不住读源码的人。
 
 const UPSTREAM = 'https://www.vpngate.net/api/iphone/';
@@ -34,7 +36,7 @@ export default {
       return notFound();
     }
 
-    const key = request.headers.get('x-fanout-key') || url.searchParams.get('k') || '';
+    const key = request.headers.get('x-fanout-key') || '';
     if (!keyMatches(key, env.ACCESS_KEY || '')) {
       return notFound();
     }

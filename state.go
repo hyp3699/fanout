@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // persistedTunnel 是隧道在磁盘上的形态。
@@ -31,24 +32,34 @@ type persistedState struct {
 
 func statePath(dir string) string { return filepath.Join(dir, "state.json") }
 
+// saveMu 串行化 saveState（M1①）：WatchHealth、Swap、Stop、
+// bringUpPersist 都可能同时调 saveState；以前没锁、临时文件名
+// 还固定是 state.json.tmp，两路并发写会互相覆盖、rename 后
+// 出现半份文件。
+var saveMu sync.Mutex
+
 // saveState 把当前隧道写入磁盘，供重启后恢复。
 func (m *Manager) saveState() error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	var st persistedState
 	for _, t := range m.Tunnels() {
 		// 只跳过用户主动停掉的。starting/failed 的隧道也要存：
 		// 它们正在重连或等着重试，漏存会让重启后凭空少几个出口。
-		if t.Status == "stopped" {
+		if t.status() == "stopped" {
 			continue
 		}
+		node := t.node()
+		cred := t.credential()
 		st.Tunnels = append(st.Tunnels, persistedTunnel{
 			Slot:        t.Slot,
-			Port:        t.Port,
-			HostName:    t.Node.HostName,
-			CountryCode: t.Node.CountryCode,
-			Country:     t.Node.Country,
-			Config:      t.Node.Config,
-			SocksUser:   t.Cred.User,
-			SocksPass:   t.Cred.Pass,
+			Port:        t.port(),
+			HostName:    node.HostName,
+			CountryCode: node.CountryCode,
+			Country:     node.Country,
+			Config:      node.Config,
+			SocksUser:   cred.User,
+			SocksPass:   cred.Pass,
 			PrevHost:    t.prevHostOf(),
 		})
 	}
@@ -57,11 +68,30 @@ func (m *Manager) saveState() error {
 	if err != nil {
 		return err
 	}
-	tmp := statePath(m.workDir) + ".tmp"
-	if err := os.WriteFile(tmp, blob, 0600); err != nil {
+	// 临时文件名带随机后缀（M1①）：固定名在并发写时会被另一路覆盖。
+	tmp, err := os.CreateTemp(m.workDir, ".state-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, statePath(m.workDir))
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(blob); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0600); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, statePath(m.workDir)); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // restoreState 读回上次的隧道并逐条拉起。
@@ -127,7 +157,7 @@ func (m *Manager) restoreState() (int, error) {
 func (m *Manager) restoreTunnel(t *Tunnel) {
 	prev := t.prevHostOf()
 	m.bringUpPersist(t, true, true)
-	if prev == "" || t.Status != "up" {
+	if prev == "" || t.status() != "up" {
 		return
 	}
 	// 上次换节点改完隧道就中断了，分流规则还指着旧节点。不接回来的话这些规则
@@ -137,7 +167,7 @@ func (m *Manager) restoreTunnel(t *Tunnel) {
 		return
 	}
 	log.Printf("出口 %d 上次换节点没收尾，已把原来指向 %s 的分流规则接到 %s",
-		t.Slot, prev, t.Node.HostName)
+		t.Slot, prev, t.nodeHost())
 	t.setPrevHost("")
 	if err := m.saveState(); err != nil {
 		log.Printf("保存状态失败: %v", err)

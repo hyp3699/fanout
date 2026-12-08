@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,10 +36,17 @@ type Auth struct {
 	// localToken 写到 dir/localtoken（0600，只有 root 能读），
 	// sing-box-08.sh 在本机用它调接口，不用知道口令也不受两步验证影响
 	localToken string
-	mu         sync.RWMutex
-	sessions   map[string]time.Time
+	// proxyKey 是 nginx 反代面板时带的密钥（S3）：面板只采信 nginx 加上的
+	// X-Fanout-Proxy 头，客户端自带的 X-Real-IP / X-Forwarded-* 一律忽略。
+	// 每次启动重新生成，写到 dir/proxykey（0600）；Go 启动时把新密钥写进
+	// 面板反代配置并重载 nginx（见 ensurePanelProxyKey）。
+	proxyKey string
+	mu       sync.RWMutex
+	sessions map[string]time.Time
 	// 按来源 IP 记录登录失败，挡低速凭据喷洒
 	fails map[string]*loginFails
+	// usedTOTP 记下已用过的验证码（密钥 SHA256 + 时间步），防窗口内重放（L1-4）
+	usedTOTP map[string]time.Time
 }
 
 // loginFails 跟踪单个来源 IP 的连续失败。
@@ -92,6 +101,13 @@ func NewAuth(dir string) (*Auth, bool, error) {
 		return nil, false, err
 	}
 	_ = os.WriteFile(filepath.Join(dir, "localtoken"), []byte(lt+"\n"), 0600)
+	// 反代密钥每次启动换一个（S3）：旧 nginx 配置里的旧密钥随启动改写失效。
+	pk, err := randomToken(24)
+	if err != nil {
+		return nil, false, err
+	}
+	_ = os.WriteFile(filepath.Join(dir, "proxykey"), []byte(pk+"\n"), 0600)
+	setCurrentProxyKey(pk)
 
 	return &Auth{
 		dir:        dir,
@@ -99,9 +115,30 @@ func NewAuth(dir string) (*Auth, bool, error) {
 		password:   strings.TrimSpace(string(blob)),
 		totpSecret: totp,
 		localToken: lt,
+		proxyKey:   pk,
 		sessions:   map[string]time.Time{},
 		fails:      map[string]*loginFails{},
 	}, created, nil
+}
+
+// currentProxyKey 是本进程的反代密钥：nginx 配置生成（ensurePanelProxyKey、
+// writeNginxUserConf）需要它，但那些地方拿不到 Auth 实例，所以放包级变量。
+// 进程内只有一个 Auth，NewAuth 时设置一次。
+var (
+	proxyKeyMu  sync.RWMutex
+	proxyKeyCur string
+)
+
+func setCurrentProxyKey(k string) {
+	proxyKeyMu.Lock()
+	proxyKeyCur = k
+	proxyKeyMu.Unlock()
+}
+
+func currentProxyKey() string {
+	proxyKeyMu.RLock()
+	defer proxyKeyMu.RUnlock()
+	return proxyKeyCur
 }
 
 const defaultUsername = "admin"
@@ -132,14 +169,48 @@ func eqConst(a, b string) bool {
 
 // checkLogin 用户名、口令、两步验证码（开了才要）全部对上才算通过。
 // 三项都比较完再给结果，不从耗时上透露是哪一项错了。
+// 验证码对上且整组通过时才登记消耗：同一验证码在窗口内只能成功用一次
+// （L1-4 防重放）；口令错了不消耗，免得一次输错就把当步验证码烧掉。
 func (a *Auth) checkLogin(user, pw, code string) bool {
 	a.mu.RLock()
 	wantUser, secret := a.username, a.totpSecret
 	a.mu.RUnlock()
 	okUser := eqConst(strings.TrimSpace(user), wantUser)
 	okPw := a.check(pw)
-	okCode := secret == "" || totpVerify(secret, code)
-	return okUser && okPw && okCode
+	step, okCode := int64(0), true
+	if secret != "" {
+		step, okCode = totpMatchStep(secret, code)
+	}
+	if !(okUser && okPw && okCode) {
+		return false
+	}
+	if secret != "" && !a.totpConsume(secret, step) {
+		return false
+	}
+	return true
+}
+
+// totpConsume 登记"某密钥的某一步验证码已被用过"，已用过返回 false。
+// key 里只放密钥的 SHA256，不存密钥本身；过期条目顺手清掉。
+func (a *Auth) totpConsume(secret string, step int64) bool {
+	sum := sha256.Sum256([]byte(secret))
+	key := hex.EncodeToString(sum[:]) + ":" + strconv.FormatInt(step, 10)
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.usedTOTP == nil {
+		a.usedTOTP = map[string]time.Time{}
+	}
+	if _, used := a.usedTOTP[key]; used {
+		return false
+	}
+	for k, t := range a.usedTOTP {
+		if now.Sub(t) > 5*time.Minute {
+			delete(a.usedTOTP, k)
+		}
+	}
+	a.usedTOTP[key] = now
+	return true
 }
 
 // Username 当前登录用户名。
@@ -218,19 +289,26 @@ func totpCode(secret string, step int64) string {
 }
 
 // totpVerify 允许前后各一步（±30 秒）的时钟误差。
+// 纯匹配，不防重放；真正入口是 Auth.totpVerify（匹配成功即登记消耗，
+// 同一验证码在窗口内只能用一次，L1-4）。
 func totpVerify(secret, code string) bool {
+	_, ok := totpMatchStep(secret, code)
+	return ok
+}
+
+// totpMatchStep 找出 code 对上的是哪一步（-1/0/+1），对不上返回 false。
+func totpMatchStep(secret, code string) (int64, bool) {
 	code = strings.ReplaceAll(strings.TrimSpace(code), " ", "")
 	if len(code) != 6 {
-		return false
+		return 0, false
 	}
 	now := time.Now().Unix() / 30
-	ok := false
 	for d := int64(-1); d <= 1; d++ {
 		if eqConst(totpCode(secret, now+d), code) {
-			ok = true
+			return now + d, true
 		}
 	}
-	return ok
+	return 0, false
 }
 
 // TOTPBegin 生成一个待确认的密钥，返回密钥与 otpauth:// 地址（手机验证器扫码/点开即可添加）。
@@ -260,9 +338,12 @@ func (a *Auth) TOTPConfirm(code string) error {
 	if pending == "" {
 		return fmt.Errorf("先点「开启两步验证」生成密钥")
 	}
-	if !totpVerify(pending, code) {
+	if _, ok := totpMatchStep(pending, code); !ok {
 		return fmt.Errorf("验证码不对，检查手机时间是否准确")
 	}
+	// 注意：确认不消耗这个验证码——用户确认完马上就要拿同一验证码登录，
+	// 烧掉会让他在 30 秒内登不上。确认本身不可重放：
+	// 成功后 totpPending 已清空，再拿同一验证码来确认会先被"先点开启"挡掉。
 	if err := writeFileAtomic(filepath.Join(a.dir, "totp"), []byte(pending+"\n"), 0600); err != nil {
 		return fmt.Errorf("保存失败: %w", err)
 	}
@@ -280,8 +361,13 @@ func (a *Auth) TOTPDisable(code string) error {
 	if secret == "" {
 		return nil
 	}
-	if !totpVerify(secret, code) {
+	step, ok := totpMatchStep(secret, code)
+	if !ok {
 		return fmt.Errorf("验证码不对")
+	}
+	// 关 2FA 即消耗该验证码：偷到会话的人不能拿同一验证码反复试（L1-4）。
+	if !a.totpConsume(secret, step) {
+		return fmt.Errorf("验证码已用过，换一个新的")
 	}
 	if err := os.Remove(filepath.Join(a.dir, "totp")); err != nil && !os.IsNotExist(err) {
 		return err
@@ -343,30 +429,70 @@ func (a *Auth) valid(tok string) bool {
 
 const sessionCookie = "fanout_session"
 
+// cspNonceKey 是每请求 CSP nonce 在 context 里的 key。
+type cspNonceKey struct{}
+
+// cspNonce 取当前请求的 CSP nonce（securityHeaders 里生成）。
+func cspNonce(r *http.Request) string {
+	v, _ := r.Context().Value(cspNonceKey{}).(string)
+	return v
+}
+
+func newCSPNonce() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
 // securityHeaders 给所有响应加上基础安全头：禁止被 iframe 嵌入（防点击劫持）、
 // 禁止 MIME 嗅探、不外泄 Referer、限制资源只能来自本站。
-func securityHeaders(w http.ResponseWriter, r *http.Request) {
+// 返回本次请求的 CSP nonce：内联 <script>/<style> 必须带它才能执行
+// （L1-15：script-src 不再放 'unsafe-inline'，一旦某处漏转义，
+// 内联脚本也不会直接执行；style 元素的 nonce 同款，
+// 但 style="..." 属性仍需 'unsafe-inline'——admin.js/app.js 里
+// 有几十处内联 style 属性，nonce 管不到属性，见 style-src-attr）。
+func securityHeaders(w http.ResponseWriter, r *http.Request, a *Auth) string {
+	nonce := newCSPNonce()
 	h := w.Header()
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "+
-		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "+
+	h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; "+
+		"style-src 'self' 'nonce-"+nonce+"'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "+
 		"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-	if isHTTPS(r) {
+	if a.isHTTPS(r) {
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 	}
 	h.Set("Cache-Control", "no-store")
+	return nonce
 }
 
-// isHTTPS 直连 TLS，或本机 nginx 反代时带了 X-Forwarded-Proto: https。
-func isHTTPS(r *http.Request) bool {
+// trustedProxy 判断请求是否来自本机可信反代（S3）：
+// 必须是 loopback，且带了 nginx 配置里的 X-Fanout-Proxy 密钥。
+// 客户端自带的 X-Real-IP / X-Forwarded-* 头没有这个密钥，一律不采信。
+// 密钥为空时谁都不信（Auth 还没建好时）。
+func (a *Auth) trustedProxy(r *http.Request) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	key := a.proxyKey
+	a.mu.RUnlock()
+	return key != "" && fromLoopback(r) && eqConst(r.Header.Get("X-Fanout-Proxy"), key)
+}
+
+// isHTTPS 直连 TLS，或可信反代带了 X-Forwarded-Proto: https。
+// 以前只看 loopback 就采信这个头：任何本机进程（包括代理用户的流量）
+// 都能伪造，见 S3。
+func (a *Auth) isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return fromLoopback(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return a.trustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func fromLoopback(r *http.Request) bool {
@@ -380,7 +506,7 @@ func fromLoopback(r *http.Request) bool {
 
 // sameOrigin 防 CSRF：会改东西的请求，浏览器带的 Origin（没有就看 Referer）必须是本站。
 // 两个头都没有的（curl、脚本）放行，它们本来就带不上浏览器里的会话 cookie。
-func sameOrigin(r *http.Request) bool {
+func (a *Auth) sameOrigin(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
@@ -397,7 +523,9 @@ func sameOrigin(r *http.Request) bool {
 		return false
 	}
 	host := r.Host
-	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && fromLoopback(r) {
+	// X-Forwarded-Host 只采信可信反代的（S3：以前 loopback 就信，
+	// 本机代理流量能伪造 Host 绕过同源检查）。
+	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && a.trustedProxy(r) {
 		host = fh
 	}
 	// 只比主机名：nginx 反代时 $host 不带端口，而浏览器的 Origin 带着非 443 端口
@@ -411,8 +539,9 @@ func sameOrigin(r *http.Request) bool {
 // Wrap 保护一个 handler，未登录时 API 返回 401、页面跳登录。
 func (a *Auth) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		securityHeaders(w, r)
-		if !sameOrigin(r) {
+		nonce := securityHeaders(w, r, a)
+		r = r.WithContext(context.WithValue(r.Context(), cspNonceKey{}, nonce))
+		if !a.sameOrigin(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "跨站请求被拒绝"})
 			return
 		}
@@ -427,6 +556,8 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 		// sing-box JSON 订阅：只给本机 nginx 调（auth.Wrap 的放行条件是
 		// loopback；面板只听 127.0.0.1，外网打不到面板端口，唯一入口
 		// 是订阅站 nginx 上的随机路径 <subPath>-json）。
+		// S3：光 loopback 不够——handleSubJSON 里还要验每用户随机令牌
+		// （X-Fanout-Sub-Token），否则本机代理流量也能直接调。
 		if strings.HasPrefix(r.URL.Path, "/sub-json/") && fromLoopback(r) {
 			next.ServeHTTP(w, r)
 			return
@@ -445,7 +576,7 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(loginHTML))
+		_, _ = w.Write([]byte(loginHTMLFor(r)))
 	})
 }
 
@@ -499,14 +630,16 @@ func (a *Auth) clearFails(ip string) {
 	a.mu.Unlock()
 }
 
-// clientIP 取来源 IP。直连时用 RemoteAddr；只有请求来自本机（nginx 反代面板域名）
-// 时才采信 X-Real-IP / X-Forwarded-For，否则外面能随便伪造来绕过登录节流。
-func clientIP(r *http.Request) string {
+// clientIP 取来源 IP。直连时用 RemoteAddr；只有请求来自可信反代
+// （本机 nginx，带 X-Fanout-Proxy 密钥）时才采信 X-Real-IP /
+// X-Forwarded-For。以前只看 loopback 就采信：代理用户的流量也能
+// 伪造来源 IP，绕过登录节流（S3）。
+func (a *Auth) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if fromLoopback(r) {
+	if a.trustedProxy(r) {
 		if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(v) != nil {
 			return v
 		}
@@ -528,14 +661,14 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(loginHTML))
+		_, _ = w.Write([]byte(loginHTMLFor(r)))
 		return
 	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "用 POST"})
 		return
 	}
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	if a.blocked(ip) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录失败次数过多，请 2 分钟后再试"})
 		return
@@ -560,7 +693,7 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    tok,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   isHTTPS(r),
+		Secure:   a.isHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
@@ -587,13 +720,18 @@ func sessionFrom(r *http.Request) string {
 	return v
 }
 
-const loginHTML = `<!DOCTYPE html>
+// loginHTMLFor 按本次请求的 CSP nonce 渲染登录页（L1-15：内联 style/script 带 nonce）。
+func loginHTMLFor(r *http.Request) string {
+	return strings.ReplaceAll(loginTemplate, "{{NONCE}}", cspNonce(r))
+}
+
+const loginTemplate = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录</title>
-<style>
+<style nonce="{{NONCE}}">
 body{margin:0;height:100vh;display:flex;flex-direction:column;gap:16px;
   align-items:center;justify-content:center;
   background:#12151a;color:#dde3ec;
@@ -624,7 +762,7 @@ button{width:100%;margin-top:14px;background:#4a9eda;border:0;color:#0b0e12;
   <button type="submit">进入</button>
   <div class="err" id="err"></div>
 </form>
-<script>
+<script nonce="{{NONCE}}">
 fetch('login?q=totp').then(r => r.json()).then(d => {
   if(d.totp) document.getElementById('codewrap').hidden = false;
 }).catch(() => {});

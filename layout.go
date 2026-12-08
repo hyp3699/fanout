@@ -112,8 +112,12 @@ func fanoutWorkDir() string {
 
 // adminExec 执行 systemctl / nginx / nft / openssl 这类管理命令。
 //
-// 故意不走 inMainNetns：这些命令跟隧道无关，走 setns 反而在非 root 环境
-// （单测）里直接失败。单测会把 adminExec 换掉。
+// 走 inMainNetns：在母机网络命名空间里执行。面板主进程的线程可能被
+// dialerInNetns 带进某条隧道，之后 fork 的子进程会继承错误的 netns，
+// nft 规则就加进了隧道内部、acme.sh 的 :80 监听外网不可达、curl 走错出口
+// （M2③）。systemctl / nginx -s 这类只发信号的基本不受影响，
+// 一并包进来没有坏处。单测里 mainNetns 是 nil，inMainNetns 直接执行，
+// 不会因此失败（以前注释里"怕在单测里失败"是不成立的）。
 var adminExec = func(name string, args ...string) (string, error) {
 	return runAdminCmd(nil, "", false, name, args...)
 }
@@ -148,6 +152,7 @@ func adminExecTimeout(name string) time.Duration {
 
 // runAdminCmd 带超时跑一个管理命令；超时后杀掉进程并报超时，
 // handler 的 goroutine 不会一直挂着。
+// 命令在母机 netns 里执行（M2③，见 adminExec 注释）。
 func runAdminCmd(env []string, stdin string, withStdin bool, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), adminExecTimeout(name))
 	defer cancel()
@@ -160,11 +165,18 @@ func runAdminCmd(env []string, stdin string, withStdin bool, name string, args .
 	if withStdin {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	var runErr error
+	if err := inMainNetns(func() error {
+		out, runErr = cmd.CombinedOutput()
+		return nil
+	}); err != nil {
+		return "", err
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return string(out), fmt.Errorf("执行超时：%s %s", name, strings.Join(args, " "))
 	}
-	return string(out), err
+	return string(out), runErr
 }
 
 // cmdAvailable 判断命令装没装。做成变量是为了单测能假装装了 nft / nginx。
@@ -286,19 +298,37 @@ func validPort(p int) bool { return p >= 1 && p <= 65535 }
 // ---- 写盘 ----
 
 // writeFileAtomic 先写临时文件再改名，避免写到一半被读走。
+// 临时文件名带随机后缀（P5 附带发现 1）：以前是固定的 path + ".fanout-tmp"，
+// 两个并发写同一文件会撞同一个临时文件，一方 rename 走后另一方报
+// "no such file or directory"，还可能互相截断内容。
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	tmp := path + ".fanout-tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".fanout-tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := tmpFile.Chmod(mode); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // writeVerified 写文件，然后跑 verify 校验；失败就把原内容放回去。

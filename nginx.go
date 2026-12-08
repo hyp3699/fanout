@@ -314,7 +314,11 @@ func writeNginxVerified(path string, data []byte, remove bool) error {
 	return nil
 }
 
-// deleteNginxSite 删站点：挪进回收目录，nginx -t 不过就挪回来。
+// deleteNginxSite 删站点：先原位删除并走 nginx -t 校验，
+// 校验不过就把内容写回原位（writeNginxVerified 的 restore）；
+// 校验通过后，才把备份放进回收目录留底。
+// 以前是先挪进回收目录再删，writeNginxVerified 按"原文件已不在"
+// 判定 had=false、回滚只做"再删一次"，nginx -t 一失败文件就丢了（M2①）。
 func deleteNginxSite(name string, userSite bool) error {
 	if isProtectedSite(name) {
 		return fmt.Errorf("%s 由 sing-box-08.sh 维护，不能删", name)
@@ -327,15 +331,19 @@ func deleteNginxSite(name string, userSite bool) error {
 		return fmt.Errorf("站点文件 %s 不存在", name)
 	}
 	lp := panelPaths()
-	// 写一份到回收目录留底，然后在原位走「删 → 校验 → 生效 → 失败还原」
 	blob, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	if _, err := moveToTrash(lp.NginxTrashDir, path); err != nil {
+	// 原位删除 → 校验 → 失败写回；成功后备份进回收目录。
+	if err := writeNginxVerified(path, blob, true); err != nil {
 		return err
 	}
-	if err := writeNginxVerified(path, blob, true); err != nil {
+	trash := filepath.Join(lp.NginxTrashDir, filepath.Base(path)+"."+nowStamp())
+	if err := os.MkdirAll(lp.NginxTrashDir, 0700); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(trash, blob, 0644); err != nil {
 		return err
 	}
 	return nil
@@ -492,6 +500,8 @@ func nginxSubDomain() (string, string) {
 }
 
 // nginxLogs 返回最近的访问/错误日志（取存在的那个）。
+// 从尾部倒读（L1-10）：以前是全量 ReadFile + string + Split，
+// access.log 没轮转时几百 MB 会把面板进程内存顶到 2-3 倍文件大小。
 func nginxLogs(lines int) string {
 	if lines <= 0 || lines > 500 {
 		lines = 120
@@ -499,21 +509,54 @@ func nginxLogs(lines int) string {
 	candidates := []string{"/var/log/nginx/error.log", "/var/log/nginx/access.log"}
 	var b strings.Builder
 	for _, path := range candidates {
-		blob, err := os.ReadFile(path)
-		if err != nil {
+		tail := readLastLines(path, lines)
+		if tail == "" {
 			continue
 		}
-		text := string(blob)
-		parts := strings.Split(text, "\n")
-		if len(parts) > lines {
-			parts = parts[len(parts)-lines:]
-		}
-		fmt.Fprintf(&b, "== %s ==\n%s\n", path, strings.Join(parts, "\n"))
+		fmt.Fprintf(&b, "== %s ==\n%s\n", path, tail)
 	}
 	if b.Len() == 0 {
 		return "没有找到 nginx 日志（/var/log/nginx/）"
 	}
 	return trimOut(b.String())
+}
+
+// readLastLines 从文件尾部倒读最后 n 行，不把整个文件读进内存。
+// 每次往前取一块（32KB），够了就停；找不到换行就一直读到文件头。
+func readLastLines(path string, n int) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return ""
+	}
+	const chunk = 32 << 10
+	var buf []byte
+	off := fi.Size()
+	for off > 0 && bytes.Count(buf, []byte("\n")) <= n {
+		read := int64(chunk)
+		if off < read {
+			read = off
+		}
+		off -= read
+		part := make([]byte, read)
+		if _, err := f.ReadAt(part, off); err != nil {
+			return ""
+		}
+		buf = append(part, buf...)
+	}
+	text := strings.TrimRight(string(buf), "\n")
+	if text == "" {
+		return ""
+	}
+	parts := strings.Split(text, "\n")
+	if len(parts) > n {
+		parts = parts[len(parts)-n:]
+	}
+	return strings.Join(parts, "\n")
 }
 
 // nginxMTime 判断配置目录最近有没有变化（界面刷新用）。
@@ -553,6 +596,46 @@ var panelNginxConf = "/etc/nginx/conf.d/fanout-panel.conf"
 
 var reProxyLocal = regexp.MustCompile(`proxy_pass http://127\.0\.0\.1:[0-9]+;`)
 
+// ensurePanelProxyKey 保证面板反代配置里带上 X-Fanout-Proxy 密钥（S3）：
+// 面板只采信 nginx 加上的这个头，客户端自带的 X-Forwarded-* 一律忽略。
+// 密钥每次启动换一个，这里把新密钥写进配置并重载 nginx。
+// 没配面板反代（文件不存在）就不动；密钥还没生成（Auth 未建好）也不动。
+func ensurePanelProxyKey() error {
+	key := currentProxyKey()
+	if key == "" {
+		return nil
+	}
+	blob, err := os.ReadFile(panelNginxConf)
+	if err != nil {
+		return nil
+	}
+	want := "proxy_set_header X-Fanout-Proxy " + key + ";"
+	if strings.Contains(string(blob), want) {
+		return nil
+	}
+	// 删掉旧密钥行（上次启动的），再在每个 proxy_pass 前插新密钥。
+	lines := strings.Split(string(blob), "\n")
+	var out []string
+	for _, ln := range lines {
+		if strings.Contains(ln, "X-Fanout-Proxy") {
+			continue
+		}
+		if reProxyLocal.MatchString(ln) {
+			indent := ln[:len(ln)-len(strings.TrimLeft(ln, " \t"))]
+			out = append(out, indent+want)
+		}
+		out = append(out, ln)
+	}
+	next := []byte(strings.Join(out, "\n"))
+	if bytes.Equal(next, blob) {
+		return nil
+	}
+	if err := writeFileAtomic(panelNginxConf, next, 0644); err != nil {
+		return err
+	}
+	return nginxApply()
+}
+
 // repointPanelNginx 改端口后把面板反代指向新端口并重载 nginx（没配反代就不动）。
 func repointPanelNginx(port int) error {
 	blob, err := os.ReadFile(panelNginxConf)
@@ -571,5 +654,7 @@ func repointPanelNginx(port int) error {
 		_ = nginxApply()
 		return err
 	}
-	return nil
+	// 改端口后反代密钥头要保留（S3）：重写 proxy_pass 时旧头可能还在，
+	// 但 ensurePanelProxyKey 会补上新密钥（密钥每次启动会换）。
+	return ensurePanelProxyKey()
 }

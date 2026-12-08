@@ -260,10 +260,12 @@ func cfVerify(cr *cfCreds) error {
 
 // cfZone 是 Cloudflare 上的一个域名。
 type cfZone struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Account string `json:"account"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Account  string `json:"account"`
+	PlanID   string `json:"plan_id"`
+	PlanName string `json:"plan_name"`
 }
 
 func cfZones(cr *cfCreds) ([]cfZone, error) {
@@ -281,7 +283,11 @@ func cfZones(cr *cfCreds) ([]cfZone, error) {
 		if a := obj(o["account"]); a != nil {
 			acct = str(a["id"])
 		}
-		out = append(out, cfZone{ID: str(o["id"]), Name: str(o["name"]), Status: str(o["status"]), Account: acct})
+		planID, planName := "", ""
+		if p := obj(o["plan"]); p != nil {
+			planID, planName = str(p["id"]), str(p["name"])
+		}
+		out = append(out, cfZone{ID: str(o["id"]), Name: str(o["name"]), Status: str(o["status"]), Account: acct, PlanID: planID, PlanName: planName})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -589,6 +595,38 @@ func cfDeleteDNS(cr *cfCreds, zoneID, domain string) error {
 	return firstErr
 }
 
+// cfDeleteOwnDNS 只删面板自己建的 DNS 记录，其他的原样保留（P2）：
+// 回源规则建站时写的 A/AAAA（指向本机公网 IP），以及 Tunnel 的 CNAME
+// （指向 *.cfargotunnel.com）。手写、别的工具建的记录一律不动，
+// 免得删一条规则/路由时顺带清掉用户自己的解析。
+// 返回被跳过的记录（"类型 内容"），调用方据此提示用户。
+func cfDeleteOwnDNS(cr *cfCreds, zoneID, domain string) ([]string, error) {
+	recs, err := cfDNSRecords(cr, zoneID, domain)
+	if err != nil {
+		return nil, err
+	}
+	hostIP := hostPublicIP()
+	var skipped []string
+	var firstErr error
+	for _, r := range recs {
+		own := false
+		switch r.Type {
+		case "A", "AAAA":
+			own = hostIP != "" && r.Content == hostIP
+		case "CNAME":
+			own = strings.HasSuffix(strings.ToLower(strings.TrimSuffix(r.Content, ".")), ".cfargotunnel.com")
+		}
+		if !own {
+			skipped = append(skipped, r.Type+" "+r.Content)
+			continue
+		}
+		if _, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+r.ID, nil); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return skipped, firstErr
+}
+
 // cfSetSSL 设置 Zone 的 SSL 模式。
 func cfSetSSL(cr *cfCreds, zoneID, mode string) error {
 	_, err := cfCall(cr, "PATCH", "/zones/"+zoneID+"/settings/ssl", map[string]any{"value": mode})
@@ -615,17 +653,66 @@ func cfGetOriginRules(cr *cfCreds, zoneID string) ([]any, error) {
 	return rules, nil
 }
 
-// cfOriginRulesMax 是 Cloudflare 每个 Zone 回源规则的上限。
+// cfOriginRulesMax 是 Cloudflare 每个 Zone 回源规则的默认上限（免费版 10 条）。
+// 付费套餐更高，见 cfOriginPlanLimits；拿不到套餐信息时按这个最严的值算。
 const cfOriginRulesMax = 10
 
+// cfOriginPlanLimits 是 Cloudflare 各套餐的回源规则上限（官方配额：
+// Free 10 / Pro 25 / Business 50 / Enterprise 300）。
+// v1.5.37 之前全套餐硬编码 10，付费 zone 也会被截到 10 条（P3）。
+var cfOriginPlanLimits = map[string]int{
+	"free":       10,
+	"pro":        25,
+	"business":   50,
+	"enterprise": 300,
+}
+
+// cfOriginLimitForPlan 按套餐 id 或名字取回源规则上限；认不出来按免费版算。
+func cfOriginLimitForPlan(planID, planName string) int {
+	if n, ok := cfOriginPlanLimits[strings.ToLower(strings.TrimSpace(planID))]; ok {
+		return n
+	}
+	name := strings.ToLower(planName)
+	switch {
+	case strings.Contains(name, "enterprise"):
+		return 300
+	case strings.Contains(name, "business"):
+		return 50
+	case strings.Contains(name, "pro"):
+		return 25
+	case strings.Contains(name, "free"):
+		return 10
+	}
+	return cfOriginRulesMax
+}
+
+// cfZonePlanLimit 取某个 Zone 的回源规则上限：
+// 从 zone 列表里找该 zone 的套餐；列表拉不到就按免费版 10 条（最严）算，
+// 宁可误拒一次添加，也不静默删掉别的规则。
+func cfZonePlanLimit(cr *cfCreds, zoneID string) int {
+	zones, err := cfZones(cr)
+	if err != nil {
+		return cfOriginRulesMax
+	}
+	for _, z := range zones {
+		if z.ID == zoneID {
+			return cfOriginLimitForPlan(z.PlanID, z.PlanName)
+		}
+	}
+	return cfOriginRulesMax
+}
+
 // errOriginRulesFull 回源规则满了：不替别的节点删规则，让用户自己先删。
-var errOriginRulesFull = fmt.Errorf("回源规则已达上限（%d 条），请先删除再添加", cfOriginRulesMax)
+func errOriginRulesFull(limit int) error {
+	return fmt.Errorf("回源规则已达上限（%d 条），请先删除再添加", limit)
+}
 
 // cfPutOriginRules 整份写回源规则。超过上限直接报错，绝不替用户删别的规则
 // （v1.5.37：原来会静默删掉最老的 Auto_Script 规则，那是别的 CDN 节点的）。
+// 上限按该 zone 的套餐取（P3），不是全套餐 10 条。
 func cfPutOriginRules(cr *cfCreds, zoneID string, rules []any) error {
-	if len(rules) > cfOriginRulesMax {
-		return errOriginRulesFull
+	if limit := cfZonePlanLimit(cr, zoneID); len(rules) > limit {
+		return errOriginRulesFull(limit)
 	}
 	_, err := cfCall(cr, "PUT", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint",
 		map[string]any{"rules": rules})
@@ -662,13 +749,14 @@ func originRulesAfterSet(rules []any, domain string, port int) []any {
 
 // cfCheckOriginRoom 在改 DNS/SSL 之前先看回源规则还有没有位置：
 // 满了就报错，什么都不动。同域名已有的规则会被替换，不占新位置。
+// 上限按该 zone 的套餐取（P3）。
 func cfCheckOriginRoom(cr *cfCreds, zoneID, domain string) error {
 	rules, err := cfGetOriginRules(cr, zoneID)
 	if err != nil {
 		return err
 	}
-	if len(originRulesAfterSet(rules, domain, 1)) > cfOriginRulesMax {
-		return errOriginRulesFull
+	if limit := cfZonePlanLimit(cr, zoneID); len(originRulesAfterSet(rules, domain, 1)) > limit {
+		return errOriginRulesFull(limit)
 	}
 	return nil
 }
@@ -852,6 +940,20 @@ func cfUpsertCNAME(cr *cfCreds, zoneID, hostname, content string) error {
 	return err
 }
 
+// tunnelRoutePortBlocked 判断隧道路由的目标端口是否禁指（S3）：
+// 面板端口（公网经隧道打进来就等于把管理界面暴露出去）和订阅服务
+// 18080（经隧道打进来等于绕过令牌拿订阅）都不能做隧道出口。
+func tunnelRoutePortBlocked(port int) bool {
+	return port == getWebSettings().Port || port == 18080
+}
+
+func tunnelRoutePortBlockedWhy(port int) string {
+	if port == 18080 {
+		return "端口 18080 是订阅服务，不能走隧道"
+	}
+	return fmt.Sprintf("端口 %d 是管理界面端口，不能走隧道", port)
+}
+
 // cfAddTunnelRoute 给指定的 Tunnel 加一条路由（域名+路径 → 本地端口），
 // 并把域名 CNAME 到该 Tunnel。脚本 cf_add_tunnel_route 的面板版：
 // 脚本是先找本机 Tunnel 再加路由，这里隧道由调用方选好传进来。
@@ -861,6 +963,9 @@ func cfAddTunnelRoute(cr *cfCreds, account, tunnelID, hostname, path string, por
 	}
 	if !validPort(port) {
 		return fmt.Errorf("端口无效：%d", port)
+	}
+	if tunnelRoutePortBlocked(port) {
+		return fmt.Errorf("%s", tunnelRoutePortBlockedWhy(port))
 	}
 	if path == "" {
 		path = "/"
@@ -872,12 +977,13 @@ func cfAddTunnelRoute(cr *cfCreds, account, tunnelID, hostname, path string, por
 	if err != nil {
 		return err
 	}
+	// 去重：既有规则缺 path 时等价于 "/"，先归一化再比（没问题-1 的小缺口）。
 	for _, e := range ingress {
 		o := obj(e)
 		if o == nil {
 			continue
 		}
-		if str(o["hostname"]) == hostname && str(o["path"]) == path {
+		if str(o["hostname"]) == hostname && normRoutePath(str(o["path"])) == path {
 			return fmt.Errorf("路由已存在：%s%s", hostname, path)
 		}
 	}
@@ -1039,6 +1145,9 @@ func cfSetupTunnel(cr *cfCreds, routes []tunnelRoute, zoneName, prefix string) (
 		if !validPort(r.Port) {
 			return cfTunnel{}, "", fmt.Errorf("端口无效：%d", r.Port)
 		}
+		if tunnelRoutePortBlocked(r.Port) {
+			return cfTunnel{}, "", fmt.Errorf("%s", tunnelRoutePortBlockedWhy(r.Port))
+		}
 	}
 	account, err := cfAccountID(cr)
 	if err != nil {
@@ -1114,7 +1223,8 @@ func cfSetupTunnel(cr *cfCreds, routes []tunnelRoute, zoneName, prefix string) (
 			if o == nil {
 				continue
 			}
-			if str(o["hostname"]) == hostname && str(o["path"]) == p {
+			// 去重：既有规则缺 path 时等价于 "/"，先归一化再比（没问题-1 的小缺口）。
+			if str(o["hostname"]) == hostname && normRoutePath(str(o["path"])) == p {
 				return cfTunnel{}, "", fmt.Errorf("路由已存在：%s%s", hostname, p)
 			}
 		}

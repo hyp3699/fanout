@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -163,6 +165,11 @@ func TestApplySingboxUpdateSuccess(t *testing.T) {
 	blobs := map[string][]byte{assetName: tarballWithBinary(t, "sing-box", newBinBytes)}
 	srv := singboxTestServer(t, rels, blobs)
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName
+	// S5：给这个测试包钉哈希（Release 里没有 checksums.txt），否则直接拒绝。
+	pinKey := "v1.14.7-xhttp-limiter/linux-" + assetArch()
+	sum := sha256.Sum256(blobs[assetName])
+	singboxPinnedHashes[pinKey] = hex.EncodeToString(sum[:])
+	t.Cleanup(func() { delete(singboxPinnedHashes, pinKey) })
 	oldAPI := githubAPI
 	defer func() { githubAPI = oldAPI }()
 
@@ -213,8 +220,14 @@ func TestApplySingboxUpdateBadVersionRefused(t *testing.T) {
 		Name string `json:"name"`
 		URL  string `json:"browser_download_url"`
 	}{{Name: assetName, URL: ""}}}}
-	srv := singboxTestServer(t, rels, map[string][]byte{assetName: tarballWithBinary(t, "sing-box", []byte(script))})
+	tarball := tarballWithBinary(t, "sing-box", []byte(script))
+	srv := singboxTestServer(t, rels, map[string][]byte{assetName: tarball})
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName
+	// S5：给这个测试包钉哈希，让它能过哈希关、走到版本校验那一步。
+	pinKey := "v1.14.7-xhttp-limiter/linux-" + assetArch()
+	sum := sha256.Sum256(tarball)
+	singboxPinnedHashes[pinKey] = hex.EncodeToString(sum[:])
+	t.Cleanup(func() { delete(singboxPinnedHashes, pinKey) })
 	oldAPI := githubAPI
 	githubAPI = srv.URL
 	defer func() { githubAPI = oldAPI }()

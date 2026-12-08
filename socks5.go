@@ -9,11 +9,13 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
 // SOCKS5 实现：支持 CONNECT（TCP）与 UDP ASSOCIATE（UDP 中继，见 udp.go）。
-// 域名在本进程内解析，隧道里只跑 TCP 时不用隧道内的 UDP/DNS；
+// 域名在隧道 netns 内解析成 IP 再拨号（S2：dialerInNetns 里手写 DNS A 查询
+// 问 8.8.8.8，不走母机解析器）；IP 字面量直接拨。
 // UDP 中继则把客户端的 UDP 包放进隧道（netns）转发。
 //
 // 认证走 RFC1929 用户名/口令。端口对公网敞开，没有口令等于谁扫到谁就能用
@@ -234,9 +236,93 @@ func socksReplyWith(c net.Conn, code byte, ip net.IP, port int) error {
 	return err
 }
 
+// socksRelayIdleTimeout 是转发阶段的空闲超时（L1-1）：
+// 两端都不动这么久就断开，避免半开连接一直占着。
+// 之前转发阶段不设任何超时，客户端断了网也不会释放。
+var socksRelayIdleTimeout = 10 * time.Minute
+
+// idleConn 是记活动的连接包装：每次成功读写都刷新 last，
+// 空闲看门狗据此判断这条转发是不是已经没人用了。
+type idleConn struct {
+	net.Conn
+	last *atomic.Int64
+}
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *idleConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// relay 在两端之间双向转发。relayWithIdle 的默认超时版。
 func relay(a, b net.Conn) {
+	relayWithIdle(a, b, socksRelayIdleTimeout)
+}
+
+// relayWithIdle 双向转发，带半关闭与空闲超时（L1-1）：
+// 一端 EOF 时只 CloseWrite 对端（半关闭），让对端把剩下的数据
+// 发完再关——以前是两边一起关，客户端 shutdown 写之后等
+// 服务端回包时，回包会被直接掐掉。
+// 两端都空闲超过 timeout 就两边一起关，避免半开连接一直占着。
+func relayWithIdle(a, b net.Conn, timeout time.Duration) {
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	aw := &idleConn{Conn: a, last: &last}
+	bw := &idleConn{Conn: b, last: &last}
+
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(a, b); done <- struct{}{} }()
-	go func() { io.Copy(b, a); done <- struct{}{} }()
+	go func() {
+		_, _ = io.Copy(aw, bw)
+		// b 读完了：只关 a 的写端，让 a 对端把剩下的数据发完
+		if cw, ok := a.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(bw, aw)
+		if cw, ok := b.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+
+	// 空闲看门狗：超过 timeout 没动静就两边一起关
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	if timeout > 0 {
+		go func() {
+			interval := timeout / 4
+			if interval < 10*time.Millisecond {
+				interval = 10 * time.Millisecond
+			}
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopWatch:
+					return
+				case <-t.C:
+					if time.Since(time.Unix(0, last.Load())) > timeout {
+						_ = a.Close()
+						_ = b.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	<-done
 	<-done
 }

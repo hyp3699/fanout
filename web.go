@@ -37,7 +37,7 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(indexHTML))
+	_, _ = w.Write([]byte(strings.ReplaceAll(indexHTML, "{{NONCE}}", cspNonce(r))))
 }
 
 const indexTemplate = `<!DOCTYPE html>
@@ -47,8 +47,8 @@ const indexTemplate = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>fanout</title>
-<style>{{CSS}}</style>
-<style>{{CSS2}}</style>
+<style nonce="{{NONCE}}">{{CSS}}</style>
+<style nonce="{{NONCE}}">{{CSS2}}</style>
 </head>
 <body>
 <header>
@@ -1089,7 +1089,7 @@ const indexTemplate = `<!DOCTYPE html>
 
 <div class="toast" id="toast"></div>
 
-<script>{{JS}}</script>
-<script>{{JS2}}</script>
+<script nonce="{{NONCE}}">{{JS}}</script>
+<script nonce="{{NONCE}}">{{JS2}}</script>
 </body>
 </html>`

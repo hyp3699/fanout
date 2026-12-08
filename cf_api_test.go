@@ -24,6 +24,7 @@ type cfMock struct {
 	ingress  []any
 	sslMode  string
 	lastAuth string
+	auths    []string // 每次请求的 Authorization（P1 并发隔离测试用）
 	failNext bool
 	requests []string
 	// certPEM/keyPEM：/certificates 返回的证书（留空用假值）。
@@ -45,6 +46,7 @@ func (m *cfMock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer m.mu.Unlock()
 	m.requests = append(m.requests, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
 	m.lastAuth = r.Header.Get("Authorization") + r.Header.Get("X-Auth-Email")
+	m.auths = append(m.auths, r.Header.Get("Authorization"))
 	body, _ := io.ReadAll(r.Body)
 	ok := func(result any) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": result})

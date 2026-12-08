@@ -787,16 +787,27 @@ func certDomainFor(spec certIssueSpec) (string, error) {
 }
 
 // runWithTimeout 跑一个可能很久的外部命令（acme.sh）。
+// 在母机 netns 里执行（M2③：acme.sh 内含 curl 出站与 :80 监听，
+// 落在隧道 netns 里会签发失败）；WaitDelay 避免子进程占着输出管道
+// 时超时形同虚设（L1-9，与 runAdminCmd 同款）。
 func runWithTimeout(env []string, timeout time.Duration, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	var runErr error
+	if err := inMainNetns(func() error {
+		out, runErr = cmd.CombinedOutput()
+		return nil
+	}); err != nil {
+		return "", err
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return string(out), fmt.Errorf("执行超时：%s %s", name, strings.Join(args, " "))
 	}
-	return string(out), err
+	return string(out), runErr
 }
 
 // issueCert 申请证书。acme.sh + DNS-01，或者 Cloudflare Origin CA。
@@ -917,6 +928,28 @@ func recordIssueDefaultCred(credID, domain string) {
 	}
 }
 
+// acmeInstallerSHA256 是 https://get.acme.sh 安装脚本的固定 SHA256（M2⑤）：
+// 以前只检查下载到的文件里含不含 "acme.sh" 子串——
+// 中间人随便塞一段含这个子串的恶意脚本就能通过，等于没验。
+// 现在按哈希比对，对不上直接拒绝安装。
+// 注意：上游改了安装脚本就要重新核对、更新这个值，
+// 否则 acme.sh 装不上（fail-closed，故意的）。
+// 2026-12-08 核对：1032 字节。
+const acmeInstallerSHA256 = "8681df828f7765a351a4fc708a46fc3f7f383c0155fe4b19002d20e5c4ee5431"
+
+// verifyAcmeInstaller 校验下载到的 acme.sh 安装脚本（M2⑤）：
+// 哈希必须等于钉死的值，否则拒绝执行。
+func verifyAcmeInstaller(path string) error {
+	got, err := sha256File(path)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(got, acmeInstallerSHA256) {
+		return fmt.Errorf("下载到的 acme.sh 安装脚本校验和不匹配（可能是中间人篡改或上游已更新脚本），拒绝安装")
+	}
+	return nil
+}
+
 // ensureAcmeSh 保证 acme.sh 可用，返回路径。
 // 先找现成的（$HOME 下的、/root 下的、PATH 里的，见 locateAcmeSh）：
 // 只认 $HOME 时，一旦面板进程的 $HOME 指错，就会现装一个全新的 acme.sh，
@@ -932,18 +965,28 @@ func ensureAcmeSh(log *strings.Builder) (string, error) {
 	if !haveCmd("curl") {
 		return "", fmt.Errorf("本机没有 curl，装不了 acme.sh")
 	}
-	tmp := "/tmp/acme_install.sh"
+	// M2⑤：安装脚本不落固定 /tmp 路径——固定路径可被别的进程预置/替换。
+	// 用 mktemp 目录 + 0600 文件，用完删掉。
+	dir, err := os.MkdirTemp("", "acme-install-")
+	if err != nil {
+		return "", fmt.Errorf("建临时目录失败: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	tmp := filepath.Join(dir, "acme_install.sh")
 	if out, err := adminExec("curl", "-fsSL", "--max-time", "120", "-o", tmp, "https://get.acme.sh"); err != nil {
 		return "", fmt.Errorf("下载 acme.sh 失败：%s", trimOut(out))
 	}
-	blob, err := os.ReadFile(tmp)
-	if err != nil || !strings.Contains(string(blob), "acme.sh") {
-		return "", fmt.Errorf("下载到的 acme.sh 安装脚本不可信")
+	// 0600：执行前不让别的用户读/改这份要执行的脚本。
+	if err := os.Chmod(tmp, 0600); err != nil {
+		return "", fmt.Errorf("改安装脚本权限失败: %w", err)
+	}
+	// 按固定哈希校验（M2⑤）：对不上就不执行。
+	if err := verifyAcmeInstaller(tmp); err != nil {
+		return "", err
 	}
 	if out, err := adminExec("bash", tmp); err != nil {
 		return "", fmt.Errorf("安装 acme.sh 失败：%s", trimOut(out))
 	}
-	_ = os.Remove(tmp)
 	if !pathExists(lp.AcmeSh) {
 		return "", fmt.Errorf("acme.sh 安装后找不到 %s", lp.AcmeSh)
 	}

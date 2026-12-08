@@ -111,15 +111,25 @@ func TestWrapRejectsCrossSiteAndSetsHeaders(t *testing.T) {
 }
 
 func TestClientIPOnlyTrustsLoopbackForwarded(t *testing.T) {
+	a, _, err := NewAuth(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "1.2.3.4:1"
 	r.Header.Set("X-Real-IP", "9.9.9.9")
-	if clientIP(r) != "1.2.3.4" {
+	if a.clientIP(r) != "1.2.3.4" {
 		t.Fatal("外部请求不应采信 X-Real-IP")
 	}
+	// S3：loopback 但没带反代密钥也不采信（本机代理流量能伪造）。
 	r.RemoteAddr = "127.0.0.1:1"
-	if clientIP(r) != "9.9.9.9" {
-		t.Fatal("本机反代应采信 X-Real-IP")
+	if a.clientIP(r) != "127.0.0.1" {
+		t.Fatal("没带反代密钥的 loopback 请求不应采信 X-Real-IP")
+	}
+	// 带对密钥的可信反代才采信。
+	r.Header.Set("X-Fanout-Proxy", currentProxyKey())
+	if a.clientIP(r) != "9.9.9.9" {
+		t.Fatal("可信反代应采信 X-Real-IP")
 	}
 }
 
@@ -158,13 +168,17 @@ func TestProxyConfIPAndSSL(t *testing.T) {
 }
 
 func TestSameOriginIgnoresPortBehindNginx(t *testing.T) {
+	a, _, err := NewAuth(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := httptest.NewRequest(http.MethodPost, "http://panel.example.com/api/x", nil)
 	r.Header.Set("Origin", "https://panel.example.com:8443")
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		t.Fatal("反代改了端口时同主机名应放行")
 	}
 	r.Header.Set("Origin", "https://evil.example.com")
-	if sameOrigin(r) {
+	if a.sameOrigin(r) {
 		t.Fatal("别的主机名应拒绝")
 	}
 }

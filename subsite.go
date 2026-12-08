@@ -49,7 +49,9 @@ func ensureSubService() error {
 		return nil
 	}
 	changed := false
-	if old, err := os.ReadFile(subServicePath); err != nil || len(bytes.TrimSpace(old)) == 0 {
+	// 内嵌脚本有变化就重部署（S3：以前只在文件缺失/为空时才写，
+	// 老版本 sub_service.py 永远不会被新版覆盖，令牌校验到不了已装机）。
+	if old, err := os.ReadFile(subServicePath); err != nil || !bytes.Equal(bytes.TrimSpace(old), bytes.TrimSpace(subServicePy)) {
 		if err := writeFileAtomic(subServicePath, subServicePy, 0755); err != nil {
 			return fmt.Errorf("写订阅服务失败: %w", err)
 		}

@@ -16,6 +16,10 @@ import (
 
 const udpIdleTimeout = 60 * time.Second
 
+// maxUDPSessions 是一条 UDP ASSOCIATE 里的会话上限（S4）：
+// 没上限时任何人都能拿不同目标地址把会话表撑爆。
+const maxUDPSessions = 256
+
 // udpSession 一条 (客户端, 目标) 对应的隧道内 UDP socket。
 type udpSession struct {
 	conn   net.Conn
@@ -51,6 +55,13 @@ func serveUDPAssociate(client net.Conn, dial func(network, addr string) (net.Con
 		_ = relay.Close()
 	}()
 
+	// S4：只接受控制连接对端 IP 发来的包。以前谁往这个中继端口
+	// 发包都受理——知道端口就能借这条隧道发 UDP，等于无认证代理。
+	ctrlIP := ""
+	if host, _, err := net.SplitHostPort(client.RemoteAddr().String()); err == nil {
+		ctrlIP = host
+	}
+
 	var mu sync.Mutex
 	sessions := make(map[string]*udpSession)
 	defer func() {
@@ -69,6 +80,10 @@ func serveUDPAssociate(client net.Conn, dial func(network, addr string) (net.Con
 		if err != nil {
 			return
 		}
+		// 来源不是控制连接的对端就丢掉（S4）
+		if src == nil || src.IP.String() != ctrlIP {
+			continue
+		}
 		atyp, addrBytes, host, port, payload, ok := parseUDPReqHeader(buf[:n])
 		if !ok {
 			continue
@@ -79,6 +94,11 @@ func serveUDPAssociate(client net.Conn, dial func(network, addr string) (net.Con
 		mu.Lock()
 		s := sessions[key]
 		if s == nil {
+			if len(sessions) >= maxUDPSessions {
+				// 会话满了：新目标直接丢，不建新连接（S4）
+				mu.Unlock()
+				continue
+			}
 			mu.Unlock()
 			conn, derr := dial("udp", dest)
 			if derr != nil {
