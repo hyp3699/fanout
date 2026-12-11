@@ -6,6 +6,17 @@
 
 set -euo pipefail
 
+# --agent：装成多 VPS 子机（不装面板），装完打印连接串，贴到主面板「VPS → 添加 VPS」。
+#   bash <(curl -fsSL .../install.sh) --agent [--agent-port=24999]
+AGENT=0
+AGENT_PORT="${AGENT_PORT:-}"
+for arg in "$@"; do
+  case "$arg" in
+    --agent) AGENT=1 ;;
+    --agent-port=*) AGENT_PORT="${arg#*=}" ;;
+  esac
+done
+
 # 记下用户是否显式给了 WEB_PORT：重装时只有显式指定才覆盖已保存的端口
 WEB_PORT_EXPLICIT="${WEB_PORT:+1}"
 WEB_PORT="${WEB_PORT:-8899}"
@@ -334,6 +345,15 @@ if command -v iptables >/dev/null 2>&1; then
   command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true
 else
   echo "      警告: 没有 iptables，跳过 FORWARD 放行" >&2
+fi
+
+if [[ "$AGENT" == 1 ]]; then
+  echo "[5/6] 安装子机服务"
+  mkdir -p "$WORK_DIR"
+  chmod 700 "$WORK_DIR"
+  [[ -n "${SVC_TMP:-}" ]] && rm -f "$SVC_TMP"
+  # init、写 fanout-agent.service、enable --now、放行端口、打印连接串，全在 fanout agent install 里
+  exec "$BIN" agent install --dir "$WORK_DIR" ${AGENT_PORT:+--port "$AGENT_PORT"}
 fi
 
 echo "[5/6] 安装服务"

@@ -38,7 +38,9 @@ function xUserCardHTML(u){
     + '<div class="sub">' + esc(traf) + ' · ' + (u.links || []).length + ' 条节点</div>'
     + '<div class="top" style="margin-top:6px;gap:5px;flex-wrap:wrap">' + (u.servers || []).map(xServerChip).join('') + '</div>'
     + '<div class="sub mono">' + esc(u.sub_url || '（订阅地址未生成）') + '</div>'
+    + (u.sub_json_url ? '<div class="sub mono">JSON：' + esc(u.sub_json_url) + '</div>' : '')
     + '<div class="acts" style="flex-wrap:wrap"><button data-xact="copy">复制订阅</button>'
+    + (u.sub_json_url ? '<button data-xact="copyjson">复制 JSON 订阅</button>' : '')
     + '<button data-xact="links">节点</button>'
     + '<button data-xact="edit">编辑</button>'
     + '<button data-xact="limit">限额</button>'
@@ -141,6 +143,10 @@ async function xAction(name, act){
   if(act === 'copy'){
     if(!u.sub_url) return toast('没有订阅地址', true);
     return copy(u.sub_url);
+  }
+  if(act === 'copyjson'){
+    if(!u.sub_json_url) return toast('没有 JSON 订阅', true);
+    return copy(u.sub_json_url);
   }
   if(act === 'links'){
     $('#logtitle').textContent = '节点 · ' + name;

@@ -86,21 +86,32 @@ type serverEntry struct {
 func (e serverEntry) addr() string { return net.JoinHostPort(e.Host, strconv.Itoa(e.Port)) }
 
 type serverStatus struct {
-	Online  bool       `json:"online"`
-	Error   string     `json:"error,omitempty"`
-	Info    *agentInfo `json:"info,omitempty"`
-	Checked int64      `json:"checked"`
+	Online bool `json:"online"`
+	// PanelDown 子机装了面板（转发模式）但面板没在跑
+	PanelDown bool       `json:"panel_down,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	Info      *agentInfo `json:"info,omitempty"`
+	Checked   int64      `json:"checked"`
 }
 
 // serverStore 子机清单 + 状态缓存 + 每台的 HTTP 客户端。
 type serverStore struct {
 	dir string
 
+	// opMu 串行化添加 / 修改 / 删除：查重、配对、写盘整段在它里面，
+	// 两个标签页同时添加同一台只会成一个（mu 只护内存，不跨网络调用）。
+	opMu sync.Mutex
+
 	mu      sync.RWMutex
 	list    []serverEntry
 	status  map[string]serverStatus
-	clients map[string]*http.Client
+	clients map[string]agentClient
 	local   serverStatus
+
+	// onRemove 删除一台后回调（跨 VPS 用户立刻摘掉这台的入站）
+	onRemove func(id string)
+	// bg 后台心跳（添加 / 修改后补查一次）；测试等它结束
+	bg sync.WaitGroup
 
 	certOnce sync.Once
 	cert     tls.Certificate
@@ -116,7 +127,7 @@ var (
 )
 
 func newServerStore(dir string) (*serverStore, error) {
-	s := &serverStore{dir: dir, status: map[string]serverStatus{}, clients: map[string]*http.Client{}}
+	s := &serverStore{dir: dir, status: map[string]serverStatus{}, clients: map[string]agentClient{}}
 	b, err := os.ReadFile(filepath.Join(dir, serversFile))
 	if err == nil {
 		if err := json.Unmarshal(b, &s.list); err != nil {
@@ -129,9 +140,18 @@ func newServerStore(dir string) (*serverStore, error) {
 	return s, nil
 }
 
-func (s *serverStore) saveLocked() error {
-	b, _ := json.MarshalIndent(s.list, "", "  ")
-	return writeFileAtomic(filepath.Join(s.dir, serversFile), b, 0600)
+// writeServersFile 落盘（变量：单测里换成会失败的写法）。
+var writeServersFile = writeFileAtomic
+
+// commitLocked 先把新清单写盘（临时文件 + rename，0600），成功了才换进内存；
+// 写盘失败内存不动，界面不会出现「保存失败但列表里多一台」。调用方持 s.mu。
+func (s *serverStore) commitLocked(next []serverEntry) error {
+	b, _ := json.MarshalIndent(next, "", "  ")
+	if err := writeServersFile(filepath.Join(s.dir, serversFile), b, 0600); err != nil {
+		return err
+	}
+	s.list = next
+	return nil
 }
 
 // clientCert 主面板客户端证书，首次用到时生成（0600）。
@@ -206,18 +226,56 @@ func (s *serverStore) newAgentClient(e serverEntry) (*http.Client, error) {
 	}, nil
 }
 
+// agentClient 缓存的客户端连同它钉的地址与指纹：条目改过就不再复用。
+type agentClient struct {
+	key string
+	c   *http.Client
+}
+
+func clientKey(e serverEntry) string { return e.addr() + "#" + strings.ToLower(e.FP) }
+
 func (s *serverStore) client(e serverEntry) (*http.Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.clients[e.ID]; ok {
-		return c, nil
+	if c, ok := s.clients[e.ID]; ok && c.key == clientKey(e) {
+		return c.c, nil
 	}
 	c, err := s.newAgentClient(e)
 	if err != nil {
 		return nil, err
 	}
-	s.clients[e.ID] = c
+	if old, ok := s.clients[e.ID]; ok {
+		old.c.CloseIdleConnections()
+	}
+	// 只缓存清单里现行的那份（过时的 e 用完即弃）
+	if cur, ok := s.findLocked(e.ID); ok && clientKey(cur) == clientKey(e) {
+		s.clients[e.ID] = agentClient{key: clientKey(e), c: c}
+	}
 	return c, nil
+}
+
+func (s *serverStore) findLocked(id string) (serverEntry, bool) {
+	for _, e := range s.list {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return serverEntry{}, false
+}
+
+func (s *serverStore) dropClientLocked(id string) {
+	if c, ok := s.clients[id]; ok {
+		c.c.CloseIdleConnections()
+		delete(s.clients, id)
+	}
+}
+
+// wait 等后台补查结束（测试用）。
+func (s *serverStore) wait() { s.bg.Wait() }
+
+func (s *serverStore) checkAsync(e serverEntry) {
+	s.bg.Add(1)
+	go func() { defer s.bg.Done(); s.check(e) }()
 }
 
 func (s *serverStore) get(id string) (serverEntry, bool) {
@@ -335,15 +393,8 @@ func parseConnString(raw string) (token, host string, port int, fp string, err e
 	}
 	host = u.Hostname()
 	port, perr = strconv.Atoi(u.Port())
-	if perr != nil || port < 1 || port > 65535 || host == "" {
+	if perr != nil || port < 1 || port > 65535 || !validServerHost(host) {
 		return "", "", 0, "", bad
-	}
-	if ip := net.ParseIP(host); ip == nil {
-		for _, c := range host {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
-				return "", "", 0, "", bad
-			}
-		}
 	}
 	fp = strings.ToLower(u.Fragment)
 	if b, herr := hex.DecodeString(fp); herr != nil || len(b) != 32 {
@@ -354,6 +405,25 @@ func parseConnString(raw string) (token, host string, port int, fp string, err e
 	}
 	return token, host, port, fp, nil
 }
+
+// validServerHost 地址只能是 IP 或主机名（字母数字 - .）。
+func validServerHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for _, c := range host {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// 保留名：「本机」永远指主面板自己，子机不能叫这个。
+const localServerName = "本机"
 
 func cleanServerName(n string) string {
 	n = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -393,28 +463,124 @@ func describeAgentErr(err error) string {
 	return "离线"
 }
 
-// pairWith 用令牌向子机配对。成功后才写入 servers.json。
-func (s *serverStore) pairWith(ctx context.Context, conn, name string) (serverEntry, error) {
-	token, host, port, fp, err := parseConnString(conn)
-	if err != nil {
-		return serverEntry{}, err
+// pairResult 添加 / 更新连接串的结果。
+type pairResult struct {
+	Entry   serverEntry
+	Updated bool // 连接串对上了已有的那台：原条目就地更新（id、名称、跨 VPS 用户都保留）
+}
+
+// nameTakenLocked 名称是否被别的条目占了（含保留名「本机」）。
+func (s *serverStore) nameTakenLocked(name, exceptID string) bool {
+	if name == localServerName {
+		return true
 	}
-	name = cleanServerName(name)
-	if name == "" {
-		name = host
-	}
-	s.mu.RLock()
 	for _, e := range s.list {
-		if e.FP == fp || (e.Host == host && e.Port == port) {
-			s.mu.RUnlock()
-			return serverEntry{}, errors.New("这台 VPS 已添加")
+		if e.ID != exceptID && e.Name == name {
+			return true
 		}
 	}
+	return false
+}
+
+// matchLocked 找跟 fp 或 host:port 撞上的条目；两项分别撞上两台时报冲突。
+func (s *serverStore) matchLocked(host string, port int, fp, exceptID string) (serverEntry, bool, error) {
+	var byFP, byAddr *serverEntry
+	for i := range s.list {
+		e := &s.list[i]
+		if e.ID == exceptID {
+			continue
+		}
+		if eqFP(strings.ToLower(e.FP), fp) {
+			byFP = e
+		}
+		if strings.EqualFold(e.Host, host) && e.Port == port {
+			byAddr = e
+		}
+	}
+	switch {
+	case byFP != nil && byAddr != nil && byFP.ID != byAddr.ID:
+		return serverEntry{}, false, fmt.Errorf("连接串同时对上 %s 和 %s，先删掉一台", byFP.Name, byAddr.Name)
+	case byFP != nil:
+		return *byFP, true, nil
+	case byAddr != nil:
+		return *byAddr, true, nil
+	}
+	return serverEntry{}, false, nil
+}
+
+// pairWith 用令牌向子机配对，成功后才写入 servers.json。
+// 连接串的证书指纹或地址跟已有的一台对上（子机改了端口、换了 IP、init --force 换了证书），
+// 就地更新那一台，不再报「已添加」。
+func (s *serverStore) pairWith(ctx context.Context, conn, name string) (pairResult, error) {
+	return s.pairInto(ctx, "", conn, name)
+}
+
+// repair 给指定的一台换连接串（重新配对），id 与跨 VPS 用户绑定不变。
+func (s *serverStore) repair(ctx context.Context, id, conn, name string) (pairResult, error) {
+	if id == "" || id == "local" {
+		return pairResult{}, errors.New("VPS 不存在")
+	}
+	return s.pairInto(ctx, id, conn, name)
+}
+
+func (s *serverStore) pairInto(ctx context.Context, id, conn, name string) (pairResult, error) {
+	token, host, port, fp, err := parseConnString(conn)
+	if err != nil {
+		return pairResult{}, err
+	}
+	name = cleanServerName(name)
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	s.mu.RLock()
+	var e serverEntry
+	updated := false
+	if id != "" {
+		cur, ok := s.findLocked(id)
+		if !ok {
+			s.mu.RUnlock()
+			return pairResult{}, errors.New("VPS 不存在")
+		}
+		if other, hit, merr := s.matchLocked(host, port, fp, id); merr != nil || hit {
+			s.mu.RUnlock()
+			if merr != nil {
+				return pairResult{}, merr
+			}
+			return pairResult{}, fmt.Errorf("这个连接串属于 %s", other.Name)
+		}
+		e, updated = cur, true
+	} else {
+		cur, hit, merr := s.matchLocked(host, port, fp, "")
+		if merr != nil {
+			s.mu.RUnlock()
+			return pairResult{}, merr
+		}
+		if hit {
+			e, updated = cur, true
+		} else {
+			e = serverEntry{ID: newServerID(), Added: time.Now().Unix()}
+		}
+	}
+	if name == "" && !updated {
+		// 没填名称用地址；同一地址的另一个端口已占了这个名字就加序号
+		name = host
+		for i := 2; s.nameTakenLocked(name, e.ID); i++ {
+			name = fmt.Sprintf("%s-%d", host, i)
+		}
+	}
+	if name != "" {
+		if s.nameTakenLocked(name, e.ID) {
+			s.mu.RUnlock()
+			return pairResult{}, fmt.Errorf("名称 %s 已被占用", name)
+		}
+		e.Name = name
+	}
 	s.mu.RUnlock()
-	e := serverEntry{ID: newServerID(), Name: name, Host: host, Port: port, FP: fp, Added: time.Now().Unix()}
+	e.Host, e.Port, e.FP = host, port, fp
+
 	c, err := s.newAgentClient(e)
 	if err != nil {
-		return e, err
+		return pairResult{Entry: e}, err
 	}
 	body, _ := json.Marshal(map[string]string{"token": token})
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -423,64 +589,161 @@ func (s *serverStore) pairWith(ctx context.Context, conn, name string) (serverEn
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
-		return e, errors.New(describeAgentErr(err))
+		c.CloseIdleConnections()
+		return pairResult{Entry: e}, errors.New(describeAgentErr(err))
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusTooManyRequests:
-		return e, errors.New("尝试过多，子机已暂时锁定")
+		c.CloseIdleConnections()
+		return pairResult{Entry: e}, errors.New("尝试过多，子机已暂时锁定")
 	default:
-		return e, errors.New("令牌无效或已被使用")
+		c.CloseIdleConnections()
+		return pairResult{Entry: e}, errors.New("令牌无效或已被使用")
 	}
+
 	s.mu.Lock()
-	s.list = append(s.list, e)
-	s.clients[e.ID] = c
-	err = s.saveLocked()
-	s.mu.Unlock()
-	if err != nil {
-		return e, fmt.Errorf("保存失败: %w", err)
+	next := make([]serverEntry, 0, len(s.list)+1)
+	replaced := false
+	for _, x := range s.list {
+		if x.ID == e.ID {
+			x, replaced = e, true
+		}
+		next = append(next, x)
 	}
-	log.Printf("已添加 VPS %s（%s）", e.Name, e.addr())
-	go s.check(e)
+	if !replaced {
+		if updated { // 配对期间被删了
+			s.mu.Unlock()
+			c.CloseIdleConnections()
+			return pairResult{Entry: e}, errors.New("VPS 不存在")
+		}
+		next = append(next, e)
+	}
+	if err := s.commitLocked(next); err != nil {
+		s.mu.Unlock()
+		c.CloseIdleConnections()
+		return pairResult{Entry: e}, fmt.Errorf("保存失败: %w", err)
+	}
+	s.dropClientLocked(e.ID)
+	s.clients[e.ID] = agentClient{key: clientKey(e), c: c}
+	delete(s.status, e.ID)
+	s.mu.Unlock()
+	if updated {
+		log.Printf("已更新 VPS %s（%s）", e.Name, e.addr())
+	} else {
+		log.Printf("已添加 VPS %s（%s）", e.Name, e.addr())
+	}
+	s.checkAsync(e)
+	return pairResult{Entry: e, Updated: updated}, nil
+}
+
+// edit 改名称 / 地址 / 端口（证书指纹不变；换证书用 repair）。
+func (s *serverStore) edit(id, name, host string, port int) (serverEntry, error) {
+	name = cleanServerName(name)
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if name == "" {
+		return serverEntry{}, errors.New("名称不能为空")
+	}
+	if !validServerHost(host) {
+		return serverEntry{}, errors.New("地址无效")
+	}
+	if port < 1 || port > 65535 {
+		return serverEntry{}, errors.New("端口无效")
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.findLocked(id)
+	if !ok {
+		return serverEntry{}, errors.New("VPS 不存在")
+	}
+	if s.nameTakenLocked(name, id) {
+		return serverEntry{}, fmt.Errorf("名称 %s 已被占用", name)
+	}
+	for _, x := range s.list {
+		if x.ID != id && strings.EqualFold(x.Host, host) && x.Port == port {
+			return serverEntry{}, fmt.Errorf("%s 已经是这个地址", x.Name)
+		}
+	}
+	e := cur
+	e.Name, e.Host, e.Port = name, host, port
+	next := make([]serverEntry, len(s.list))
+	for i, x := range s.list {
+		if x.ID == id {
+			x = e
+		}
+		next[i] = x
+	}
+	if err := s.commitLocked(next); err != nil {
+		return cur, fmt.Errorf("保存失败: %w", err)
+	}
+	if e.addr() != cur.addr() {
+		s.dropClientLocked(id)
+		delete(s.status, id)
+		s.checkAsync(e)
+	}
 	return e, nil
 }
 
 func (s *serverStore) rename(id, name string) error {
-	name = cleanServerName(name)
-	if name == "" {
-		return errors.New("名称不能为空")
+	e, ok := s.get(id)
+	if !ok {
+		return errors.New("VPS 不存在")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.list {
-		if s.list[i].ID == id {
-			s.list[i].Name = name
-			return s.saveLocked()
-		}
-	}
-	return errors.New("VPS 不存在")
+	_, err := s.edit(id, name, e.Host, e.Port)
+	return err
 }
 
+// remove 删掉一台：先写盘再改内存；在线时顺手让子机解除配对（换新令牌），
+// 子机不在线就只删本地，子机上 fanout agent reset 才彻底断开。
 func (s *serverStore) remove(id string) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.list {
-		if s.list[i].ID == id {
-			s.list = append(s.list[:i], s.list[i+1:]...)
-			if c, ok := s.clients[id]; ok {
-				c.CloseIdleConnections()
-				delete(s.clients, id)
-			}
-			delete(s.status, id)
-			return s.saveLocked()
+	e, ok := s.findLocked(id)
+	if !ok {
+		s.mu.Unlock()
+		return errors.New("VPS 不存在")
+	}
+	next := make([]serverEntry, 0, len(s.list))
+	for _, x := range s.list {
+		if x.ID != id {
+			next = append(next, x)
 		}
 	}
-	return errors.New("VPS 不存在")
+	if err := s.commitLocked(next); err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("保存失败: %w", err)
+	}
+	c := s.clients[id]
+	delete(s.clients, id)
+	delete(s.status, id)
+	cb := s.onRemove
+	s.mu.Unlock()
+	if c.c == nil {
+		c.c, _ = s.newAgentClient(e)
+	}
+	if c.c != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+e.addr()+"/api/agent/unpair", nil)
+		if resp, err := c.c.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+		}
+		cancel()
+		c.c.CloseIdleConnections()
+	}
+	if cb != nil {
+		cb(id)
+	}
+	return nil
 }
 
-// check 取一次 /api/agent/info 更新状态。
+// check 取一次 /api/agent/info 更新状态。子机是转发模式而本机面板没在跑时，
+// 子机照样回 info 但带 panel_down：此时不算在线（所有操作都会 502）。
 func (s *serverStore) check(e serverEntry) serverStatus {
 	st := serverStatus{Checked: time.Now().Unix()}
 	c, err := s.client(e)
@@ -494,6 +757,9 @@ func (s *serverStore) check(e serverEntry) serverStatus {
 			var in agentInfo
 			if resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&in) == nil {
 				st.Online, st.Info = true, &in
+				if in.PanelDown {
+					st.Online, st.PanelDown, st.Error = false, true, "面板未运行"
+				}
 			} else {
 				st.Error = "拒绝访问"
 			}
@@ -504,7 +770,8 @@ func (s *serverStore) check(e serverEntry) serverStatus {
 		st.Error = describeAgentErr(err)
 	}
 	s.mu.Lock()
-	if _, ok := s.status[e.ID]; ok || s.has(e.ID) {
+	// 只认清单里现行的那份：探测期间条目被改 / 删了，旧结果作废
+	if cur, ok := s.findLocked(e.ID); ok && clientKey(cur) == clientKey(e) {
 		s.status[e.ID] = st
 	}
 	s.mu.Unlock()
@@ -541,21 +808,22 @@ func (s *serverStore) heartbeat() {
 	}
 }
 
-// serverView 给浏览器看的一行：不含端口、指纹、令牌。
+// serverView 给浏览器看的一行：不含指纹、令牌（端口给「修改」用）。
 type serverView struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Host string `json:"host"`
+	Port int    `json:"port,omitempty"`
 	serverStatus
 }
 
 func (s *serverStore) views() []serverView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := []serverView{{ID: "local", Name: "本机", serverStatus: s.local}}
+	out := []serverView{{ID: "local", Name: localServerName, serverStatus: s.local}}
 	out[0].Online = true
 	for _, e := range s.list {
-		out = append(out, serverView{ID: e.ID, Name: e.Name, Host: e.Host, serverStatus: s.status[e.ID]})
+		out = append(out, serverView{ID: e.ID, Name: e.Name, Host: e.Host, Port: e.Port, serverStatus: s.status[e.ID]})
 	}
 	sort.SliceStable(out[1:], func(i, j int) bool { return out[1+i].Name < out[1+j].Name })
 	return out
@@ -649,8 +917,43 @@ func registerServerRoutes(mux *http.ServeMux, store *serverStore) {
 		if !c.decode(&b) {
 			return
 		}
-		e, err := store.pairWith(c.r.Context(), b.Conn, b.Name)
-		recordOp("添加 VPS", e.Name, err)
+		res, err := store.pairWith(c.r.Context(), b.Conn, b.Name)
+		op := "添加 VPS"
+		if res.Updated {
+			op = "更新 VPS 连接串"
+		}
+		recordOp(op, res.Entry.Name, err)
+		if err != nil {
+			c.fail(http.StatusOK, "%s", err.Error())
+			return
+		}
+		c.ok(map[string]any{"id": res.Entry.ID, "name": res.Entry.Name, "updated": res.Updated})
+	}))
+	mux.HandleFunc("/api/servers/repair", post(func(c *apiCtx) {
+		var b struct{ ID, Conn, Name string }
+		if !c.decode(&b) {
+			return
+		}
+		res, err := store.repair(c.r.Context(), b.ID, b.Conn, b.Name)
+		recordOp("更新 VPS 连接串", res.Entry.Name, err)
+		if err != nil {
+			c.fail(http.StatusOK, "%s", err.Error())
+			return
+		}
+		c.ok(map[string]any{"id": res.Entry.ID, "name": res.Entry.Name, "updated": true})
+	}))
+	mux.HandleFunc("/api/servers/edit", post(func(c *apiCtx) {
+		var b struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Host string `json:"host"`
+			Port int    `json:"port"`
+		}
+		if !c.decode(&b) {
+			return
+		}
+		e, err := store.edit(b.ID, b.Name, b.Host, b.Port)
+		recordOp("修改 VPS", e.Name, err)
 		if err != nil {
 			c.fail(http.StatusOK, "%s", err.Error())
 			return
@@ -693,6 +996,6 @@ func registerServerRoutes(mux *http.ServeMux, store *serverStore) {
 			return
 		}
 		st := store.check(e)
-		c.ok(map[string]any{"online": st.Online, "error": st.Error, "info": st.Info})
+		c.ok(map[string]any{"online": st.Online, "panel_down": st.PanelDown, "error": st.Error, "info": st.Info})
 	}))
 }

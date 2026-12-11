@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -209,6 +210,10 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleTerm(w, r)
 		return
 	}
+	if ok && p == "/api/agent/unpair" {
+		a.handleUnpair(w, r)
+		return
+	}
 	if !ok || panelOnlyPath(p) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "子机不支持此操作"})
 		return
@@ -296,6 +301,98 @@ func (a *agentServer) handlePair(w http.ResponseWriter, r *http.Request, peer st
 	log.Printf("agent: 已与主面板 %s 配对（来自 %s）", shortFP(peer), ip)
 	host, _ := os.Hostname()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hostname": host})
+}
+
+// handleUnpair 主面板删除这台时调用：解除配对、换新令牌（子机继续监听，等下一次配对）。
+func (a *agentServer) handleUnpair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "只支持 POST"})
+		return
+	}
+	tok, err := newAgentToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "生成令牌失败"})
+		return
+	}
+	a.mu.Lock()
+	st, err := loadAgentState(a.workDir)
+	if err == nil {
+		st.Token, st.MasterFP, st.PairedAt = tok, "", 0
+		err = saveAgentState(a.workDir, st)
+	}
+	a.stMod = time.Time{}
+	a.mu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存失败"})
+		return
+	}
+	log.Printf("agent: 主面板 %s 已删除本机，解除配对", remoteHost(r))
+	w.Header().Set("Connection", "close")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- 连接限流 ----
+
+// 每个来源 IP 同时最多 agentConnPerIP 条连接，全局 agentConnMax 条；超了直接关，
+// 不做 TLS 握手（被扫时不把小机器 CPU 打满）。
+var (
+	agentConnPerIP = 16
+	agentConnMax   = 256
+)
+
+type limitedListener struct {
+	net.Listener
+	maxIP, max int
+	mu         sync.Mutex
+	total      int
+	perIP      map[string]int
+}
+
+func newLimitedListener(ln net.Listener) *limitedListener {
+	return &limitedListener{Listener: ln, maxIP: agentConnPerIP, max: agentConnMax, perIP: map[string]int{}}
+}
+
+func (l *limitedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		l.mu.Lock()
+		if l.total >= l.max || l.perIP[ip] >= l.maxIP {
+			l.mu.Unlock()
+			agentLogDenied("连接过多，拒绝 " + ip)
+			_ = c.Close()
+			continue
+		}
+		l.total++
+		l.perIP[ip]++
+		l.mu.Unlock()
+		return &limitedConn{Conn: c, l: l, ip: ip}, nil
+	}
+}
+
+func (l *limitedListener) release(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+	if l.perIP[ip]--; l.perIP[ip] <= 0 {
+		delete(l.perIP, ip)
+	}
+}
+
+type limitedConn struct {
+	net.Conn
+	l    *limitedListener
+	ip   string
+	once sync.Once
+}
+
+func (c *limitedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { c.l.release(c.ip) })
+	return err
 }
 
 // ---- 配对失败节流 ----
@@ -423,7 +520,10 @@ func agentRun(workDir string, o agentRunOpts) error {
 		api = newPanelRelay(workDir)
 		cleanup = func() {}
 	}
-	agentModeName = mode
+	agentMode.Store(mode)
+	if rl, ok := api.(*panelRelay); ok {
+		setPanelAlive(rl.alive)
+	}
 	termEnabledHere = func() bool {
 		st, err := loadAgentState(workDir)
 		return err == nil && st.terminalOn()
@@ -473,14 +573,22 @@ func agentRun(workDir string, o agentRunOpts) error {
 			}
 		}()
 	}
-	err = srv.ServeTLS(ln, "", "")
+	err = srv.ServeTLS(newLimitedListener(ln), "", "")
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-var agentModeName = "panel"
+// agentMode 心跳里报告的运行方式：panel（面板自己）/ relay / standalone。
+var agentMode atomic.Value
+
+func agentModeNow() string {
+	if v, ok := agentMode.Load().(string); ok {
+		return v
+	}
+	return "panel"
+}
 
 // agentStandalone 本机没有面板：自己初始化 sing-box 后端与出口管理，挂上同一套接口。
 func agentStandalone(workDir string, o agentRunOpts) (http.Handler, func(), error) {
@@ -570,7 +678,8 @@ func readTrim(p string) string {
 	return strings.TrimSpace(string(b))
 }
 
-func (p *panelRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// panelTarget 本机面板的地址与本机令牌；令牌文件没有说明面板没起来过。
+func (p *panelRelay) panelTarget(path, rawQuery string) (url.URL, string) {
 	var ws WebSettings
 	if b, err := os.ReadFile(webSettingsFilePath(p.workDir)); err == nil {
 		_ = json.Unmarshal(b, &ws)
@@ -579,12 +688,42 @@ func (p *panelRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ws.Port = 8899
 	}
 	tok := readTrim(filepath.Join(p.workDir, "localtoken"))
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ws.Port)),
+		Path: normalizeBasePath(readTrim(filepath.Join(p.workDir, "basepath"))) + path, RawQuery: rawQuery}
+	return u, tok
+}
+
+// panelProbeTimeout 心跳里探本机面板的超时。
+var panelProbeTimeout = 2 * time.Second
+
+// alive 本机面板是否在应答（心跳用）：取一个很轻的接口，有 HTTP 应答就算活着。
+func (p *panelRelay) alive() bool {
+	u, tok := p.panelTarget("/api/backend", "")
+	if tok == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), panelProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("X-Fanout-Local", tok)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	return resp.StatusCode < 500
+}
+
+func (p *panelRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	u, tok := p.panelTarget(r.URL.Path, r.URL.RawQuery)
 	if tok == "" {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "本机面板未运行"})
 		return
 	}
-	u := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ws.Port)),
-		Path: normalizeBasePath(readTrim(filepath.Join(p.workDir, "basepath"))) + r.URL.Path, RawQuery: r.URL.RawQuery}
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, u.String(), r.Body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求无效"})

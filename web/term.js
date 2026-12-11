@@ -74,13 +74,16 @@ async function termAuthGo(){
   openTerm(d.ticket, d.name || srvName(termTarget));
 }
 
-function termWSURL(ticket, cols, rows){
+// 票据不进 URL（会落进 nginx 访问日志 / 浏览器历史），放在 WebSocket 子协议里。
+function termWSURL(cols, rows){
   const u = new URL('api/term/ws', location.href);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   u.hash = '';
-  u.search = new URLSearchParams({t: ticket, cols: String(cols), rows: String(rows)}).toString();
+  u.search = new URLSearchParams({cols: String(cols), rows: String(rows)}).toString();
   return u.toString();
 }
+
+function termProtocols(ticket){ return ['fanout-term', 't.' + ticket]; }
 
 function termState(t){
   const el = $('#tvState');
@@ -109,7 +112,7 @@ async function openTerm(ticket, name){
   term.loadAddon(fit);
   term.open($('#termBox'));
   try{ fit.fit(); }catch(e){}
-  const ws = new WebSocket(termWSURL(ticket, term.cols, term.rows));
+  const ws = new WebSocket(termWSURL(term.cols, term.rows), termProtocols(ticket));
   ws.binaryType = 'arraybuffer';
   const enc = new TextEncoder();
   const s = termSess = {term, fit, ws, enc, closed: false};
@@ -157,9 +160,8 @@ function termKey(k){
   s.term.focus();
 }
 
+// 终端只从 VPS 页各台卡片上的「终端」进入（顶部不再有终端按钮）。
 function initTerm(){
-  const b = $('#termBtn');
-  if(b) b.onclick = () => openTermAuth(srvCur);
   const go = $('#taGo');
   if(go) go.onclick = termAuthGo;
   const pw = $('#taPw'), code = $('#taCode');

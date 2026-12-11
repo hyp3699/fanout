@@ -1,4 +1,4 @@
-/* 多 VPS：顶部切换器、VPS 管理弹窗、添加入站时多选 VPS。
+/* 多 VPS：顶部切换器、VPS 管理弹窗（卡片、添加、修改、终端入口）、添加入站时多选 VPS。
    依赖 app.js 的 $ / api / esc / toast / srvCur / srvOpts / openModal，
    admin.js 的 postJSON / confirmBox / promptBox / loadPane / curTab。 */
 
@@ -17,32 +17,66 @@ function fmtUptime(sec){
   return m + '分';
 }
 
+function srvBytes(n){
+  n = Number(n) || 0;
+  const u = ['B', 'K', 'M', 'G', 'T'];
+  let i = 0;
+  while(n >= 1024 && i < u.length - 1){ n /= 1024; i++; }
+  return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + u[i];
+}
+
+function fmtRate(n){ return srvBytes(n) + '/s'; }
+
+// 状态：在线 / 面板未运行 / 离线（带原因）
+function srvState(s){
+  if(s.online) return {cls: 'ok', text: '在线'};
+  if(s.panel_down) return {cls: 'warn', text: '面板未运行'};
+  return {cls: 'bad', text: s.error || '离线'};
+}
+
+function srvChips(i){
+  const list = (i && i.services) || [];
+  if(!list.length && i) list.push({name: 'sing-box', running: !!i.singbox_running});
+  return list.map(x => '<span class="badge ' + (x.running ? 'ok' : 'bad') + '">' + esc(x.name) + ' ' + (x.running ? '运行' : '停止') + '</span>').join('');
+}
+
+function srvStats(i){
+  const cell = (k, v) => '<div class="st"><span>' + k + '</span><b>' + v + '</b></div>';
+  const cpu = esc(i.cpu) + '%' + (i.cores ? ' · ' + esc(i.cores) + '核' : '');
+  const mem = i.mem_total ? srvBytes(i.mem_used) + '/' + srvBytes(i.mem_total) : esc(i.mem) + '%';
+  const disk = i.disk_total ? srvBytes(i.disk_used) + '/' + srvBytes(i.disk_total) : '-';
+  const net = '↑' + fmtRate(i.net_tx_rate) + ' ↓' + fmtRate(i.net_rx_rate);
+  const tot = '↑' + srvBytes(i.net_tx) + ' ↓' + srvBytes(i.net_rx);
+  return '<div class="srvstats">' + cell('CPU', cpu) + cell('内存', mem) + cell('硬盘', disk)
+    + cell('网络', net) + cell('流量', tot) + cell('运行', esc(fmtUptime(i.uptime))) + '</div>';
+}
+
 function srvInfoLine(s){
   const i = s.info;
-  if(!s.online) return '<span class="bad">' + esc(s.error || '离线') + '</span>';
-  if(!i) return '<span class="dim">检测中</span>';
+  if(!i) return s.online ? '<span class="dim">检测中</span>' : '';
   return esc(i.hostname || '') + ' · fanout ' + esc(i.version || '?')
-    + ' · sing-box ' + (i.singbox_running ? '<span class="ok">运行</span>' : '<span class="bad">停止</span>')
-    + (i.singbox_version ? ' ' + esc(i.singbox_version) : '')
-    + ' · CPU ' + esc(i.cpu) + '% · 内存 ' + esc(i.mem) + '% · ' + esc(fmtUptime(i.uptime))
+    + (i.singbox_version ? ' · sing-box ' + esc(i.singbox_version) : '')
     + (i.terminal === false ? ' · 终端关' : '');
 }
 
 function srvRowHTML(s){
   const local = s.id === 'local';
   const termOn = !!(s.info && s.info.terminal);
+  const st = srvState(s);
   const termBtn = s.online && termOn ? '<button data-term="' + esc(s.id) + '">终端</button>' : '';
   const acts = local
     ? '<div class="acts">' + termBtn + '<button data-termlocal="' + (termOn ? '0' : '1') + '">' + (termOn ? '关闭终端' : '开启终端') + '</button></div>'
     : '<div class="acts">' + termBtn
-    + '<button data-srvren="' + esc(s.id) + '">改名</button>'
+    + '<button data-srvedit="' + esc(s.id) + '">修改</button>'
     + '<button data-srvtest="' + esc(s.id) + '">测试</button>'
     + '<button class="danger" data-srvdel="' + esc(s.id) + '">删除</button></div>';
+  const addr = s.host ? esc(s.host) + (s.port ? ':' + esc(s.port) : '') : '';
   return '<div class="card srvrow' + (s.id === srvCur ? ' cur' : '') + '">'
-    + '<div class="srvtop"><span class="dot' + (s.online ? ' up' : '') + '"></span>'
+    + '<div class="srvtop"><span class="dot' + (s.online ? ' up' : (s.panel_down ? ' warn' : '')) + '"></span>'
     + '<strong>' + esc(s.name) + '</strong>'
-    + (s.host ? '<span class="dim">' + esc(s.host) + '</span>' : '')
-    + '<span class="spacer"></span><span class="' + (s.online ? 'ok' : 'bad') + '">' + (s.online ? '在线' : '离线') + '</span></div>'
+    + (addr ? '<span class="dim">' + addr + '</span>' : '')
+    + '<span class="spacer"></span><span class="' + st.cls + '">' + esc(st.text) + '</span></div>'
+    + (s.info ? '<div class="srvchips">' + srvChips(s.info) + '</div>' + srvStats(s.info) : '')
     + '<div class="srvinfo">' + srvInfoLine(s) + '</div>' + acts + '</div>';
 }
 
@@ -88,39 +122,92 @@ function openSrvBox(){
   loadServers();
 }
 
+// 添加 VPS / 更新连接串共用一个弹窗：srvAddFor 为空是添加，否则是给那台换连接串。
+var srvAddFor = '';
+var srvPending = false;
+
+function openSrvAdd(id){
+  srvAddFor = id || '';
+  $('#srvAddTitle').textContent = srvAddFor ? '更新连接串 · ' + srvName(srvAddFor) : '添加 VPS';
+  $('#srvConn').value = '';
+  $('#srvName').value = srvAddFor ? srvName(srvAddFor) : '';
+  $('#srvAddCmdWrap').hidden = !!srvAddFor;
+  $('#srvAdd').disabled = srvPending;
+  openModal('srvadd');
+}
+
 async function srvAdd(){
+  if(srvPending) return;
   const conn = ($('#srvConn').value || '').trim();
   const name = ($('#srvName').value || '').trim();
   if(!conn) return toast('填连接串', true);
   const btn = $('#srvAdd');
+  srvPending = true;
   btn.disabled = true;
-  const d = await postJSON('/api/servers/add', {conn, name});
+  let d;
+  try{
+    d = srvAddFor
+      ? await postJSON('/api/servers/repair', {id: srvAddFor, conn, name}, 'local')
+      : await postJSON('/api/servers/add', {conn, name}, 'local');
+  }catch(e){ d = {error: '请求失败'}; }
+  srvPending = false;
   btn.disabled = false;
   if(d.error) return toast(d.error, true);
   $('#srvConn').value = ''; $('#srvName').value = '';
-  toast('已添加 ' + (d.name || ''));
+  closeModal('srvadd');
+  toast((d.updated ? '已更新 ' : '已添加 ') + (d.name || ''));
   await loadServers();
+}
+
+var srvEditID = '';
+
+function openSrvEdit(id){
+  const s = srvList.find(x => x.id === id);
+  if(!s) return;
+  srvEditID = id;
+  $('#srvEditTitle').textContent = '修改 · ' + s.name;
+  $('#seName').value = s.name || '';
+  $('#seHost').value = s.host || '';
+  $('#sePort').value = s.port ? String(s.port) : '';
+  openModal('srvedit');
+}
+
+async function srvEditSave(){
+  const btn = $('#seSave');
+  if(btn.disabled) return;
+  const name = ($('#seName').value || '').trim(), host = ($('#seHost').value || '').trim();
+  const port = Number($('#sePort').value) || 0;
+  if(!name || !host || !port) return toast('名称、地址、端口都要填', true);
+  btn.disabled = true;
+  let d;
+  try{ d = await postJSON('/api/servers/edit', {id: srvEditID, name, host, port}, 'local'); }
+  catch(e){ d = {error: '请求失败'}; }
+  btn.disabled = false;
+  if(d.error) return toast(d.error, true);
+  closeModal('srvedit');
+  toast('已保存');
+  loadServers();
 }
 
 async function srvRename(id){
   const v = await promptBox('新名称', srvName(id));
   if(v === null || !String(v).trim()) return;
-  const d = await postJSON('/api/servers/rename', {id, name: String(v).trim()});
+  const d = await postJSON('/api/servers/rename', {id, name: String(v).trim()}, 'local');
   if(d.error) return toast(d.error, true);
   toast('已改名');
   loadServers();
 }
 
 async function srvTest(id){
-  const d = await postJSON('/api/servers/test', {id});
-  if(d.error) return toast(d.error, true);
-  toast(d.online ? '在线' : ('离线：' + (d.error || '')), !d.online);
+  const d = await postJSON('/api/servers/test', {id}, 'local');
+  if(d.error && d.online === undefined) return toast(d.error, true);
+  toast(d.online ? '在线' : (d.panel_down ? '面板未运行' : ('离线：' + (d.error || ''))), !d.online);
   loadServers();
 }
 
 async function srvDelete(id){
   if(!(await confirmBox('删除 ' + srvName(id) + '？'))) return;
-  const d = await postJSON('/api/servers/delete', {id});
+  const d = await postJSON('/api/servers/delete', {id}, 'local');
   if(d.error) return toast(d.error, true);
   toast('已删除');
   if(srvCur === id) srvSwitch('local');
@@ -131,12 +218,20 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   const t = e.target && e.target.closest ? e.target : null;
   if(!t) return;
   let b;
-  if((b = t.closest('[data-srvren]'))) srvRename(b.dataset.srvren);
+  if((b = t.closest('[data-srvedit]'))) openSrvEdit(b.dataset.srvedit);
+  else if((b = t.closest('[data-srvren]'))) srvRename(b.dataset.srvren);
   else if((b = t.closest('[data-srvtest]'))) srvTest(b.dataset.srvtest);
   else if((b = t.closest('[data-srvdel]'))) srvDelete(b.dataset.srvdel);
   else if((b = t.closest('[data-term]'))){ closeModal('srvbox'); openTermAuth(b.dataset.term); }
   else if((b = t.closest('[data-termlocal]'))) srvTermLocal(b.dataset.termlocal === '1');
+  else if((b = t.closest('[data-copy]'))) srvCopy(b.dataset.copy);
 });
+
+function srvCopy(id){
+  const el = $('#' + id);
+  const v = el ? (el.textContent || el.value || '') : '';
+  try{ navigator.clipboard.writeText(v); toast('已复制'); }catch(e){ toast('复制失败', true); }
+}
 
 async function srvTermLocal(on){
   if(!on || await confirmBox('开启本机网页终端？')){
@@ -171,9 +266,23 @@ function ncSrvPicked(){
   return boxes.filter(c => c.checked).map(c => c.value);
 }
 
+// 证书域名是按当前 VPS 的证书列表选的：别的 VPS 上没有同名证书就不发，直接报缺哪张（不借用本机的证书 / 域名）。
+async function ncCertMissing(id, domain){
+  if(!domain || id === srvCur) return '';
+  let d;
+  try{
+    const r = await fetch('api/nodes', srvOpts({}, id));
+    d = await r.json();
+  }catch(e){ return ''; }
+  if(!d || d.error || !Array.isArray(d.cert_domains)) return '';
+  return d.cert_domains.includes(domain) ? '' : '缺少 ' + domain + ' 的证书';
+}
+
 // 同一个创建请求并发发给每台，互不影响。
 async function createOnServers(body, ids){
   return Promise.all(ids.map(async id => {
+    const miss = await ncCertMissing(id, body && body.domain);
+    if(miss) return {id, name: srvName(id), ok: false, error: miss};
     let d;
     try{ d = await postJSON('/api/nodes/create', body, id); }
     catch(e){ d = {error: '离线'}; }
@@ -192,8 +301,14 @@ function ncResultHTML(res){
 function initServers(){
   const b = $('#srvBtn');
   if(b) b.onclick = openSrvBox;
+  const open = $('#srvAddOpen');
+  if(open) open.onclick = () => openSrvAdd('');
   const add = $('#srvAdd');
   if(add) add.onclick = srvAdd;
+  const save = $('#seSave');
+  if(save) save.onclick = srvEditSave;
+  const rp = $('#seRepair');
+  if(rp) rp.onclick = () => { closeModal('srvedit'); openSrvAdd(srvEditID); };
   const sel = $('#srvSel');
   if(sel) sel.onchange = () => srvSwitch(sel.value);
   renderSrvSwitch();

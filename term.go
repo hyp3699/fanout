@@ -69,6 +69,17 @@ func setTermLocal(workDir string, on bool) error {
 	return writeFileAtomic(filepath.Join(workDir, termLocalFile), []byte(v+"\n"), 0600)
 }
 
+// seedTermDefault 新装（fresh）且还没有开关文件时写成关：网页 root 终端默认不开，
+// 在 VPS 页本机卡片上手动打开。老安装没有文件仍按开处理，行为不变。
+func seedTermDefault(workDir string, fresh bool) {
+	if !fresh || pathExists(filepath.Join(workDir, termLocalFile)) {
+		return
+	}
+	if err := setTermLocal(workDir, false); err != nil {
+		log.Printf("写终端开关失败: %v", err)
+	}
+}
+
 // termEnabledHere 心跳信息里报告的终端开关：面板读 <workdir>/terminal，子机读 agent.json。
 var termEnabledHere = func() bool { return termLocalOn(fanoutWorkDir()) }
 
@@ -144,8 +155,8 @@ func (h *termHub) issue(server, sess, ip string) (string, error) {
 	return tok, nil
 }
 
-// consume 取出并作废票据：过期、会话不符都算无效（取了就删，只能用一次）。
-func (h *termHub) consume(tok, sess string) (termTicket, bool) {
+// consume 取出并作废票据：过期、会话不符、来源 IP 变了都算无效（取了就删，只能用一次）。
+func (h *termHub) consume(tok, sess, ip string) (termTicket, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t, ok := h.tickets[tok]
@@ -153,7 +164,7 @@ func (h *termHub) consume(tok, sess string) (termTicket, bool) {
 		return termTicket{}, false
 	}
 	delete(h.tickets, tok)
-	if h.now().After(t.exp) || t.sess != sha256.Sum256([]byte(sess)) {
+	if h.now().After(t.exp) || t.sess != sha256.Sum256([]byte(sess)) || t.ip != ip {
 		return termTicket{}, false
 	}
 	return t, true
@@ -316,7 +327,21 @@ func termSize(q url.Values) (uint16, uint16) {
 	return p("cols", 80), p("rows", 24)
 }
 
+// 票据放在 WebSocket 子协议里（Sec-WebSocket-Protocol: fanout-term, t.<票据>），
+// 不进 URL，就不会落进 nginx 访问日志和浏览器历史。
+const termSubproto = "fanout-term"
+
+func termTicketFrom(r *http.Request) string {
+	for _, p := range websocket.Subprotocols(r) {
+		if strings.HasPrefix(p, "t.") {
+			return p[2:]
+		}
+	}
+	return ""
+}
+
 var termUpgrader = websocket.Upgrader{
+	Subprotocols:    []string{termSubproto},
 	ReadBufferSize:  8 << 10,
 	WriteBufferSize: 32 << 10,
 	// 来源在调用前已核对过（主面板）或由 mTLS 保证（子机）
@@ -338,7 +363,7 @@ func (h *termHub) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "跨站请求被拒绝"})
 		return
 	}
-	tk, ok := h.consume(r.URL.Query().Get("t"), sess)
+	tk, ok := h.consume(termTicketFrom(r), sess, h.auth.clientIP(r))
 	if !ok {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "票据无效或已过期"})
 		return
@@ -360,7 +385,7 @@ func (h *termHub) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = ws.NetConn().SetDeadline(time.Time{})
 	ws.SetReadLimit(termMaxMsg)
-	ip := h.auth.clientIP(r)
+	ip := tk.ip
 	recordOp("终端打开", name+" "+ip, nil)
 	log.Printf("终端打开：%s，来自 %s", name, ip)
 	start := time.Now()
@@ -460,45 +485,134 @@ func termEnv(shell, home string) []string {
 	}
 }
 
-// sessionPIDs 会话 sid 里的全部进程（读 /proc/*/stat 的 session 字段）。
-func sessionPIDs(sid int) []int {
+// procStat /proc/<pid>/stat 里的状态、进程组与会话。
+func procStat(pid string) (state byte, pgid, sid int, ok bool) {
+	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return 0, 0, 0, false
+	}
+	f := strings.Fields(s[i+1:])
+	if len(f) < 4 || len(f[0]) == 0 {
+		return 0, 0, 0, false
+	}
+	pg, e1 := strconv.Atoi(f[2])
+	sd, e2 := strconv.Atoi(f[3])
+	if e1 != nil || e2 != nil {
+		return 0, 0, 0, false
+	}
+	return f[0][0], pg, sd, true
+}
+
+// procHasEnv 进程环境里有没有 kv（终端标记）。
+func procHasEnv(pid, kv string) bool {
+	b, err := os.ReadFile("/proc/" + pid + "/environ")
+	if err != nil {
+		return false
+	}
+	for _, e := range strings.Split(string(b), "\x00") {
+		if e == kv {
+			return true
+		}
+	}
+	return false
+}
+
+// termProcs 属于这个终端的活进程（僵尸不算，它们已经死了，只等父进程回收）：
+// 会话 sid 或进程组 sid 里的，加上环境里带终端标记 mark 的——
+// setsid / nohup / 两次 fork 逃出会话的后台进程也继承着这个环境变量。
+func termProcs(sid int, mark string) []int {
 	ents, _ := os.ReadDir("/proc")
 	var out []int
+	self := os.Getpid()
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == os.Getpid() {
+		if err != nil || pid == self || pid <= 1 {
 			continue
 		}
-		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
-		if err != nil {
+		state, pg, sd, ok := procStat(e.Name())
+		if !ok || state == 'Z' || state == 'X' {
 			continue
 		}
-		s := string(b)
-		i := strings.LastIndexByte(s, ')')
-		if i < 0 {
-			continue
-		}
-		f := strings.Fields(s[i+1:])
-		if len(f) < 4 {
-			continue
-		}
-		if v, err := strconv.Atoi(f[3]); err == nil && v == sid {
+		if (sid > 1 && (sd == sid || pg == sid)) || (mark != "" && procHasEnv(e.Name(), mark)) {
 			out = append(out, pid)
 		}
 	}
 	return out
 }
 
-// killSession 先给进程组发 SIGHUP，再把同一会话里剩下的进程（后台作业另有进程组）全部 SIGKILL。
-func killSession(sid int) {
-	if sid <= 1 {
+// sessionPIDs 会话 sid 里的活进程（兼容旧调用）。
+func sessionPIDs(sid int) []int { return termProcs(sid, "") }
+
+// ---- cgroup v2：能用就把 shell 放进单独的 cgroup，关闭时整组杀 ----
+
+var cgroupRoot = "/sys/fs/cgroup"
+
+// termCgroup 在本进程所在 cgroup 下建一个子 cgroup（cgroup v2，root 才行）；不可用返回 ""。
+func termCgroup(id string) string {
+	b, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return ""
+	}
+	var rel string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "0::") {
+			rel = strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+		}
+	}
+	if rel == "" || !pathExists(filepath.Join(cgroupRoot, "cgroup.controllers")) {
+		return ""
+	}
+	dir := filepath.Join(cgroupRoot, rel, "fanout-term-"+id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return ""
+	}
+	return dir
+}
+
+// killCgroup 整组杀掉并删掉 cgroup。
+func killCgroup(dir string) {
+	if dir == "" {
 		return
 	}
-	_ = syscall.Kill(-sid, syscall.SIGHUP)
-	time.Sleep(200 * time.Millisecond)
-	_ = syscall.Kill(-sid, syscall.SIGKILL)
-	for i := 0; i < 5; i++ {
-		pids := sessionPIDs(sid)
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.kill"), []byte("1"), 0); err != nil {
+		for i := 0; i < 5; i++ {
+			b, _ := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+			pids := strings.Fields(string(b))
+			if len(pids) == 0 {
+				break
+			}
+			for _, p := range pids {
+				if n, err := strconv.Atoi(p); err == nil && n > 1 {
+					_ = syscall.Kill(n, syscall.SIGKILL)
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		if os.Remove(dir) == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// killSession 先给进程组发 SIGHUP，再把同一会话、同一进程组、带终端标记的进程（含 setsid 逃出去的）
+// 全部 SIGKILL；有 cgroup 时整组杀。
+func killSession(sid int, mark, cg string) {
+	if sid > 1 {
+		_ = syscall.Kill(-sid, syscall.SIGHUP)
+		time.Sleep(200 * time.Millisecond)
+		_ = syscall.Kill(-sid, syscall.SIGKILL)
+	}
+	killCgroup(cg)
+	for i := 0; i < 10; i++ {
+		pids := termProcs(sid, mark)
 		if len(pids) == 0 {
 			return
 		}
@@ -516,14 +630,36 @@ func servePTY(ws *websocket.Conn, cols, rows uint16) error {
 	cmd := exec.Command(shell)
 	cmd.Args = []string{"-" + filepath.Base(shell)}
 	cmd.Dir = home
-	cmd.Env = termEnv(shell, home)
+	id, _ := randomToken(8)
+	mark := "FANOUT_TERM=" + id
+	cmd.Env = append(termEnv(shell, home), mark)
+	cg := termCgroup(id)
+	if cg != "" {
+		if fd, err := syscall.Open(cg, syscall.O_DIRECTORY|syscall.O_RDONLY|syscall.O_CLOEXEC, 0); err == nil {
+			defer syscall.Close(fd)
+			cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: fd}
+		}
+	}
 	var f *os.File
 	err := inMainNetns(func() error {
 		var e error
 		f, e = pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
 		return e
 	})
+	if err != nil && cmd.SysProcAttr != nil {
+		// 内核不支持 clone3 进 cgroup：不用 cgroup 再起一次
+		cmd = exec.Command(shell)
+		cmd.Args = []string{"-" + filepath.Base(shell)}
+		cmd.Dir = home
+		cmd.Env = append(termEnv(shell, home), mark)
+		err = inMainNetns(func() error {
+			var e error
+			f, e = pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
+			return e
+		})
+	}
 	if err != nil {
+		killCgroup(cg)
 		out.closeWith(termCtl{T: "error", Msg: "启动 shell 失败"})
 		return fmt.Errorf("启动 shell 失败: %w", err)
 	}
@@ -578,7 +714,7 @@ func servePTY(ws *websocket.Conn, cols, rows uint16) error {
 	case <-idle.C:
 		why = "idle"
 	}
-	killSession(sid)
+	killSession(sid, mark, cg)
 	_ = f.Close()
 	select {
 	case <-waitc:

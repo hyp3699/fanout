@@ -55,13 +55,20 @@ func handleSubJSON(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "订阅令牌不对"})
 		return
 	}
-	nodes, _ := listNodes()
 	out := []map[string]any{}
-	for _, n := range nodes {
-		if n.Protocol != "shadowtls" {
-			continue
+	if mgr := xusers; mgr != nil && isXUserDir(name) {
+		// 跨 VPS 用户：各台（本机与子机）的 ShadowTLS 出站，子机经 mTLS 实时取、离线用缓存
+		if got, ok := mgr.subJSON(name); ok {
+			out = got
 		}
-		out = append(out, shadowtlsOutboundsForUser(n, name)...)
+	} else {
+		nodes, _ := listNodes()
+		for _, n := range nodes {
+			if n.Protocol != "shadowtls" {
+				continue
+			}
+			out = append(out, shadowtlsOutboundsForUser(n, name)...)
+		}
 	}
 	blob, err := json.Marshal(out)
 	if err != nil {

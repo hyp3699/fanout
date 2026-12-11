@@ -666,7 +666,7 @@ func ensureSubJSONLocation(name string) {
 	lp := panelPaths()
 	path := filepath.Join(lp.NginxUserDir, name+".conf")
 	blob, err := os.ReadFile(path)
-	if err == nil && strings.Contains(string(blob), "-json") && strings.Contains(string(blob), "X-Fanout-Sub-Token") {
+	if err == nil && strings.Contains(string(blob), "-json") && subSnippetCurrent(string(blob)) {
 		return
 	}
 	subPath := ""
@@ -680,6 +680,20 @@ func ensureSubJSONLocation(name string) {
 		return
 	}
 	_ = nginxApply()
+}
+
+// subSnippetCurrent 用户片段已带订阅令牌头，且 -json location 带的是本进程的反代密钥。
+// 反代密钥每次启动换新（见 ensurePanelProxyKey）：只改了面板反代、没改用户片段时，
+// 重启后 JSON 订阅一律被 httpsOnly 拒成 403（v1.7.1 E2E 发现）。
+func subSnippetCurrent(conf string) bool {
+	if !strings.Contains(conf, "X-Fanout-Sub-Token") {
+		return false
+	}
+	key := currentProxyKey()
+	if key == "" || !strings.Contains(conf, "/sub-json/") {
+		return true
+	}
+	return strings.Contains(conf, "X-Fanout-Proxy "+key+";")
 }
 
 // ensureSubTokenHeaders 启动迁移（S3）：给全部已有用户的 nginx 片段
@@ -698,7 +712,7 @@ func ensureSubTokenHeaders() {
 			continue
 		}
 		blob, err := os.ReadFile(filepath.Join(lp.NginxUserDir, e.Name()))
-		if err != nil || strings.Contains(string(blob), "X-Fanout-Sub-Token") {
+		if err != nil || subSnippetCurrent(string(blob)) {
 			continue
 		}
 		name := strings.TrimSuffix(e.Name(), ".conf")

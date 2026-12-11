@@ -71,12 +71,6 @@ const indexTemplate = `<!DOCTYPE html>
   <button class="icon srvbtn" id="srvBtn" title="VPS">
     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/></svg><span>VPS</span>
   </button>
-  <button class="icon" id="termBtn" title="终端">
-    <svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
-  </button>
-  <button class="icon" id="logoutBtn" title="退出登录">
-    <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
-  </button>
   <button class="icon" id="cfBtn" title="Cloudflare">
     <svg viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
   </button>
@@ -475,6 +469,7 @@ const indexTemplate = `<!DOCTYPE html>
       </div>
     </div>
     <div class="foot">
+      <button class="danger" id="logoutBtn">退出登录</button>
       <span class="spacer"></span>
       <button data-close="settings">取消</button>
       <button class="primary" id="setSave">保存</button>
@@ -580,7 +575,7 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="modal" id="srvbox">
   <div class="sheet">
     <div class="head">
-      <h2>VPS</h2>
+      <h2>VPS · 本面板</h2>
       <span class="spacer"></span>
       <button class="icon" data-close="srvbox" title="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -588,15 +583,59 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div id="srvList"></div>
-      <div class="sec"><h3>添加</h3>
-        <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
-        <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
-        <div class="rowbtn"><button class="primary" id="srvAdd">添加</button></div>
+    </div>
+    <div class="foot">
+      <button class="primary" id="srvAddOpen">添加 VPS</button>
+      <span class="spacer"></span>
+      <button data-close="srvbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="srvadd">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="srvAddTitle">添加 VPS</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="srvadd" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
+      <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
+      <div class="sec" id="srvAddCmdWrap"><h3>子机安装</h3>
+        <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh) --agent</code><button data-copy="srvCmdInstall">复制</button></div>
+        <div class="cmdrow"><code class="mono" id="srvCmdInfo">fanout agent info</code><button data-copy="srvCmdInfo">复制</button></div>
       </div>
     </div>
     <div class="foot">
       <span class="spacer"></span>
-      <button data-close="srvbox">关闭</button>
+      <button data-close="srvadd">取消</button>
+      <button class="primary" id="srvAdd">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="srvedit">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="srvEditTitle">修改</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="srvedit" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>名称</span><input id="seName" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>地址</span><input id="seHost" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>端口</span><input id="sePort" type="text" inputmode="numeric" autocomplete="off"></label>
+    </div>
+    <div class="foot">
+      <button id="seRepair">更新连接串</button>
+      <span class="spacer"></span>
+      <button data-close="srvedit">取消</button>
+      <button class="primary" id="seSave">保存</button>
     </div>
   </div>
 </div>

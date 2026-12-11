@@ -35,9 +35,11 @@ type xApplyReq struct {
 }
 
 type xApplyResp struct {
-	Links   []string `json:"links"`
-	Files   []string `json:"files"`
-	Missing []string `json:"missing,omitempty"`
+	Links []string `json:"links"`
+	// JSON 只能走 sing-box JSON 订阅的出站（ShadowTLS：SS detour → ShadowTLS），v1.7.1 起
+	JSON    []map[string]any `json:"json,omitempty"`
+	Files   []string         `json:"files"`
+	Missing []string         `json:"missing,omitempty"`
 }
 
 type xStatusUser struct {
@@ -50,9 +52,10 @@ type xStatusReq struct {
 }
 
 type xUserStat struct {
-	Total int64    `json:"total"`
-	Files []string `json:"files"`
-	Links []string `json:"links"`
+	Total int64            `json:"total"`
+	Files []string         `json:"files"`
+	Links []string         `json:"links"`
+	JSON  []map[string]any `json:"json,omitempty"`
 }
 
 type xStatusResp struct {
@@ -119,17 +122,34 @@ func xuserFilesWith(name string) []string {
 	return out
 }
 
-// removeUserExcept 把用户从配置目录里除 keep 以外的全部入站摘掉。
+// managedNodeFiles 面板认得的入站文件（listNodes 的）加上 ShadowTLS 内层 SS；
+// 配置目录里面板不认识的第三方 / 历史文件不碰。
+func managedNodeFiles() ([]string, error) {
+	nodes, err := listNodes()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, n := range nodes {
+		out = append(out, n.File)
+		if n.Protocol == "shadowtls" {
+			if inner := innerSSFile(n); nodeExists(inner) {
+				out = append(out, inner)
+			}
+		}
+	}
+	return out, nil
+}
+
+// removeUserExcept 把用户从面板管理的入站里除 keep 以外的全部摘掉。
 func removeUserExcept(name string, keep map[string]bool) (bool, error) {
-	lp := panelPaths()
-	entries, err := os.ReadDir(lp.ConfDir)
+	files, err := managedNodeFiles()
 	if err != nil {
 		return false, err
 	}
 	changed := false
-	for _, e := range entries {
-		fname := e.Name()
-		if e.IsDir() || !strings.HasSuffix(fname, ".json") || isManagedFile(fname) || fname == "cloudflared.json" || keep[fname] {
+	for _, fname := range files {
+		if keep[fname] {
 			continue
 		}
 		doc, err := readNodeDoc(fname)
@@ -169,13 +189,32 @@ func removeUserExcept(name string, keep map[string]bool) (bool, error) {
 	return changed, nil
 }
 
+// xuserJSONOutbounds 用户在给定入站里的 JSON 订阅出站（目前只有 ShadowTLS）。
+func xuserJSONOutbounds(name string, files []string) []map[string]any {
+	want := map[string]bool{}
+	for _, f := range files {
+		want[f] = true
+	}
+	out := []map[string]any{}
+	nodes, _ := listNodes()
+	for _, n := range nodes {
+		if want[n.File] && n.Protocol == "shadowtls" {
+			out = append(out, shadowtlsOutboundsForUser(n, name)...)
+		}
+	}
+	return out
+}
+
+// jsonOnlyLink 单条链接用不了、只能走 JSON 订阅的（shadowtls:// 没有内层 SS，连上也走不通）。
+func jsonOnlyLink(line string) bool { return strings.HasPrefix(line, "shadowtls://") }
+
 // xuserLinks 用户在给定入站上的链接：入站自己的链接换上用户凭据。
 func xuserLinks(name, uuid string, files []string) []string {
 	lp := panelPaths()
 	links := []string{}
 	for _, f := range files {
 		kind, number, ok := splitNodeFile(f)
-		if !ok {
+		if !ok || kind == "shadowtls" { // ShadowTLS 走 JSON 订阅，见 xuserJSONOutbounds
 			continue
 		}
 		doc, err := readNodeDoc(f)
@@ -192,7 +231,7 @@ func xuserLinks(name, uuid string, files []string) []string {
 		}
 		for _, line := range strings.Split(string(blob), "\n") {
 			line = strings.TrimSpace(line)
-			if line == "" || !linkUsable(line) {
+			if line == "" || !linkUsable(line) || jsonOnlyLink(line) {
 				continue
 			}
 			links = append(links, applyUserCred(line, cred, uuid))
@@ -309,6 +348,7 @@ func xuserApplyLocal(req xApplyReq) (xApplyResp, error) {
 	resp.Files = files
 	if !req.Delete {
 		resp.Links = xuserLinks(name, uuid, files)
+		resp.JSON = xuserJSONOutbounds(name, files)
 	}
 	return resp, nil
 }
@@ -344,6 +384,7 @@ func xuserStatusLocal(req xStatusReq) xStatusResp {
 		}
 		if validXUUID(u.UUID) {
 			st.Links = xuserLinks(u.Name, u.UUID, files)
+			st.JSON = xuserJSONOutbounds(u.Name, files)
 		}
 		out.Users[u.Name] = st
 	}

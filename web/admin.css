@@ -205,3 +205,18 @@ body.termopen{overflow:hidden}
 /* v1.7.0 跨 VPS 用户：表单里按 VPS 分组 */
 .checklist .xgrp{font-size:12px;margin-top:6px;padding-bottom:2px;border-bottom:1px solid var(--line)}
 .checklist .xgrp:first-child{margin-top:0}
+/* v1.7.1 VPS 卡片：服务状态、资源、子机安装命令 */
+.dot.warn{background:var(--warn)}
+.srvrow .warn{color:var(--warn)}
+.srvchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.srvstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 10px;margin-top:8px;font-size:11px}
+.srvstats .st{display:flex;flex-direction:column;min-width:0}
+.srvstats .st span{color:var(--dim)}
+.srvstats .st b{font-weight:500;overflow-wrap:anywhere}
+.cmdrow{display:flex;align-items:center;gap:6px;margin-top:6px}
+.cmdrow code{flex:1;min-width:0;font-size:11px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere;word-break:break-all}
+.cmdrow button{flex:none;font-size:11px;padding:4px 9px}
+#settings .foot .danger{color:var(--bad)}
+@media (max-width:600px){
+  .srvstats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

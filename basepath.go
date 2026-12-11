@@ -123,6 +123,11 @@ func StripBasePath(next http.Handler) http.Handler {
 			return
 		}
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/sub-json/"):
+			// nginx 的 -json 订阅 location 反代到 /sub-json/<用户>，不带访问路径
+			// （访问路径改了也不用重写每个用户片段）；auth.Wrap 只对 loopback 放行，
+			// handleSubJSON 还要验每用户令牌。以前这里直接 404，JSON 订阅在有访问路径时用不了。
+			next.ServeHTTP(w, r)
 		case r.URL.Path == base:
 			// 少了结尾斜杠时补上，否则页面里的相对路径会拼错
 			http.Redirect(w, r, base+"/", http.StatusTemporaryRedirect)

@@ -129,9 +129,11 @@ func main() {
 	}
 	servers = store
 	registerServerRoutes(mux, store)
-	go store.heartbeat()
 
-	// 网页终端（本机开关在工作目录，见 term.go）与跨 VPS 用户（见 xusers.go）
+	// 网页终端（本机开关在工作目录，见 term.go）与跨 VPS 用户（见 xusers.go）。
+	// 包级变量全部在起后台 goroutine（心跳、同步）之前赋好，避免数据竞争。
+	// 新装（口令刚生成）时本机终端默认关，在 VPS 页本机卡片上开。
+	seedTermDefault(*workDir, pwCreated)
 	termEnabledHere = func() bool { return termLocalOn(*workDir) }
 	registerTermRoutes(mux, newTermHub(*workDir, auth, store))
 	registerVendorRoutes(mux)
@@ -140,7 +142,9 @@ func main() {
 		log.Fatal(err)
 	}
 	xusers = xm
+	store.onRemove = xm.forgetServer
 	registerXUserRoutes(mux, xm)
+	go store.heartbeat()
 	go xm.loop()
 
 	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux)))))

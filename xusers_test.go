@@ -37,6 +37,20 @@ func (f *fakeXAgent) links(name string) []string {
 	return out
 }
 
+// jsonOut ShadowTLS 入站给的 JSON 订阅出站（形状同 shadowtlsOutboundsForUser）。
+func (f *fakeXAgent) jsonOut(name string) []map[string]any {
+	var out []map[string]any
+	for file := range f.users[name] {
+		if strings.HasPrefix(file, "shadowtls-") {
+			tag := strings.TrimSuffix(file, ".json")
+			out = append(out,
+				map[string]any{"type": "shadowsocks", "tag": tag + "-ss", "server": "198.51.100.7", "detour": tag},
+				map[string]any{"type": "shadowtls", "tag": tag, "server": "198.51.100.7"})
+		}
+	}
+	return out
+}
+
 func (f *fakeXAgent) files(name string) []string {
 	out := []string{}
 	for file := range f.users[name] {
@@ -88,13 +102,14 @@ func (f *fakeXAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if l := f.links(req.Name); l != nil {
 			resp.Links = l
 		}
+		resp.JSON = f.jsonOut(req.Name)
 		writeJSON(w, http.StatusOK, resp)
 	case "/api/xuser/status":
 		var req xStatusReq
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		out := xStatusResp{Users: map[string]xUserStat{}}
 		for _, u := range req.Users {
-			out.Users[u.Name] = xUserStat{Total: f.totals[u.Name], Files: f.files(u.Name), Links: f.links(u.Name)}
+			out.Users[u.Name] = xUserStat{Total: f.totals[u.Name], Files: f.files(u.Name), Links: f.links(u.Name), JSON: f.jsonOut(u.Name)}
 		}
 		writeJSON(w, http.StatusOK, out)
 	default:
@@ -128,7 +143,8 @@ func newXTestEnv(t *testing.T) *xTestEnv {
 	fa, fb := newFakeXAgent("vless-reality-1.json", "trojan-1.json"), newFakeXAgent("hysteria2-1.json")
 	pair := func(f *fakeXAgent, name string) string {
 		dir, _, port := startTestAgent(t, f)
-		e, err := store.pairWith(context.Background(), testConn(t, dir, port), name)
+		eR, err := store.pairWith(context.Background(), testConn(t, dir, port), name)
+		e := eR.Entry
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -520,7 +536,8 @@ func TestXUserRealBackendOverMTLS(t *testing.T) {
 	mux.HandleFunc("/api/xuser/status", handleXUserStatus)
 	dir, _, port := startTestAgent(t, mux)
 	store := mustStore(t)
-	ent, err := store.pairWith(context.Background(), testConn(t, dir, port), "子机")
+	entR, err := store.pairWith(context.Background(), testConn(t, dir, port), "子机")
+	ent := entR.Entry
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +558,8 @@ func TestXUserRealBackendOverMTLS(t *testing.T) {
 	}
 	// 老版本子机（没有这些接口）
 	dir2, _, port2 := startTestAgent(t, http.NotFoundHandler())
-	ent2, _ := store.pairWith(context.Background(), testConn(t, dir2, port2), "老")
+	ent2R, _ := store.pairWith(context.Background(), testConn(t, dir2, port2), "老")
+	ent2 := ent2R.Entry
 	if _, err := be.nodes(ent2.ID); err != errAgentOld {
 		t.Fatalf("老子机应提示升级: %v", err)
 	}

@@ -34,10 +34,22 @@ func startTestAgent(t *testing.T, api http.Handler) (dir string, a *agentServer,
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: a, TLSConfig: a.tlsConfig(), ErrorLog: nil}
+	srv := &http.Server{Handler: trackHandlers(t, a), TLSConfig: a.tlsConfig(), ErrorLog: nil}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return dir, a, port
+}
+
+// trackHandlers 关服务时等还在跑的处理函数结束（srv.Close 不等它们），
+// 免得它们跨到下一个测试里读被还原的全局变量。
+func trackHandlers(t *testing.T, h http.Handler) http.Handler {
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wg.Add(1)
+		defer wg.Done()
+		h.ServeHTTP(w, r)
+	})
 }
 
 func testConn(t *testing.T, dir string, port int) string {
@@ -70,6 +82,7 @@ func mustStore(t *testing.T) *serverStore {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.wait)
 	return s
 }
 
@@ -88,7 +101,8 @@ func TestAgentInitIdempotentAndPerms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st1.Port != 23456 || len(st1.Token) != 43 || !st1.terminalOn() {
+	// v1.7.1：新装默认关终端（P2-9）
+	if st1.Port != 23456 || len(st1.Token) != 43 || st1.terminalOn() || st1.Terminal == nil {
 		t.Fatalf("初始化状态不对: %+v", st1)
 	}
 	ad := agentDir(dir)
@@ -187,10 +201,11 @@ func TestPairGoodTokenSingleUseAndMTLS(t *testing.T) {
 	dir, _, port := startTestAgent(t, echoAPI())
 	conn := testConn(t, dir, port)
 	m := mustStore(t)
-	e, err := m.pairWith(context.Background(), conn, "东京")
+	pr, err := m.pairWith(context.Background(), conn, "东京")
 	if err != nil {
 		t.Fatalf("配对失败: %v", err)
 	}
+	e := pr.Entry
 	st, _ := loadAgentState(dir)
 	if st.Token != "" || !st.paired() {
 		t.Fatal("配对后令牌应作废并记下主面板指纹")
@@ -214,12 +229,18 @@ func TestPairGoodTokenSingleUseAndMTLS(t *testing.T) {
 	if _, err := m2.pairWith(context.Background(), conn, "x"); err == nil {
 		t.Fatal("令牌只能用一次")
 	}
-	// 同一主面板删掉再加：证书相同，直接成功
+	// v1.7.1：删除时子机在线就解除配对（换新令牌）；用子机上的新连接串重新添加
 	if err := m.remove(e.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.pairWith(context.Background(), conn, "东京"); err != nil {
-		t.Fatalf("同一主面板重新添加应成功: %v", err)
+	if st, _ := loadAgentState(dir); st.paired() || st.Token == "" {
+		t.Fatal("删除后子机应已解除配对并有新令牌")
+	}
+	if _, err := m.pairWith(context.Background(), conn, "东京"); err == nil {
+		t.Fatal("旧令牌在解除配对后应失效")
+	}
+	if _, err := m.pairWith(context.Background(), testConn(t, dir, port), "东京"); err != nil {
+		t.Fatalf("新连接串重新添加应成功: %v", err)
 	}
 	// 没有客户端证书：握手失败
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
@@ -250,7 +271,7 @@ func TestPairGoodTokenSingleUseAndMTLS(t *testing.T) {
 	e2 := m.entries()[0]
 	m.mu.Lock()
 	for _, c := range m.clients {
-		c.CloseIdleConnections()
+		c.c.CloseIdleConnections()
 	}
 	m.mu.Unlock()
 	if s := m.check(e2); s.Online {
@@ -346,10 +367,11 @@ func pairedPair(t *testing.T, api http.Handler) (*serverStore, serverEntry, http
 	t.Helper()
 	dir, _, port := startTestAgent(t, api)
 	m := mustStore(t)
-	e, err := m.pairWith(context.Background(), testConn(t, dir, port), "子机")
+	pr, err := m.pairWith(context.Background(), testConn(t, dir, port), "子机")
 	if err != nil {
 		t.Fatal(err)
 	}
+	e := pr.Entry
 	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"local": true, "path": r.URL.Path})
 	})
@@ -526,10 +548,11 @@ func TestMultiVPSCreatePartialFailure(t *testing.T) {
 	dir2, _, port2 := startTestAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"error": "端口 443 已被占用"})
 	}))
-	e2, err := m.pairWith(context.Background(), testConn(t, dir2, port2), "二号")
+	pr2, err := m.pairWith(context.Background(), testConn(t, dir2, port2), "二号")
 	if err != nil {
 		t.Fatal(err)
 	}
+	e2 := pr2.Entry
 	// 第三台：离线
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	p3 := ln.Addr().(*net.TCPAddr).Port
@@ -571,7 +594,8 @@ func TestServersAPIHidesSecrets(t *testing.T) {
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	body := w.Body.String()
-	if strings.Contains(body, e.FP) || strings.Contains(body, `"port"`) || strings.Contains(body, `"fp"`) {
+	// v1.7.1：端口给「修改」表单用，可以发；指纹、令牌不行
+	if strings.Contains(body, e.FP) || strings.Contains(body, `"fp"`) || strings.Contains(body, `"token"`) {
 		t.Fatalf("不该把端口/指纹发给浏览器: %s", body)
 	}
 	if !strings.Contains(body, "子机") || !strings.Contains(body, "本机") {

@@ -42,7 +42,9 @@ type xNode struct {
 type xServerState struct {
 	Links   []string `json:"links,omitempty"`
 	LinksAt int64    `json:"links_at,omitempty"`
-	Stale   bool     `json:"stale,omitempty"`
+	// JSON 这台上只能走 JSON 订阅的出站（ShadowTLS），与 Links 同步更新、同样离线时保留缓存
+	JSON  []map[string]any `json:"json,omitempty"`
+	Stale bool             `json:"stale,omitempty"`
 	// 流量计数：Used 最近一次读到的累计值；Base 重置时的读数；Acc 计数器自己归零前攒下的
 	Used int64 `json:"used"`
 	Base int64 `json:"base"`
@@ -223,8 +225,11 @@ func (b realXBackend) nodes(server string) ([]xNodeBrief, error) {
 	return out.Nodes, err
 }
 
-// xuserMgr 主面板上的跨 VPS 用户。opMu 串行化所有改动（含后台检查，网络调用在它里面）；
-// mu 只保护内存数据，列表接口不会被慢 VPS 卡住。
+// xuserMgr 主面板上的跨 VPS 用户。
+//   - opMu 只管「建用户」的查重与入列（很快，不含网络调用）；
+//   - 每个用户一把锁（userLock）：改 / 删 / 限额 / 重置 / 后台同步同一个用户时串行，
+//     不同用户互不等待；后台拉各台用量的网络请求不持任何操作锁；
+//   - mu 只保护内存数据，列表接口不会被慢 VPS 卡住。
 type xuserMgr struct {
 	dir   string
 	store *serverStore
@@ -233,9 +238,84 @@ type xuserMgr struct {
 	// siteOK 订阅主站是否就绪；测试里可换
 	siteOK func() bool
 
-	opMu sync.Mutex
-	mu   sync.RWMutex
-	data xuserData
+	opMu  sync.Mutex
+	mu    sync.RWMutex
+	data  xuserData
+	locks map[string]*sync.Mutex
+}
+
+// userLock 某个用户的操作锁。
+func (m *xuserMgr) userLock(name string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.locks == nil {
+		m.locks = map[string]*sync.Mutex{}
+	}
+	l := m.locks[name]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.locks[name] = l
+	}
+	return l
+}
+
+// alive 拿到锁之后确认用户还在（可能刚被删了）。
+func (m *xuserMgr) alive(u *xUser) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.find(u.Name) == u
+}
+
+// forgetServer 删除 VPS 后立刻把它从各用户的所选入站里摘掉（用量记进 Retired），
+// 不用等下一轮后台检查；那台子机上的用户由子机自己解除配对后不再可达，无需再摘。
+func (m *xuserMgr) forgetServer(id string) {
+	if id == "" || id == "local" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	for _, u := range m.data.Users {
+		uc := false
+		var keep []xNode
+		for _, n := range u.Nodes {
+			if n.Server != id {
+				keep = append(keep, n)
+			}
+		}
+		if len(keep) != len(u.Nodes) {
+			u.Nodes = keep
+			uc = true
+		}
+		if st, ok := u.Servers[id]; ok {
+			u.Retired += st.eff()
+			delete(u.Servers, id)
+			uc = true
+		}
+		if uc {
+			changed = true
+			m.writeSubFiles(u)
+		}
+	}
+	for name, ids := range m.data.Tombs {
+		var left []string
+		for _, x := range ids {
+			if x != id {
+				left = append(left, x)
+			}
+		}
+		if len(left) != len(ids) {
+			changed = true
+			if len(left) == 0 {
+				delete(m.data.Tombs, name)
+			} else {
+				m.data.Tombs[name] = left
+			}
+		}
+	}
+	if changed {
+		_ = m.saveLocked()
+	}
 }
 
 var xusers *xuserMgr
@@ -314,6 +394,114 @@ func (m *xuserMgr) mergedLinks(u *xUser) []string {
 	return out
 }
 
+// mergedJSON 各台的 JSON 订阅出站合在一起；tag 撞了（各台都有 shadowtls-1）就加上 VPS 名，
+// detour 跟着改。
+func (m *xuserMgr) mergedJSON(u *xUser) []map[string]any {
+	ids := make([]string, 0, len(u.Servers))
+	for id := range u.Servers {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if ids[i] == "local" || ids[j] == "local" {
+			return ids[i] == "local"
+		}
+		return m.serverName(ids[i]) < m.serverName(ids[j])
+	})
+	out := []map[string]any{}
+	used := map[string]bool{}
+	for _, id := range ids {
+		st := u.Servers[id]
+		if st.Pending == "remove" || len(st.JSON) == 0 {
+			continue
+		}
+		rename := map[string]string{}
+		for _, ob := range st.JSON {
+			tag := str(ob["tag"])
+			nt := tag
+			if used[nt] {
+				nt = tag + "-" + m.serverName(id)
+				for i := 2; used[nt]; i++ {
+					nt = fmt.Sprintf("%s-%s-%d", tag, m.serverName(id), i)
+				}
+			}
+			rename[tag] = nt
+			used[nt] = true
+		}
+		for _, ob := range st.JSON {
+			c := map[string]any{}
+			for k, v := range ob {
+				c[k] = v
+			}
+			if t, ok := rename[str(ob["tag"])]; ok {
+				c["tag"] = t
+			}
+			if d := str(ob["detour"]); d != "" {
+				if t, ok := rename[d]; ok {
+					c["detour"] = t
+				}
+			}
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// xuserJSONWait 订阅请求时实时去各台取 JSON 出站最多等这么久，超时 / 离线用缓存。
+var xuserJSONWait = 5 * time.Second
+
+// subJSON 跨 VPS 用户的 sing-box JSON 订阅：各台实时取一次（取到就刷新缓存），取不到用上次的。
+func (m *xuserMgr) subJSON(name string) ([]map[string]any, bool) {
+	m.mu.RLock()
+	u := m.find(name)
+	var ids []string
+	if u != nil {
+		for id, st := range u.Servers {
+			if st.Pending == "" && !u.Disabled {
+				ids = append(ids, id)
+			}
+		}
+	}
+	m.mu.RUnlock()
+	if u == nil {
+		return nil, false
+	}
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		if !m.serverKnown(id) {
+			continue
+		}
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			resp, err := m.be.status(id, xStatusReq{Users: []xStatusUser{{Name: u.Name, UUID: u.UUID}}})
+			if err != nil {
+				return
+			}
+			s, ok := resp.Users[u.Name]
+			if !ok {
+				return
+			}
+			m.mu.Lock()
+			if st := u.Servers[id]; st != nil && st.Pending == "" && !u.Disabled {
+				st.JSON = s.JSON
+			}
+			m.mu.Unlock()
+		}(id)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(xuserJSONWait):
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if u.Disabled {
+		return []map[string]any{}, true
+	}
+	return m.mergedJSON(u), true
+}
+
 func xTrafficLine(used, limit int64) string {
 	var remark string
 	if limit > 0 {
@@ -387,7 +575,7 @@ func removeSubDir(name string) {
 
 // ---- 同步 ----
 
-// syncServer 把一台 VPS 推到期望状态，结果记进 st。调用方持 opMu，不持 mu。
+// syncServer 把一台 VPS 推到期望状态，结果记进 st。调用方持该用户的锁，不持 mu。
 func (m *xuserMgr) syncServer(u *xUser, server string, st *xServerState, del bool) error {
 	req := xApplyReq{Name: u.Name, UUID: u.UUID, Files: u.filesOn(server), Delete: del}
 	if st.Pending == "remove" {
@@ -408,7 +596,7 @@ func (m *xuserMgr) syncServer(u *xUser, server string, st *xServerState, del boo
 	if st.Pending != "remove" {
 		st.Pending = ""
 		if !u.Disabled && !del {
-			st.Links, st.LinksAt, st.Stale = resp.Links, m.now().Unix(), false
+			st.Links, st.JSON, st.LinksAt, st.Stale = resp.Links, resp.JSON, m.now().Unix(), false
 		}
 	}
 	return nil
@@ -465,12 +653,15 @@ type xSaveReq struct {
 	SubPort   int     `json:"sub_port"`
 }
 
-func (m *xuserMgr) cleanNodes(in []xNode) ([]xNode, error) {
+func (m *xuserMgr) cleanNodes(in []xNode, dropUnknown bool) ([]xNode, error) {
 	seen := map[string]bool{}
 	var out []xNode
 	for _, n := range in {
 		n.Server = normServer(n.Server)
 		if !m.serverKnown(n.Server) {
+			if dropUnknown {
+				continue
+			}
 			return nil, fmt.Errorf("VPS %s 不存在", n.Server)
 		}
 		if !validNodeFile(n.File) {
@@ -496,14 +687,16 @@ func (m *xuserMgr) cleanNodes(in []xNode) ([]xNode, error) {
 
 // save 新建或修改用户。有 VPS 同步失败时用户照样保存，失败的记为待同步、后台重试。
 func (m *xuserMgr) save(req xSaveReq) (*xUserView, []xResult, error) {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	nodes, err := m.cleanNodes(req.Nodes)
-	if err != nil {
-		return nil, nil, err
-	}
 	name := strings.TrimSpace(req.Name)
 	if req.Edit {
+		// 编辑时已被删掉的 VPS 上的入站直接丢掉（表单可能是删 VPS 之前打开的）
+		nodes, err := m.cleanNodes(req.Nodes, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		l := m.userLock(name)
+		l.Lock()
+		defer l.Unlock()
 		m.mu.RLock()
 		u := m.find(name)
 		m.mu.RUnlock()
@@ -512,6 +705,17 @@ func (m *xuserMgr) save(req xSaveReq) (*xUserView, []xResult, error) {
 		}
 		return m.editLocked(u, nodes)
 	}
+	nodes, err := m.cleanNodes(req.Nodes, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.opMu.Lock()
+	opHeld := true
+	defer func() {
+		if opHeld {
+			m.opMu.Unlock()
+		}
+	}()
 	if name == "" {
 		name = nextSubscriberName()
 	}
@@ -548,17 +752,26 @@ func (m *xuserMgr) save(req xSaveReq) (*xUserView, []xResult, error) {
 	if err := m.createSubDir(u); err != nil {
 		return nil, nil, err
 	}
+	l := m.userLock(name)
+	l.Lock()
+	defer l.Unlock()
 	m.mu.Lock()
 	for _, id := range u.serverIDs() {
 		u.state(id)
 	}
 	m.data.Users = append(m.data.Users, u)
 	err = m.saveLocked()
+	if err != nil {
+		m.data.Users = m.data.Users[:len(m.data.Users)-1]
+	}
 	m.mu.Unlock()
 	if err != nil {
 		removeSubDir(name)
 		return nil, nil, fmt.Errorf("保存失败: %w", err)
 	}
+	// 用户已入列，网络同步只持这个用户的锁，别的建用户请求不用等
+	m.opMu.Unlock()
+	opHeld = false
 	res := m.syncAll(u, u.serverIDs(), false)
 	m.finish(u)
 	v := m.view(u)
@@ -581,7 +794,7 @@ func (m *xuserMgr) editLocked(u *xUser, nodes []xNode) (*xUserView, []xResult, e
 	for _, id := range old {
 		if !now[id] {
 			st := u.state(id)
-			st.Pending, st.Links = "remove", nil
+			st.Pending, st.Links, st.JSON = "remove", nil, nil
 			targets = append(targets, id)
 		}
 	}
@@ -606,8 +819,9 @@ func (m *xuserMgr) finish(u *xUser) {
 
 // remove 在每台 VPS 上删掉用户；离线的记进 Tombs，后台重试。
 func (m *xuserMgr) remove(name string) ([]xResult, error) {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
+	l := m.userLock(name)
+	l.Lock()
+	defer l.Unlock()
 	m.mu.RLock()
 	u := m.find(name)
 	m.mu.RUnlock()
@@ -673,8 +887,9 @@ func (m *xuserMgr) setLimit(name, input string) ([]xResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
+	l := m.userLock(name)
+	l.Lock()
+	defer l.Unlock()
 	m.mu.Lock()
 	u := m.find(name)
 	if u == nil {
@@ -690,8 +905,9 @@ func (m *xuserMgr) setLimit(name, input string) ([]xResult, error) {
 
 // reset 用量清零并在每台上恢复。
 func (m *xuserMgr) reset(name string) ([]xResult, error) {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
+	l := m.userLock(name)
+	l.Lock()
+	defer l.Unlock()
 	m.mu.Lock()
 	u := m.find(name)
 	if u == nil {
@@ -721,7 +937,7 @@ func (m *xuserMgr) reset(name string) ([]xResult, error) {
 	return res, nil
 }
 
-// enforce 按限额停用 / 恢复；状态变了就在每台上同步。调用方持 opMu。
+// enforce 按限额停用 / 恢复；状态变了就在每台上同步。调用方持该用户的锁。
 func (m *xuserMgr) enforce(u *xUser) []xResult {
 	m.mu.Lock()
 	over := u.LimitBytes > 0 && u.used() >= u.LimitBytes
@@ -749,8 +965,6 @@ func (m *xuserMgr) enforce(u *xUser) []xResult {
 
 // check 后台一轮：重试待同步与待删除、拉各台用量与链接、按限额停用。
 func (m *xuserMgr) check() {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
 
 	// 1. 待删除
 	m.mu.RLock()
@@ -760,6 +974,8 @@ func (m *xuserMgr) check() {
 	}
 	m.mu.RUnlock()
 	for name, ids := range tombs {
+		l := m.userLock(name)
+		l.Lock()
 		var left []string
 		for _, id := range ids {
 			if !m.serverKnown(id) {
@@ -776,6 +992,7 @@ func (m *xuserMgr) check() {
 			m.data.Tombs[name] = left
 		}
 		m.mu.Unlock()
+		l.Unlock()
 	}
 
 	m.mu.RLock()
@@ -784,6 +1001,12 @@ func (m *xuserMgr) check() {
 
 	// 2. 待同步（VPS 已被删除的：用户状态里去掉）
 	for _, u := range users {
+		l := m.userLock(u.Name)
+		l.Lock()
+		if !m.alive(u) {
+			l.Unlock()
+			continue
+		}
 		m.mu.Lock()
 		var pend []string
 		for id, st := range u.Servers {
@@ -798,6 +1021,7 @@ func (m *xuserMgr) check() {
 		}
 		if len(pend) == 0 {
 			m.mu.Unlock()
+			l.Unlock()
 			continue
 		}
 		var keep []xNode
@@ -813,6 +1037,7 @@ func (m *xuserMgr) check() {
 		m.mu.Lock()
 		m.dropRemovedLocked(u)
 		m.mu.Unlock()
+		l.Unlock()
 	}
 
 	// 3. 各台用量与链接：每台一次请求
@@ -860,7 +1085,7 @@ func (m *xuserMgr) check() {
 			st.observe(s.Total)
 			st.Stale = false
 			if st.Pending == "" && !u.Disabled {
-				st.Links, st.LinksAt = s.Links, m.now().Unix()
+				st.Links, st.JSON, st.LinksAt = s.Links, s.JSON, m.now().Unix()
 				// 那台上的实际入站跟所选不一致（被手动改过）：下一轮重做
 				var want []string
 				for _, f := range u.filesOn(r.id) {
@@ -878,7 +1103,12 @@ func (m *xuserMgr) check() {
 
 	// 4. 限额
 	for _, u := range users {
-		m.enforce(u)
+		l := m.userLock(u.Name)
+		l.Lock()
+		if m.alive(u) {
+			m.enforce(u)
+		}
+		l.Unlock()
 	}
 	m.mu.Lock()
 	for _, u := range users {
@@ -919,6 +1149,8 @@ type xUserView struct {
 	LimitBytes int64         `json:"limit_bytes"`
 	Disabled   bool          `json:"disabled"`
 	Links      []string      `json:"links"`
+	// SubJSONURL 有 ShadowTLS 出站时的 sing-box JSON 订阅（各台合并）
+	SubJSONURL string `json:"sub_json_url,omitempty"`
 }
 
 func (m *xuserMgr) view(u *xUser) xUserView {
@@ -930,6 +1162,12 @@ func (m *xuserMgr) view(u *xUser) xUserView {
 func (m *xuserMgr) viewLocked(u *xUser) xUserView {
 	v := xUserView{Name: u.Name, UUID: u.UUID, SubURL: userSubURL(u.Name), Nodes: append([]xNode{}, u.Nodes...),
 		Used: u.used(), LimitBytes: u.LimitBytes, Disabled: u.Disabled, Links: m.mergedLinks(u), Servers: []xServerView{}}
+	for _, st := range u.Servers {
+		if len(st.JSON) > 0 && st.Pending != "remove" {
+			v.SubJSONURL = userSubJSONURL(u.Name)
+			break
+		}
+	}
 	ids := u.serverIDs()
 	for id := range u.Servers {
 		if !strIn(ids, id) {

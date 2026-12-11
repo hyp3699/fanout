@@ -1424,10 +1424,14 @@ assert(!el('#toast').textContent.includes('这个出口不在了'), '不在 #lis
 // 点进域名管解析（多类型 + 小黄云 + SSL）；回源页直接列出所有规则。
 const adminJs1534 = fs.readFileSync('web/admin.js', 'utf8');
 {
-  const iLogout = webGo.indexOf('id="logoutBtn"');
-  const iCF = webGo.indexOf('id="cfBtn"');
-  const iSet = webGo.indexOf('id="settingsBtn"');
-  assert(iLogout >= 0 && iCF > iLogout && iCF < iSet, '顶部 CF 按钮在退出登录与设置齿轮之间');
+  // v1.7.1：退出登录搬进设置弹窗；顶部只剩 VPS / CF / 设置
+  const header = webGo.slice(webGo.indexOf('<header>'), webGo.indexOf('</header>'));
+  const iCF = header.indexOf('id="cfBtn"');
+  const iSet = header.indexOf('id="settingsBtn"');
+  assert(iCF >= 0 && iCF < iSet, '顶部 CF 按钮在设置齿轮之前');
+  assert(!header.includes('logoutBtn') && !header.includes('termBtn'), '顶部没有退出登录和终端按钮');
+  const settingsHTML = webGo.slice(webGo.indexOf('<div class="modal" id="settings">'), webGo.indexOf('<div class="modal"', webGo.indexOf('<div class="modal" id="settings">') + 10));
+  assert(settingsHTML.includes('id="logoutBtn"') && settingsHTML.includes('退出登录'), '退出登录在设置里');
   assert(webGo.includes('id="cfmanage"'), '有 Cloudflare 管理弹窗 #cfmanage');
   assert(adminJs1534.includes("$('#cfBtn').onclick = openCFManage;"), 'CF 按钮绑 openCFManage');
 }
@@ -1746,7 +1750,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(!el('#srvSel').innerHTML.includes('<b>'), 'VPS 名称转义');
   ctx.renderSrvBox();
   const box = el('#srvList').innerHTML;
-  assert(box.includes('tyo') && box.includes('停止') && box.includes('CPU 1%'), 'VPS 列表显示主机名 / sing-box / CPU');
+  assert(box.includes('tyo') && box.includes('sing-box 停止') && box.includes('<span>CPU</span><b>1%</b>'), 'VPS 列表显示主机名 / sing-box / CPU');
   assert(box.includes('离线：端口未开放'), 'VPS 列表显示离线原因');
   assert(box.includes('data-srvdel="ab12"') && !box.includes('data-srvdel="local"'), '本机不能删除，子机可以');
   assert(ctx.fmtUptime(90000) === '1天1时', '运行时间格式');
@@ -1800,17 +1804,19 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
 
 // ---- v1.7.0 网页终端 ----
 {
-  assert(webGo.includes('id="termBtn"') && webGo.includes('id="termauth"') && webGo.includes('id="termView"'), '页面有终端按钮、验证弹窗和全屏终端');
+  assert(!webGo.includes('id="termBtn"') && webGo.includes('id="termauth"') && webGo.includes('id="termView"'), '顶部没有终端按钮；有验证弹窗和全屏终端');
   assert(webGo.includes('{{JS4}}') && webGo.includes('{{JS5}}'), '终端与跨 VPS 用户脚本内联进页面');
   assert(!/https?:\/\/[^"']*xterm/.test(webGo + fs.readFileSync('web/term.js', 'utf8')), 'xterm 不走 CDN');
   assert(fs.existsSync('web/vendor/xterm.js') && fs.existsSync('web/vendor/addon-fit.js') && fs.existsSync('web/vendor/xterm.css'), 'xterm 与 fit 插件已内置');
   // WS 地址：同源、跟随 https → wss，带票据和尺寸
   ctx.location.href = 'https://panel.example.com/abc123/';
-  const u = new URL(ctx.termWSURL('tk1', 100, 30));
+  const u = new URL(ctx.termWSURL(100, 30));
   assert(u.protocol === 'wss:' && u.host === 'panel.example.com' && u.pathname === '/abc123/api/term/ws', 'WS 地址同源且走 wss：' + u);
-  assert(u.searchParams.get('t') === 'tk1' && u.searchParams.get('cols') === '100' && u.searchParams.get('rows') === '30', 'WS 地址带票据与尺寸');
+  assert(!u.searchParams.get('t') && u.searchParams.get('cols') === '100' && u.searchParams.get('rows') === '30', 'WS 地址带尺寸、不带票据');
+  const pr = ctx.termProtocols('tk1');
+  assert(pr[0] === 'fanout-term' && pr[1] === 't.tk1', '票据放在 WebSocket 子协议里');
   ctx.location.href = 'http://127.0.0.1:8899/x/#frag';
-  assert(ctx.termWSURL('a', 80, 24).startsWith('ws://127.0.0.1:8899/x/api/term/ws?'), 'http 下走 ws');
+  assert(ctx.termWSURL(80, 24).startsWith('ws://127.0.0.1:8899/x/api/term/ws?'), 'http 下走 ws');
   // 控制消息
   assert(ctx.termCtlMsg('{"t":"idle"}') === '空闲超时', '空闲断开提示');
   assert(ctx.termCtlMsg('{"t":"exit"}') === '已退出', '退出提示');
@@ -1936,4 +1942,80 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(!el('#subs').innerHTML.includes('data-xuser'), '切到子机时不列跨 VPS 用户');
   ctx.srvCur = 'local';
   assert(ctx.xResultsText([{name: 'A', ok: true}, {name: 'B', ok: false}]) === '待同步：B', '失败的 VPS 列为待同步');
+}
+
+
+// ---- v1.7.1 VPS 页：添加弹窗、修改、卡片状态 ----
+{
+  assert(webGo.includes('<h2>VPS · 本面板</h2>'), 'VPS 弹窗标明管的是本面板的清单');
+  const boxHTML = webGo.slice(webGo.indexOf('<div class="modal" id="srvbox">'), webGo.indexOf('<div class="modal" id="srvadd">'));
+  assert(boxHTML.includes('id="srvAddOpen"') && boxHTML.includes('添加 VPS') && !boxHTML.includes('id="srvConn"'), 'VPS 页是「添加 VPS」按钮，表单在弹窗里');
+  assert(webGo.includes('id="srvadd"') && webGo.includes('id="srvConn"') && webGo.includes('id="srvName"'), '添加弹窗有名称和连接串');
+  assert(webGo.includes('install.sh) --agent') && webGo.includes('data-copy="srvCmdInstall"'), '添加弹窗给子机安装命令并可复制');
+  assert(webGo.includes('id="srvedit"') && webGo.includes('id="seHost"') && webGo.includes('id="sePort"') && webGo.includes('id="seRepair"'), '修改弹窗：名称、地址、端口、更新连接串');
+  // 卡片：服务状态、资源
+  const info = {hostname: 'tyo', version: 'v1.7.1', cpu: 12.5, cores: 2, mem_used: 512 * 1048576, mem_total: 2048 * 1048576,
+    disk_used: 5 * 1073741824, disk_total: 20 * 1073741824, net_rx_rate: 2048, net_tx_rate: 1024, net_rx: 3 * 1073741824, net_tx: 1073741824,
+    uptime: 3600, terminal: true, services: [{name: 'sing-box', running: true}, {name: 'nginx', running: false}, {name: 'fanout', running: true}, {name: 'ufw', running: true}]};
+  const card = ctx.srvRowHTML({id: 'ab12', name: '东京', host: '1.2.3.4', port: 24999, online: true, info});
+  for (const k of ['sing-box 运行', 'nginx 停止', 'fanout 运行', 'ufw 运行']) assert(card.includes(k), '卡片服务状态：' + k);
+  assert(card.includes('12.5% · 2核') && card.includes('512M/2.0G') && card.includes('5.0G/20G'), '卡片 CPU / 内存 / 硬盘');
+  assert(card.includes('↑1.0K/s ↓2.0K/s') && card.includes('↑1.0G ↓3.0G') && card.includes('1时0分'), '卡片网速、流量、运行时间');
+  assert(card.includes('1.2.3.4:24999'), '卡片显示地址和端口');
+  for (const b of ['data-term="ab12"', 'data-srvedit="ab12"', 'data-srvtest="ab12"', 'data-srvdel="ab12"']) assert(card.includes(b), '卡片按钮：' + b);
+  const localCard = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info});
+  assert(localCard.includes('data-term="local"') && localCard.includes('data-termlocal') && !localCard.includes('data-srvedit') && localCard.includes('sing-box 运行'), '本机卡片：终端 + 开关 + 状态');
+  const down = ctx.srvRowHTML({id: 'ab12', name: '东京', online: false, panel_down: true, error: '面板未运行', info});
+  assert(down.includes('class="warn">面板未运行') && down.includes('dot warn') && !down.includes('data-term="ab12"'), '面板未运行：黄色状态、不给终端');
+  // 添加：双击只发一次
+  const realFetch = ctx.fetch;
+  let posts = [];
+  let release;
+  ctx.fetch = (url, opts) => {
+    posts.push({url, opts});
+    const resp = {ok: true, status: 200, json: async () => ({ok: true, name: '东京'})};
+    if (posts.length > 1) return Promise.resolve(resp);
+    return new Promise(r => { release = () => r(resp); });
+  };
+  ctx.openSrvAdd('');
+  assert(el('#srvAddTitle').textContent === '添加 VPS' && el('#srvAddCmdWrap').hidden === false, '添加模式');
+  el('#srvConn').value = 'fanout://x'; el('#srvName').value = '东京';
+  const p1 = ctx.srvAdd(); const p2 = ctx.srvAdd();
+  assert(posts.length === 1 && el('#srvAdd').disabled === true, '提交中按钮禁用，双击只发一次');
+  release(); await p1; await p2; await flush(10);
+  assert(posts[0].url === 'api/servers/add' && posts.filter(x => x.url === 'api/servers/add').length === 1, '添加走 /api/servers/add，只发一次');
+  // 更新连接串：走 repair，带 id
+  ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', host: '1.2.3.4', port: 24999, online: false}];
+  posts = [];
+  ctx.fetch = async (url, opts) => { posts.push({url, opts}); return {ok: true, status: 200, json: async () => ({ok: true, updated: true, name: '东京'})}; };
+  ctx.openSrvAdd('ab12');
+  assert(el('#srvAddTitle').textContent === '更新连接串 · 东京' && el('#srvAddCmdWrap').hidden === true, '更新连接串模式');
+  el('#srvConn').value = 'fanout://y';
+  await ctx.srvAdd(); await flush(10);
+  assert(posts[0].url === 'api/servers/repair' && JSON.parse(posts[0].opts.body).id === 'ab12', '更新连接串带 id');
+  // 修改：预填并提交
+  ctx.openSrvEdit('ab12');
+  assert(el('#seName').value === '东京' && el('#seHost').value === '1.2.3.4' && el('#sePort').value === '24999', '修改弹窗预填');
+  el('#sePort').value = '25000';
+  posts = [];
+  await ctx.srvEditSave(); await flush(10);
+  const eb = JSON.parse(posts[0].opts.body);
+  assert(posts[0].url === 'api/servers/edit' && eb.id === 'ab12' && eb.port === 25000 && eb.host === '1.2.3.4', '修改提交 id / 地址 / 端口');
+  // 多台建入站：别的 VPS 没有所选证书 → 不发创建、报缺哪张证书
+  ctx.srvCur = 'local';
+  const sent = [];
+  ctx.fetch = async (url, opts) => {
+    const sid = (opts && opts.headers && opts.headers['X-Fanout-Server']) || 'local';
+    sent.push(sid + ' ' + url);
+    if (url === 'api/nodes') return {ok: true, status: 200, json: async () => ({cert_domains: sid === 'cd34' ? ['a.example.com'] : []})};
+    return {ok: true, status: 200, json: async () => ({node: {tag: 'vless-ws-tls-1'}})};
+  };
+  ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true}, {id: 'cd34', name: '大阪', online: true}];
+  const res = await ctx.createOnServers({protocol: 'vless', domain: 'a.example.com'}, ['local', 'ab12', 'cd34']);
+  assert(res[0].ok && !res[1].ok && res[1].error === '缺少 a.example.com 的证书' && res[2].ok, '缺证书的子机直接报错，有证书的照建');
+  assert(!sent.includes('ab12 api/nodes/create') && sent.includes('cd34 api/nodes/create') && !sent.includes('local api/nodes'), '缺证书的不发创建；当前 VPS 不预检');
+  ctx.fetch = realFetch;
+  // 跨 VPS 用户：有 JSON 订阅就显示并可复制
+  const xc = ctx.xUserCardHTML({name: 'a', sub_url: 'https://s/x', sub_json_url: 'https://s/x-json', used: 0, servers: [], links: []});
+  assert(xc.includes('https://s/x-json') && xc.includes('data-xact="copyjson"'), '跨 VPS 用户显示 JSON 订阅');
 }

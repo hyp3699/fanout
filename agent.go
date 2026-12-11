@@ -62,7 +62,8 @@ type agentState struct {
 	Token    string `json:"token,omitempty"`     // 一次性配对令牌，配对成功即清空
 	MasterFP string `json:"master_fp,omitempty"` // 主面板客户端证书 sha256（hex）
 	PairedAt int64  `json:"paired_at,omitempty"`
-	// Terminal 网页终端开关，nil 视为开；只能在子机上用 fanout agent terminal on|off 改。
+	// Terminal 网页终端开关；只能在子机上用 fanout agent terminal on|off 改。
+	// v1.7.1 起新 init 写成关；nil 是 v1.7.0 装的，保持原来的「开」。
 	Terminal *bool `json:"terminal,omitempty"`
 }
 
@@ -184,8 +185,13 @@ func agentInit(workDir string, port int, force bool) (agentState, error) {
 	if err != nil && !os.IsNotExist(err) && !force {
 		return st, err
 	}
+	fresh := err != nil
 	if force {
 		st = agentState{Terminal: st.Terminal, Port: st.Port}
+	}
+	if (fresh || force) && st.Terminal == nil {
+		off := false
+		st.Terminal = &off
 	}
 	if port > 0 {
 		st.Port = port
@@ -245,9 +251,10 @@ var agentPublicHost = func() string {
 // ---- 命令行 ----
 
 const agentUsage = `用法: fanout agent <命令> [--dir 工作目录]
+  install [--port N] [--host H]  初始化、装 fanout-agent 服务、放行端口并打印连接串
   run                 运行子机服务
   init --port N       初始化（证书/令牌/端口），已有的保留；--force 全部重建
-  info [--host H]     打印连接串
+  info [--host H]     打印连接串（已配对时打印地址与证书指纹）
   set-port N          改端口
   reset               换新令牌并解除配对
   terminal on|off     网页终端开关
@@ -304,31 +311,47 @@ func agentMain(args []string) int {
 			return fail("初始化失败: %v", err)
 		}
 		fmt.Printf("已初始化，端口 %d\n", st.Port)
+		printAgentHelp(*workDir, *host, st)
 		return 0
+	case "install":
+		if *port != 0 {
+			if err := validatePort(*port); err != nil {
+				return fail("端口无效: %d", *port)
+			}
+		}
+		return agentInstall(*workDir, *port, *host)
 	case "info":
 		st, err := loadAgentState(*workDir)
 		if err != nil {
 			return fail("未初始化，先运行 fanout agent init --port N")
 		}
+		_, fp, err := loadKeyPairFP(filepath.Join(agentDir(*workDir), agentCertFile), filepath.Join(agentDir(*workDir), agentKeyFile))
+		if err != nil {
+			return fail("证书读取失败: %v", err)
+		}
 		if st.paired() {
+			// 已配对不再打印令牌；地址与证书指纹够主面板「修改」核对
 			fmt.Printf("已配对 %s\n", shortFP(st.MasterFP))
+			h := strings.TrimSpace(*host)
+			if h == "" {
+				h = agentPublicHost()
+			}
+			if h == "" {
+				fmt.Printf("端口 %d\n", st.Port)
+			} else {
+				fmt.Printf("地址 %s\n", net.JoinHostPort(strings.Trim(h, "[]"), strconv.Itoa(st.Port)))
+			}
+			fmt.Printf("证书 sha256 %s\n", fp)
 			return 0
 		}
 		if st.Token == "" {
 			return fail("令牌为空，运行 fanout agent reset")
 		}
-		_, fp, err := loadKeyPairFP(filepath.Join(agentDir(*workDir), agentCertFile), filepath.Join(agentDir(*workDir), agentKeyFile))
+		line, err := agentConnLine(*workDir, *host, st)
 		if err != nil {
-			return fail("证书读取失败: %v", err)
+			return fail("%v", err)
 		}
-		h := strings.TrimSpace(*host)
-		if h == "" {
-			h = agentPublicHost()
-		}
-		if h == "" {
-			return fail("探测不到公网地址，用 --host 指定")
-		}
-		fmt.Println(agentConnString(st.Token, h, st.Port, fp))
+		fmt.Println(line)
 		return 0
 	case "set-port":
 		if len(pos) < 1 {
@@ -352,21 +375,25 @@ func agentMain(args []string) int {
 	case "reset":
 		st, err := loadAgentState(*workDir)
 		if err != nil {
-			if _, ierr := agentInit(*workDir, 0, false); ierr != nil {
-				return fail("初始化失败: %v", ierr)
+			if st, err = agentInit(*workDir, 0, false); err != nil {
+				return fail("初始化失败: %v", err)
 			}
-			fmt.Println("已重置")
-			return 0
-		}
-		tok, err := newAgentToken()
-		if err != nil {
-			return fail("生成令牌失败: %v", err)
-		}
-		st.Token, st.MasterFP, st.PairedAt = tok, "", 0
-		if err := saveAgentState(*workDir, st); err != nil {
-			return fail("保存失败: %v", err)
+		} else {
+			tok, terr := newAgentToken()
+			if terr != nil {
+				return fail("生成令牌失败: %v", terr)
+			}
+			st.Token, st.MasterFP, st.PairedAt = tok, "", 0
+			if err := saveAgentState(*workDir, st); err != nil {
+				return fail("保存失败: %v", err)
+			}
 		}
 		fmt.Println("已重置")
+		if line, err := agentConnLine(*workDir, *host, st); err == nil {
+			fmt.Println(line)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		return 0
 	case "terminal":
 		if len(pos) < 1 || (pos[0] != "on" && pos[0] != "off") {
@@ -429,3 +456,130 @@ func restartAgentIfActive() {
 }
 
 var errAgentUninit = errors.New("未初始化，先运行 fanout agent init --port N")
+
+// agentConnLine 当前的完整连接串（未配对时才有令牌）。
+func agentConnLine(workDir, host string, st agentState) (string, error) {
+	if st.Token == "" {
+		return "", errors.New("令牌为空，运行 fanout agent reset")
+	}
+	_, fp, err := loadKeyPairFP(filepath.Join(agentDir(workDir), agentCertFile), filepath.Join(agentDir(workDir), agentKeyFile))
+	if err != nil {
+		return "", fmt.Errorf("证书读取失败: %v", err)
+	}
+	h := strings.TrimSpace(host)
+	if h == "" {
+		h = agentPublicHost()
+	}
+	if h == "" {
+		return "", errors.New("探测不到公网地址，用 --host 指定")
+	}
+	return agentConnString(st.Token, h, st.Port, fp), nil
+}
+
+// printAgentHelp init 之后把下一步要用的都打出来：连接串、放行端口的命令。
+func printAgentHelp(workDir, host string, st agentState) {
+	if line, err := agentConnLine(workDir, host, st); err == nil {
+		fmt.Println(line)
+	}
+	fmt.Println("放行端口：" + firewallOpenHint(st.Port))
+}
+
+// firewallOpenHint 按本机在用的防火墙给出放行 TCP 端口的命令。
+func firewallOpenHint(port int) string {
+	p := strconv.Itoa(port)
+	switch {
+	case hasCmd("firewall-cmd") && unitActiveFn("firewalld"):
+		return "firewall-cmd --permanent --add-port=" + p + "/tcp && firewall-cmd --reload"
+	case hasCmd("ufw") && unitActiveFn("ufw"):
+		return "ufw allow " + p + "/tcp"
+	}
+	return "nft add rule inet filter input tcp dport " + p + " accept（云服务商安全组也要放行）"
+}
+
+// agentUnitText fanout-agent 的 systemd 单元（仓库里也带一份 fanout-agent.service）。
+func agentUnitText(bin, workDir string) string {
+	return `[Unit]
+Description=fanout agent - 多 VPS 子机
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=` + bin + ` agent run --dir ` + workDir + `
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+`
+}
+
+// agentUnitPath 单测里换。
+var agentUnitPath = "/etc/systemd/system/" + agentUnit + ".service"
+
+// agentOpenPort 放行子机端口：firewalld / ufw 在跑就用它们，否则有 nft 走面板同一套规则。
+var agentOpenPort = func(port int) error {
+	p := strconv.Itoa(port)
+	switch {
+	case hasCmd("firewall-cmd") && unitActiveFn("firewalld"):
+		if err := exec.Command("firewall-cmd", "--permanent", "--add-port="+p+"/tcp").Run(); err != nil {
+			return err
+		}
+		return exec.Command("firewall-cmd", "--reload").Run()
+	case hasCmd("ufw") && unitActiveFn("ufw"):
+		return exec.Command("ufw", "allow", p+"/tcp").Run()
+	case hasCmd("nft"):
+		return allowPort(port, "tcp")
+	}
+	return errors.New("没有可用的防火墙命令")
+}
+
+// agentInstall 一条命令装好子机：init（已有的保留）→ 写 systemd 单元 → enable --now → 放行端口 → 打印连接串。
+func agentInstall(workDir string, port int, host string) int {
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "需要 root 权限")
+		return 1
+	}
+	st, err := agentInit(workDir, port, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "初始化失败: %v\n", err)
+		return 1
+	}
+	bin, err := os.Executable()
+	if err != nil || bin == "" {
+		bin = "/usr/local/bin/fanout"
+	}
+	if !hasCmd("systemctl") || !dirExists("/run/systemd/system") {
+		fmt.Fprintln(os.Stderr, "没有 systemd，手动运行: "+bin+" agent run --dir "+workDir)
+	} else {
+		if err := writeFileAtomic(agentUnitPath, []byte(agentUnitText(bin, workDir)), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "写服务文件失败: %v\n", err)
+			return 1
+		}
+		_ = exec.Command("systemctl", "daemon-reload").Run()
+		if err := exec.Command("systemctl", "enable", "--now", agentUnit).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "启动 %s 失败: %v\n", agentUnit, err)
+			return 1
+		}
+		_ = exec.Command("systemctl", "restart", agentUnit).Run()
+		fmt.Println("已启动 " + agentUnit)
+	}
+	if err := agentOpenPort(st.Port); err != nil {
+		fmt.Printf("端口 %d 未能自动放行（%v），手动：%s\n", st.Port, err, firewallOpenHint(st.Port))
+	} else {
+		fmt.Printf("已放行 TCP %d（云服务商安全组也要放行）\n", st.Port)
+	}
+	if st.paired() {
+		fmt.Printf("已配对 %s\n", shortFP(st.MasterFP))
+		return 0
+	}
+	line, err := agentConnLine(workDir, host, st)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(line)
+	return 0
+}

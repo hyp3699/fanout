@@ -84,13 +84,14 @@ func (e *termTestEnv) ticket(t *testing.T, server string) string {
 
 func (e *termTestEnv) dialWS(t *testing.T, ticket string, origin string) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
-	u := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/api/term/ws?" + url.Values{"t": {ticket}, "cols": {"100"}, "rows": {"30"}}.Encode()
+	u := "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/api/term/ws?" + url.Values{"cols": {"100"}, "rows": {"30"}}.Encode()
 	h := http.Header{}
 	h.Set("Cookie", sessionCookie+"="+e.sess)
 	if origin != "" {
 		h.Set("Origin", origin)
 	}
-	return websocket.DefaultDialer.Dial(u, h)
+	d := websocket.Dialer{Subprotocols: []string{termSubproto, "t." + ticket}}
+	return d.Dial(u, h)
 }
 
 // readUntil 读终端输出直到出现 want（或控制消息 ctl）。
@@ -128,26 +129,26 @@ func TestTermTicketSingleUseExpiryAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.consume(tk, "sessB"); ok {
+	if _, ok := h.consume(tk, "sessB", "1.2.3.4"); ok {
 		t.Fatal("别的会话不能用这张票据")
 	}
-	if _, ok := h.consume(tk, "sessA"); ok {
+	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
 		t.Fatal("会话不符后票据应已作废")
 	}
 	tk, _ = h.issue("local", "sessA", "1.2.3.4")
-	got, ok := h.consume(tk, "sessA")
+	got, ok := h.consume(tk, "sessA", "1.2.3.4")
 	if !ok || got.server != "local" || got.ip != "1.2.3.4" {
 		t.Fatalf("票据应可用一次: %+v %v", got, ok)
 	}
-	if _, ok := h.consume(tk, "sessA"); ok {
+	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
 		t.Fatal("票据只能用一次")
 	}
 	tk, _ = h.issue("local", "sessA", "")
 	now = now.Add(termTicketTTL + time.Second)
-	if _, ok := h.consume(tk, "sessA"); ok {
+	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
 		t.Fatal("过期票据应无效")
 	}
-	if _, ok := h.consume("", "sessA"); ok {
+	if _, ok := h.consume("", "sessA", "1.2.3.4"); ok {
 		t.Fatal("空票据无效")
 	}
 }
@@ -366,8 +367,13 @@ func TestTermLimitViaHandler(t *testing.T) {
 // 主面板 → 子机：WebSocket 走钉住证书的 mTLS；子机开关关着就拒绝。
 func TestTermRemoteOverMTLS(t *testing.T) {
 	adir, _, port := startTestAgent(t, echoAPI())
+	// v1.7.1：新 init 默认关终端，只能在子机上开
+	if agentMain([]string{"terminal", "on", "--dir", adir}) != 0 {
+		t.Fatal("开终端失败")
+	}
 	store := mustStore(t)
-	ent, err := store.pairWith(context.Background(), testConn(t, adir, port), "东京")
+	entR, err := store.pairWith(context.Background(), testConn(t, adir, port), "东京")
+	ent := entR.Entry
 	if err != nil {
 		t.Fatal(err)
 	}
