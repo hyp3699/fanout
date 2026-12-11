@@ -19,6 +19,7 @@ import (
 var version = "dev"
 
 func main() {
+	applyRuntimeLimits()
 	// fanout agent …：子机命令，见 agent.go
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(agentMain(os.Args[2:]))

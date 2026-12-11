@@ -367,9 +367,8 @@ func quickSyncWatchdog() {
 		}
 	}
 	if any {
-		if !pathExists(filepath.Join(lp.QuickUnitDir, "cf-quick-watchdog.timer")) {
-			quickInstallWatchdog()
-		}
+		// v1.7.2：每次都对一遍（内容没变不落盘、不 daemon-reload），老安装也能拿到新版守护脚本
+		quickInstallWatchdog()
 		_, _ = adminExec("systemctl", "enable", "--now", "cf-quick-watchdog.timer")
 	} else {
 		_, _ = adminExec("systemctl", "disable", "--now", "cf-quick-watchdog.timer")
@@ -426,12 +425,25 @@ for unit in /etc/systemd/system/cf-quick-*.service; do
         *) rm -f "$fail_file" ;;
     esac
 done
-[ -f "${QT_DIR}/watchdog.log" ] && tail -n 200 "${QT_DIR}/watchdog.log" > "${QT_DIR}/watchdog.log.tmp" && mv -f "${QT_DIR}/watchdog.log.tmp" "${QT_DIR}/watchdog.log"
+# 超过 400 行才截到 200 行（以前每 2 分钟无条件重写一遍日志文件）
+if [ -f "${QT_DIR}/watchdog.log" ] && [ "$(wc -l < "${QT_DIR}/watchdog.log")" -gt 400 ]; then
+    tail -n 200 "${QT_DIR}/watchdog.log" > "${QT_DIR}/watchdog.log.tmp" && mv -f "${QT_DIR}/watchdog.log.tmp" "${QT_DIR}/watchdog.log"
+fi
 `, lp.QuickDir)
-	_ = writeFileAtomic(filepath.Join(lp.QuickDir, "watchdog.sh"), []byte(script), 0755)
-	unit := fmt.Sprintf("[Unit]\nDescription=Cloudflare Quick Tunnel Watchdog\n\n[Service]\nType=oneshot\nExecStart=%s/watchdog.sh\n",
+	changed := false
+	put := func(path string, body []byte, mode os.FileMode) {
+		if sameFileContent(path, body, mode) {
+			return
+		}
+		if writeFileAtomic(path, body, mode) == nil {
+			changed = true
+		}
+	}
+	put(filepath.Join(lp.QuickDir, "watchdog.sh"), []byte(script), 0755)
+	// LogLevelMax=notice：每 2 分钟一次的 Starting/Finished 不进 journald（小内存机器上 journald 很占内存）
+	unit := fmt.Sprintf("[Unit]\nDescription=Cloudflare Quick Tunnel Watchdog\n\n[Service]\nType=oneshot\nExecStart=%s/watchdog.sh\nLogLevelMax=notice\n",
 		lp.QuickDir)
-	_ = writeFileAtomic(filepath.Join(lp.QuickUnitDir, "cf-quick-watchdog.service"), []byte(unit), 0644)
+	put(filepath.Join(lp.QuickUnitDir, "cf-quick-watchdog.service"), []byte(unit), 0644)
 	timer := `[Unit]
 Description=Cloudflare Quick Tunnel Watchdog Timer
 
@@ -443,8 +455,10 @@ AccuracySec=30s
 [Install]
 WantedBy=timers.target
 `
-	_ = writeFileAtomic(filepath.Join(lp.QuickUnitDir, "cf-quick-watchdog.timer"), []byte(timer), 0644)
-	_, _ = adminExec("systemctl", "daemon-reload")
+	put(filepath.Join(lp.QuickUnitDir, "cf-quick-watchdog.timer"), []byte(timer), 0644)
+	if changed {
+		_, _ = adminExec("systemctl", "daemon-reload")
+	}
 }
 
 // quickStartWait 是 quickStart 等 cloudflared 分配域名的最长等待（默认 45 秒）。

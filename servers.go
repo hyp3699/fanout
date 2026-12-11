@@ -800,11 +800,24 @@ func (s *serverStore) checkAll() {
 	wg.Wait()
 }
 
-// heartbeat 后台每 10 秒探一轮。
+// heartbeat 后台探活：有人开着网页每 10 秒一轮，没人看时 60 秒一轮；
+// 网页重新打开时立即补一轮（v1.7.2）。
 func (s *serverStore) heartbeat() {
 	for {
 		s.checkAll()
-		time.Sleep(heartbeatInterval)
+		last := time.Now()
+		for {
+			wait := nextHeartbeatInterval() - time.Since(last)
+			if wait <= 0 {
+				break
+			}
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-uiWake: // 网页刚打开：间隔缩回 10 秒，离上一轮已超过就马上探
+				t.Stop()
+			}
+		}
 	}
 }
 

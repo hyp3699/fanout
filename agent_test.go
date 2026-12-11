@@ -43,10 +43,27 @@ func startTestAgent(t *testing.T, api http.Handler) (dir string, a *agentServer,
 // trackHandlers 关服务时等还在跑的处理函数结束（srv.Close 不等它们），
 // 免得它们跨到下一个测试里读被还原的全局变量。
 func trackHandlers(t *testing.T, h http.Handler) http.Handler {
-	var wg sync.WaitGroup
-	t.Cleanup(wg.Wait)
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		closed bool
+	)
+	// 关门后再进来的请求直接拒（Add 与 Wait 并发是数据竞争）
+	t.Cleanup(func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+		wg.Wait()
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if closed {
+			mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		wg.Add(1)
+		mu.Unlock()
 		defer wg.Done()
 		h.ServeHTTP(w, r)
 	})

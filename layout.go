@@ -302,6 +302,10 @@ func validPort(p int) bool { return p >= 1 && p <= 65535 }
 // 两个并发写同一文件会撞同一个临时文件，一方 rename 走后另一方报
 // "no such file or directory"，还可能互相截断内容。
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	// v1.7.2：内容和权限都没变就不写（后台每分钟刷订阅文件、状态文件，省掉无谓落盘）
+	if sameFileContent(path, data, mode) {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}

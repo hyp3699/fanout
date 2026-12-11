@@ -166,6 +166,7 @@ func handleSystemService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := controlService(unit, body.Action)
+	invalidateServiceCaches()
 	recordOp("服务操作", unit+" "+body.Action, err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))

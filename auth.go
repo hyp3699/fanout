@@ -573,6 +573,7 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 			return
 		}
 		if c, err := r.Cookie(sessionCookie); err == nil && a.valid(c.Value) {
+			markUIActive() // 有人开着网页：心跳恢复 10 秒
 			next.ServeHTTP(w, r.WithContext(withSession(r.Context(), c.Value)))
 			return
 		}

@@ -82,10 +82,20 @@ func unitActive(unit string) bool {
 func firewallBrief() svcBrief {
 	for _, u := range []string{"firewalld", "ufw"} {
 		if unitInstalledFn(u) {
-			return svcBrief{Name: u, Running: unitActiveFn(u)}
+			return svcBrief{Name: u, Running: unitActiveCached(u)}
 		}
 	}
-	return svcBrief{Name: "nftables", Running: unitActiveFn("nftables")}
+	return svcBrief{Name: "nftables", Running: unitActiveCached("nftables")}
+}
+
+// singboxRunningBrief 卡片上的 sing-box 运行状态：只要 is-active（缓存），
+// 不走 probeService（那个还要 is-enabled / show ×2，共 5 次 exec）。
+func singboxRunningBrief() bool {
+	unit := singbox.Service
+	if unit == "" || unit == "none" {
+		return singboxHostedByFanout()
+	}
+	return unitActiveCached(unit)
 }
 
 func collectAgentInfo() agentInfo {
@@ -93,20 +103,25 @@ func collectAgentInfo() agentInfo {
 	term := termEnabledHere()
 	in.Terminal = &term
 	in.Hostname, _ = os.Hostname()
-	if out, err := adminExec(panelPaths().Bin, "version"); err == nil {
+	// v1.7.2：版本按二进制缓存（换内核后大小/时间变了才重跑），不再每次心跳 exec 一百多 MB 的 sing-box
+	in.SingboxVersion = singboxVersionCached(panelPaths().Bin, func() string {
+		out, err := adminExec(panelPaths().Bin, "version")
+		if err != nil {
+			return ""
+		}
 		for _, line := range strings.Split(out, "\n") {
 			if strings.HasPrefix(line, "sing-box version") {
-				in.SingboxVersion = strings.TrimSpace(strings.TrimPrefix(line, "sing-box version"))
-				break
+				return strings.TrimSpace(strings.TrimPrefix(line, "sing-box version"))
 			}
 		}
-	}
-	in.SingboxRunning = probeService(singbox.Service, "sing-box").Active
+		return ""
+	})
+	in.SingboxRunning = singboxRunningBrief()
 	panelUp := panelAliveHere()
 	in.PanelDown = !panelUp
 	in.Services = []svcBrief{
 		{Name: "sing-box", Running: in.SingboxRunning},
-		{Name: "nginx", Running: unitActiveFn("nginx")},
+		{Name: "nginx", Running: unitActiveCached("nginx")},
 		{Name: "fanout", Running: panelUp},
 		firewallBrief(),
 	}

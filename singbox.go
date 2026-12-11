@@ -266,7 +266,10 @@ func detectService(name string) string {
 		return ""
 	}
 	if _, err := exec.LookPath("systemctl"); err == nil {
-		if err := cmdRun(exec.Command("systemctl", "cat", name+".service")); err == nil {
+		// v1.7.2：单元文件在标准目录里就不 fork systemctl cat（心跳里每个服务都要问一遍）
+		if systemdUnitExists(name, func() bool {
+			return cmdRun(exec.Command("systemctl", "cat", name+".service")) == nil
+		}) {
 			return "systemd"
 		}
 	}

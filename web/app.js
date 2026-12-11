@@ -1011,4 +1011,6 @@ $('#setSave').onclick = async e => {
 };
 
 poll();
-setInterval(poll, 3000);
+// v1.7.2：标签页切到后台就不轮询（省面板 CPU）；切回来立刻刷新一次
+setInterval(() => { if(!document.hidden) poll(); }, 3000);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) poll(); });

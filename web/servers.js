@@ -313,5 +313,6 @@ function initServers(){
   if(sel) sel.onchange = () => srvSwitch(sel.value);
   renderSrvSwitch();
   loadServers();
-  setInterval(loadServers, 10000);
+  setInterval(() => { if(!document.hidden) loadServers(); }, 10000);
+  document.addEventListener('visibilitychange', () => { if(!document.hidden) loadServers(); });
 }

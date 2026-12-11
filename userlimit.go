@@ -255,10 +255,15 @@ func trafficReady() bool {
 		return false
 	}
 	if hasCmd("systemctl") {
-		return exec.Command("systemctl", "cat", umTrafficService+".service").Run() == nil
+		return systemdUnitExists(umTrafficService, func() bool {
+			return exec.Command("systemctl", "cat", umTrafficService+".service").Run() == nil
+		})
 	}
 	return true
 }
+
+// trafficEnsureGate /api/users 每 3 秒被网页轮询一次：拉起统计服务的检查一分钟做一次就够。
+var trafficEnsureGate rateGate
 
 // ensureTrafficService 统计服务没在跑就拉起来：它停着流量限制就不会生效。
 func ensureTrafficService() {
@@ -702,7 +707,7 @@ func setUserTraffic(name, input, period string) error {
 // ---- HTTP ----
 
 func apiUsers(w http.ResponseWriter, r *http.Request) {
-	if trafficReady() {
+	if trafficEnsureGate.allow(time.Minute) && trafficReady() {
 		ensureTrafficService()
 	}
 	writeJSON(w, http.StatusOK, listUsers())
