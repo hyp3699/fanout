@@ -131,6 +131,18 @@ func main() {
 	registerServerRoutes(mux, store)
 	go store.heartbeat()
 
+	// 网页终端（本机开关在工作目录，见 term.go）与跨 VPS 用户（见 xusers.go）
+	termEnabledHere = func() bool { return termLocalOn(*workDir) }
+	registerTermRoutes(mux, newTermHub(*workDir, auth, store))
+	registerVendorRoutes(mux)
+	xm, err := newXUserMgr(*workDir, store)
+	if err != nil {
+		log.Fatal(err)
+	}
+	xusers = xm
+	registerXUserRoutes(mux, xm)
+	go xm.loop()
+
 	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux)))))
 	registerSettingsRoutes(mux, auth, srv)
 
@@ -153,6 +165,10 @@ func main() {
 			log.Printf("反代密钥头写入失败: %v", err)
 		}
 		ensureSubTokenHeaders()
+		// v1.7.0 网页终端：面板反代要放行 WebSocket 升级
+		if err := ensurePanelWebSocket(); err != nil {
+			log.Printf("面板反代 WebSocket 配置写入失败: %v", err)
+		}
 		log.Printf("正在拉取节点列表...")
 		if n, err := mgr.RefreshNodes(); err != nil {
 			log.Printf("拉取失败（可在 Web 界面重试）: %v", err)
@@ -237,6 +253,11 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 
 	// 心跳：主面板看本机、子机都用它
 	mux.HandleFunc("/api/agent/info", handleAgentInfo)
+
+	// 跨 VPS 用户：每台 VPS 上的那一半（主面板经 mTLS 调，见 xuser_agent.go）
+	mux.HandleFunc("/api/xuser/nodes", handleXUserNodes)
+	mux.HandleFunc("/api/xuser/apply", handleXUserApply)
+	mux.HandleFunc("/api/xuser/status", handleXUserStatus)
 
 	// 网页面板扩展：入站读写、订阅用户、Nginx、证书、Cloudflare、系统
 	// （全部走同一个鉴权中间件，见 registerAdminAPI）

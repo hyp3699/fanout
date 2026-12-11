@@ -26,6 +26,12 @@ var adminJS string
 //go:embed web/servers.js
 var serversJS string
 
+//go:embed web/term.js
+var termJS string
+
+//go:embed web/xusers.js
+var xusersJS string
+
 // indexHTML 是拼好的页面。{{CSS}} / {{JS}} 在启动时换掉。
 var indexHTML = strings.NewReplacer(
 	"{{CSS}}", appCSS,
@@ -33,6 +39,8 @@ var indexHTML = strings.NewReplacer(
 	"{{JS}}", appJS,
 	"{{JS2}}", adminJS,
 	"{{JS3}}", serversJS,
+	"{{JS4}}", termJS,
+	"{{JS5}}", xusersJS,
 ).Replace(indexTemplate)
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +70,9 @@ const indexTemplate = `<!DOCTYPE html>
   <span class="spacer"></span>
   <button class="icon srvbtn" id="srvBtn" title="VPS">
     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/></svg><span>VPS</span>
+  </button>
+  <button class="icon" id="termBtn" title="终端">
+    <svg viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
   </button>
   <button class="icon" id="logoutBtn" title="退出登录">
     <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
@@ -822,7 +833,7 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="modal" id="subadd">
   <div class="sheet">
     <div class="head">
-      <h2>添加用户</h2>
+      <h2 id="saTitle">添加用户</h2>
       <span class="spacer"></span>
       <button class="icon" data-close="subadd" title="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -831,7 +842,7 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="body">
       <label class="field"><span>用户名（留空自动 test-user-N）</span>
         <input id="saName" type="text" placeholder="test-user-1" spellcheck="false"></label>
-      <label class="field"><span>UUID（留空随机生成）</span>
+      <label class="field" id="saUUIDRow"><span>UUID（留空随机生成）</span>
         <input id="saUUID" type="text" placeholder="留空即可" spellcheck="false"></label>
       <div class="field"><span>挂到哪些入站</span>
         <div class="checklist" id="saFiles"></div></div>
@@ -1121,10 +1132,49 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="termauth">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="taTitle">终端</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="termauth" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>面板口令</span><input id="taPw" type="password" autocomplete="current-password"></label>
+      <label class="field" id="taCodeRow" hidden><span>两步验证码</span><input id="taCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="termauth">取消</button>
+      <button class="primary" id="taGo">打开</button>
+    </div>
+  </div>
+</div>
+
+<div class="termview" id="termView" hidden>
+  <div class="termbar">
+    <strong id="tvName"></strong>
+    <span class="dim" id="tvState"></span>
+    <span class="spacer"></span>
+    <button class="icon" id="tvClose" title="关闭">
+      <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
+  </div>
+  <div class="termbox" id="termBox"></div>
+  <div class="termkeys">
+    <button data-tk="esc">Esc</button><button data-tk="tab">Tab</button><button data-tk="ctrlc">^C</button><button data-tk="ctrld">^D</button>
+    <button data-tk="up">↑</button><button data-tk="down">↓</button><button data-tk="left">←</button><button data-tk="right">→</button>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script nonce="{{NONCE}}">{{JS}}</script>
 <script nonce="{{NONCE}}">{{JS3}}</script>
+<script nonce="{{NONCE}}">{{JS4}}</script>
+<script nonce="{{NONCE}}">{{JS5}}</script>
 <script nonce="{{NONCE}}">{{JS2}}</script>
 </body>
 </html>`

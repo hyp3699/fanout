@@ -518,6 +518,11 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 	if src == "" {
 		return true
 	}
+	return a.originIsHost(r, src)
+}
+
+// originIsHost 来源（Origin/Referer）的主机名是不是本站。
+func (a *Auth) originIsHost(r *http.Request, src string) bool {
 	u, err := url.Parse(src)
 	if err != nil || u.Host == "" {
 		return false

@@ -370,7 +370,7 @@ func refreshUserSubs() error {
 			continue
 		}
 		name := e.Name()
-		if !validUserName(name) {
+		if !validUserName(name) || isXUserDir(name) { // 跨 VPS 用户的链接由 xusers.go 合并写
 			continue
 		}
 		dir := filepath.Join(lp.URLDir, name)

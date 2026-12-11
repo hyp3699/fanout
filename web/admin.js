@@ -1931,6 +1931,12 @@ function fillCertSelect(sel, includeSelf){
 }
 
 async function openSubAdd(){
+  // 有子机且在本机：按 VPS 分组选入站（xusers.js）
+  if(typeof xMulti === 'function' && xMulti()) return xOpenForm('');
+  if(typeof xForm !== 'undefined') xForm = {on: false, edit: ''};
+  $('#saTitle').textContent = '添加用户';
+  $('#saName').disabled = false;
+  $('#saUUIDRow').hidden = false;
   $('#saName').value = '';
   $('#saUUID').value = '';
   const nodes = (nodesState.nodes || []);
@@ -1946,7 +1952,12 @@ async function openSubAdd(){
   const go = $('#saGo'); go.disabled = false; go.textContent = '创建';
   $('#saSite').hidden = true;
   openModal('subadd');
-  if(subsState.sub_ready === false){
+  if(subsState.sub_ready === false) await openSubAddSite();
+}
+
+// 还没有订阅主站：表单里多出订阅域名 / 前缀 / 端口
+async function openSubAddSite(){
+  {
     let certs = infraState.certs || [];
     if(!certs.length){ try{ const c = await api('/api/certs'); certs = infraState.certs = c.certs || []; }catch(e){} }
     const wild = c => c.domain.startsWith('*.') || (c.dns_names || []).includes('*.' + c.domain);
@@ -1975,6 +1986,7 @@ async function loadSubs(quiet){
     const d = await api('/api/subs');
     if(d.error){ if(!quiet) toast(d.error, true); return; }
     subsState = d;
+    if(typeof loadXUsers === 'function') await loadXUsers();
     renderSubs();
   }catch(e){ if(!quiet) toast('读取用户失败', true); }
 }
@@ -1982,12 +1994,13 @@ async function loadSubs(quiet){
 function renderSubs(){
   const box = $('#subs');
   const list = subsState.subs || [];
-  $('#scount').textContent = list.length + ' 个';
-  if(!list.length){
+  const xs = (typeof xState !== 'undefined' && srvCur === 'local') ? (xState.users || []) : [];
+  $('#scount').textContent = (list.length + xs.length) + ' 个';
+  if(!list.length && !xs.length){
     box.innerHTML = '<div class="empty small">还没有订阅用户。</div>';
     return;
   }
-  box.innerHTML = list.map(s => {
+  box.innerHTML = (xs.length ? xUsersHTML() : '') + list.map(s => {
     const chips = (s.protocols || []).map(p => '<span class="badge">' + esc(p) + '</span>').join('');
     const traf = s.limit_on && s.limit_bytes
       ? ('已用 ' + fmtBytes(s.traffic_used) + ' / ' + fmtBytes(s.limit_bytes))
@@ -2076,10 +2089,12 @@ document.addEventListener('click', async e => {
   loadNodes(true);
 });
 
-async function submitSubAdd(){
+async function submitSubAdd(only){
+  if(typeof xForm !== 'undefined' && xForm.on) return xSubmit();
   const go = $('#saGo');
   if(go.disabled) return;
-  const files = Array.from(document.querySelectorAll('#saFiles input:checked')).map(i => i.value);
+  const files = Array.isArray(only) ? only
+    : Array.from(document.querySelectorAll('#saFiles input:checked')).map(i => i.value);
   if(!files.length) return toast('至少选一个入站', true);
   const body = {name: $('#saName').value.trim(), uuid: $('#saUUID').value.trim(), files};
   if(!$('#saSite').hidden){
@@ -3366,6 +3381,7 @@ function initAdmin(){
   // v1.5.33：顶部 CF 按钮（设置齿轮左边），打开 Cloudflare 管理弹窗。
   $('#cfBtn').onclick = openCFManage;
   if(typeof initServers === 'function') initServers();
+  if(typeof initTerm === 'function') initTerm();
 }
 
 let adminInited = false;

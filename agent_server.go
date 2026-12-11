@@ -152,7 +152,9 @@ func panelOnlyPath(p string) bool {
 	switch {
 	case p == "/login", p == "/logout",
 		p == "/api/settings", strings.HasPrefix(p, "/api/settings/"),
-		p == "/api/servers", strings.HasPrefix(p, "/api/servers/"):
+		p == "/api/servers", strings.HasPrefix(p, "/api/servers/"),
+		p == "/api/xusers", strings.HasPrefix(p, "/api/xusers/"),
+		p == "/api/term", strings.HasPrefix(p, "/api/term/"):
 		return true
 	case strings.HasPrefix(p, "/api/agent/") && p != "/api/agent/info":
 		return true
@@ -203,6 +205,10 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, ok := cleanAPIPath(r.URL.Path)
+	if ok && p == "/api/agent/term" {
+		a.handleTerm(w, r)
+		return
+	}
 	if !ok || panelOnlyPath(p) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "子机不支持此操作"})
 		return
@@ -418,6 +424,10 @@ func agentRun(workDir string, o agentRunOpts) error {
 		cleanup = func() {}
 	}
 	agentModeName = mode
+	termEnabledHere = func() bool {
+		st, err := loadAgentState(workDir)
+		return err == nil && st.terminalOn()
+	}
 	a, err := newAgentServer(workDir, api)
 	if err != nil {
 		return err

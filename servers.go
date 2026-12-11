@@ -166,13 +166,30 @@ func (s *serverStore) clientCert() (tls.Certificate, error) {
 
 var errFPMismatch = errors.New("子机证书指纹不符")
 
-// newAgentClient 只认连接串里那张证书（不走 CA），只用 TLS 1.3，不跟随跳转，不走环境代理。
+// agentTLSConfig 只认连接串里那张证书（不走 CA），只用 TLS 1.3，带主面板客户端证书。
+func agentTLSConfig(e serverEntry, cert tls.Certificate) *tls.Config {
+	want := strings.ToLower(e.FP)
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		MaxVersion:         tls.VersionTLS13,
+		Certificates:       []tls.Certificate{cert},
+		InsecureSkipVerify: true, // 自签证书，由 VerifyConnection 按指纹钉住
+		ServerName:         "fanout-agent",
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 || !eqFP(certFP(cs.PeerCertificates[0].Raw), want) {
+				return errFPMismatch
+			}
+			return nil
+		},
+	}
+}
+
+// newAgentClient 钉住证书的 mTLS 客户端，不跟随跳转，不走环境代理。
 func (s *serverStore) newAgentClient(e serverEntry) (*http.Client, error) {
 	cert, err := s.clientCert()
 	if err != nil {
 		return nil, fmt.Errorf("主面板证书不可用: %w", err)
 	}
-	want := strings.ToLower(e.FP)
 	tr := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -181,19 +198,7 @@ func (s *serverStore) newAgentClient(e serverEntry) (*http.Client, error) {
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       90 * time.Second,
 		ForceAttemptHTTP2:     false,
-		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS13,
-			MaxVersion:         tls.VersionTLS13,
-			Certificates:       []tls.Certificate{cert},
-			InsecureSkipVerify: true, // 自签证书，由 VerifyConnection 按指纹钉住
-			ServerName:         "fanout-agent",
-			VerifyConnection: func(cs tls.ConnectionState) error {
-				if len(cs.PeerCertificates) == 0 || !eqFP(certFP(cs.PeerCertificates[0].Raw), want) {
-					return errFPMismatch
-				}
-				return nil
-			},
-		},
+		TLSClientConfig:       agentTLSConfig(e, cert),
 	}
 	return &http.Client{
 		Transport:     tr,
@@ -224,6 +229,80 @@ func (s *serverStore) get(id string) (serverEntry, bool) {
 		}
 	}
 	return serverEntry{}, false
+}
+
+// statusOf 最近一次心跳结果。
+func (s *serverStore) statusOf(id string) serverStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if id == "local" {
+		return s.local
+	}
+	return s.status[id]
+}
+
+// agentJSON 向子机发一个 JSON 请求（主面板自己用，不经浏览器）。
+func (s *serverStore) agentJSON(ctx context.Context, e serverEntry, method, p string, in, out any) error {
+	c, err := s.client(e)
+	if err != nil {
+		return err
+	}
+	var body io.Reader
+	if in != nil {
+		b, _ := json.Marshal(in)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+e.addr()+p, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return errors.New(describeAgentErr(err))
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return errAgentOld
+	case http.StatusUnauthorized:
+		return errors.New("子机拒绝访问")
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, agentMaxResp))
+	if err != nil {
+		return errors.New("读取失败")
+	}
+	var eb struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &eb) == nil && eb.Error != "" {
+		return errors.New(eb.Error)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return errors.New("子机返回格式不对")
+		}
+	}
+	return nil
+}
+
+var errAgentOld = errors.New("子机版本过旧，先升级")
+
+// setLocalTerminal 本机终端开关改了，状态缓存立刻跟上（不等下一次心跳）。
+func (s *serverStore) setLocalTerminal(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.local.Info != nil {
+		in := *s.local.Info
+		in.Terminal = &on
+		s.local.Info = &in
+	}
 }
 
 func (s *serverStore) entries() []serverEntry {

@@ -55,7 +55,7 @@ func listSubscribers() []subscriber {
 			continue
 		}
 		name := e.Name()
-		if !validUserName(name) {
+		if !validUserName(name) || isXUserDir(name) { // 跨 VPS 用户另列，见 xusers.go
 			continue
 		}
 		dir := filepath.Join(lp.URLDir, name)
@@ -753,6 +753,9 @@ func deleteSubscriber(name string, preserveData bool) error {
 	}
 	if !pathExists(filepath.Join(lp.URLDir, name)) {
 		return fmt.Errorf("没有用户 %s", name)
+	}
+	if isXUserDir(name) {
+		return fmt.Errorf("%s 是跨 VPS 用户", name)
 	}
 	// 1. 从所有入站里摘掉
 	entries, err := os.ReadDir(lp.ConfDir)

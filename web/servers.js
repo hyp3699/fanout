@@ -24,12 +24,17 @@ function srvInfoLine(s){
   return esc(i.hostname || '') + ' · fanout ' + esc(i.version || '?')
     + ' · sing-box ' + (i.singbox_running ? '<span class="ok">运行</span>' : '<span class="bad">停止</span>')
     + (i.singbox_version ? ' ' + esc(i.singbox_version) : '')
-    + ' · CPU ' + esc(i.cpu) + '% · 内存 ' + esc(i.mem) + '% · ' + esc(fmtUptime(i.uptime));
+    + ' · CPU ' + esc(i.cpu) + '% · 内存 ' + esc(i.mem) + '% · ' + esc(fmtUptime(i.uptime))
+    + (i.terminal === false ? ' · 终端关' : '');
 }
 
 function srvRowHTML(s){
   const local = s.id === 'local';
-  const acts = local ? '' : '<div class="acts">'
+  const termOn = !!(s.info && s.info.terminal);
+  const termBtn = s.online && termOn ? '<button data-term="' + esc(s.id) + '">终端</button>' : '';
+  const acts = local
+    ? '<div class="acts">' + termBtn + '<button data-termlocal="' + (termOn ? '0' : '1') + '">' + (termOn ? '关闭终端' : '开启终端') + '</button></div>'
+    : '<div class="acts">' + termBtn
     + '<button data-srvren="' + esc(s.id) + '">改名</button>'
     + '<button data-srvtest="' + esc(s.id) + '">测试</button>'
     + '<button class="danger" data-srvdel="' + esc(s.id) + '">删除</button></div>';
@@ -129,7 +134,18 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   if((b = t.closest('[data-srvren]'))) srvRename(b.dataset.srvren);
   else if((b = t.closest('[data-srvtest]'))) srvTest(b.dataset.srvtest);
   else if((b = t.closest('[data-srvdel]'))) srvDelete(b.dataset.srvdel);
+  else if((b = t.closest('[data-term]'))){ closeModal('srvbox'); openTermAuth(b.dataset.term); }
+  else if((b = t.closest('[data-termlocal]'))) srvTermLocal(b.dataset.termlocal === '1');
 });
+
+async function srvTermLocal(on){
+  if(!on || await confirmBox('开启本机网页终端？')){
+    const d = await postJSON('/api/term/local', {on}, 'local');
+    if(d.error) return toast(d.error, true);
+    toast(on ? '终端已开启' : '终端已关闭');
+    loadServers();
+  }
+}
 
 // ---- 添加入站：多选 VPS ----
 

@@ -95,6 +95,8 @@ function load(path) {
 
 load('web/app.js');
 load('web/servers.js');
+load('web/term.js');
+load('web/xusers.js');
 load('web/admin.js');
 
 function assert(cond, msg) {
@@ -1794,4 +1796,144 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(hdr && hdr['X-Fanout-Server'] === 'ab12', '切换后 api() 带当前 VPS');
   ctx.fetch = realFetch;
   ctx.srvSwitch('local');
+}
+
+// ---- v1.7.0 网页终端 ----
+{
+  assert(webGo.includes('id="termBtn"') && webGo.includes('id="termauth"') && webGo.includes('id="termView"'), '页面有终端按钮、验证弹窗和全屏终端');
+  assert(webGo.includes('{{JS4}}') && webGo.includes('{{JS5}}'), '终端与跨 VPS 用户脚本内联进页面');
+  assert(!/https?:\/\/[^"']*xterm/.test(webGo + fs.readFileSync('web/term.js', 'utf8')), 'xterm 不走 CDN');
+  assert(fs.existsSync('web/vendor/xterm.js') && fs.existsSync('web/vendor/addon-fit.js') && fs.existsSync('web/vendor/xterm.css'), 'xterm 与 fit 插件已内置');
+  // WS 地址：同源、跟随 https → wss，带票据和尺寸
+  ctx.location.href = 'https://panel.example.com/abc123/';
+  const u = new URL(ctx.termWSURL('tk1', 100, 30));
+  assert(u.protocol === 'wss:' && u.host === 'panel.example.com' && u.pathname === '/abc123/api/term/ws', 'WS 地址同源且走 wss：' + u);
+  assert(u.searchParams.get('t') === 'tk1' && u.searchParams.get('cols') === '100' && u.searchParams.get('rows') === '30', 'WS 地址带票据与尺寸');
+  ctx.location.href = 'http://127.0.0.1:8899/x/#frag';
+  assert(ctx.termWSURL('a', 80, 24).startsWith('ws://127.0.0.1:8899/x/api/term/ws?'), 'http 下走 ws');
+  // 控制消息
+  assert(ctx.termCtlMsg('{"t":"idle"}') === '空闲超时', '空闲断开提示');
+  assert(ctx.termCtlMsg('{"t":"exit"}') === '已退出', '退出提示');
+  assert(ctx.termCtlMsg('{"t":"error","msg":"东京：终端已关闭"}') === '东京：终端已关闭', '错误原样显示');
+  assert(ctx.termCtlMsg('garbage') === '' && ctx.termCtlMsg('{"t":"x"}') === '', '不认识的消息忽略');
+  // 打开验证弹窗：标题是当前 VPS，开了两步验证就显示验证码
+  ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true, info: {terminal: true}}];
+  const realFetch = ctx.fetch;
+  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'login?q=totp' ? {totp: true} : {})});
+  await ctx.openTermAuth('ab12');
+  await flush(10);
+  assert(el('#taTitle').textContent === '终端 · 东京', '验证弹窗标题带 VPS 名');
+  assert(el('#termauth').classList.contains('open'), '打开验证弹窗');
+  assert(el('#taCodeRow').hidden === false, '开了两步验证显示验证码框');
+  // 没填口令不发请求
+  let posted = null;
+  ctx.fetch = async (url, opts) => { posted = {url, opts}; return {ok: false, status: 403, json: async () => ({error: '口令或验证码不对'})}; };
+  el('#taPw').value = '';
+  clearToast();
+  await ctx.termAuthGo();
+  assert(!posted && el('#toast').textContent === '填口令', '没口令不发请求');
+  // 口令错：提示、清空输入；请求发给本机面板（不带 X-Fanout-Server），带目标 VPS
+  el('#taPw').value = 'pw1'; el('#taCode').value = '123456';
+  await ctx.termAuthGo();
+  const body = JSON.parse(posted.opts.body);
+  assert(posted.url === 'api/term/ticket' && !(posted.opts.headers || {})['X-Fanout-Server'], '票据请求发给主面板');
+  assert(body.server === 'ab12' && body.password === 'pw1' && body.code === '123456', '票据请求带 VPS、口令、验证码');
+  assert(el('#toast').textContent === '口令或验证码不对', '口令错显示原因');
+  assert(el('#taPw').value === '' && el('#taCode').value === '', '提交后清空口令');
+  assert(el('#taGo').disabled === false, '按钮恢复可用');
+  ctx.fetch = realFetch;
+  // VPS 弹窗：终端按钮与本机开关
+  const localRow = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info: {terminal: true}});
+  assert(localRow.includes('data-term="local"') && localRow.includes('data-termlocal="0"') && localRow.includes('关闭终端'), '本机行有终端按钮和关闭开关');
+  const localOff = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info: {terminal: false}});
+  assert(!localOff.includes('data-term="local"') && localOff.includes('开启终端'), '本机终端关着：不给终端按钮，给开启');
+  const remoteOff = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: {terminal: false, cpu: 1, mem: 2}});
+  assert(!remoteOff.includes('data-term=') && !remoteOff.includes('data-termlocal') && remoteOff.includes('终端关'), '子机终端关着：只显示状态，面板不能开');
+  const remoteOn = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: {terminal: true}});
+  assert(remoteOn.includes('data-term="ab12"'), '子机终端开着有终端按钮');
+  const offline = ctx.srvRowHTML({id: 'ab12', name: '东京', online: false, info: {terminal: true}});
+  assert(!offline.includes('data-term="ab12"'), '离线不给终端按钮');
+}
+
+// ---- v1.7.0 跨 VPS 用户 ----
+{
+  ctx.srvCur = 'local';
+  ctx.srvList = [{id: 'local', name: '本机', online: true}];
+  assert(!ctx.xMulti(), '只有本机时不走多 VPS');
+  ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true}];
+  assert(ctx.xMulti(), '有子机且在本机时走多 VPS');
+  ctx.srvCur = 'ab12';
+  assert(!ctx.xMulti(), '切到子机时不走多 VPS');
+  ctx.srvCur = 'local';
+  // 表单：按 VPS 分组，已选的打勾，离线 VPS 上已选的保留
+  const servers = [
+    {id: 'local', name: '本机', online: true, nodes: [{file: 'vless-ws-1.json', tag: 'vless-ws-1', port: 443}]},
+    {id: 'ab12', name: '东<b>京', online: true, nodes: [{file: 'trojan-1.json', tag: 'trojan-1', port: 8443}]},
+    {id: 'cd34', name: '大阪', online: false, nodes: []},
+  ];
+  const h = ctx.xNodesHTML(servers, {'ab12|trojan-1.json': true, 'cd34|hysteria2-1.json': true});
+  assert(h.includes('<strong>本机</strong>') && h.includes('东&lt;b&gt;京') && h.includes('大阪'), '按 VPS 分组且转义');
+  assert(h.includes('value="ab12|trojan-1.json" checked'), '已选入站打勾');
+  assert(!h.includes('value="local|vless-ws-1.json" checked'), '没选的不打勾');
+  assert(h.includes('value="cd34|hysteria2-1.json" checked') && h.includes('离线'), '离线 VPS 上已选的入站保留');
+  // 取勾选
+  const realQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = (sel) => sel === '#saFiles input:checked'
+    ? [{value: 'local|vless-ws-1.json'}, {value: 'ab12|trojan-1.json'}] : [];
+  const picked = ctx.xPickedNodes();
+  assert(JSON.stringify(picked) === '[{"server":"local","file":"vless-ws-1.json"},{"server":"ab12","file":"trojan-1.json"}]', '取到 VPS + 入站');
+  // 提交：发到 /api/xusers/save（主面板），带分组节点
+  const realFetch = ctx.fetch;
+  let sent = [];
+  ctx.fetch = async (url, opts) => {
+    sent.push({url, opts});
+    if(url === 'api/xusers/save') return {ok: true, status: 200, json: async () => ({user: {name: 'alice'}, results: [{name: '本机', ok: true}, {name: '东京', ok: false, error: '离线'}]})};
+    return {ok: true, status: 200, json: async () => ({subs: [], users: []})};
+  };
+  vm.runInContext(`xForm = {on: true, edit: ''}`, ctx);
+  el('#saName').value = 'alice'; el('#saUUID').value = '';
+  el('#saGo').disabled = false; el('#saSite').hidden = true;
+  clearToast();
+  await ctx.submitSubAdd({type: 'click'});
+  await flush(10);
+  const save = sent.find(x => x.url === 'api/xusers/save');
+  assert(save && !(save.opts.headers || {})['X-Fanout-Server'], '跨 VPS 用户发给主面板');
+  const sb = JSON.parse(save.opts.body);
+  assert(sb.name === 'alice' && sb.nodes.length === 2 && sb.nodes[1].server === 'ab12' && sb.edit === false, '请求带用户名和分组入站');
+  assert(el('#toast').textContent.includes('待同步：东京'), '部分 VPS 失败提示待同步');
+  // 只勾本机：走原来的单机接口
+  sent = [];
+  ctx.document.querySelectorAll = (sel) => sel === '#saFiles input:checked' ? [{value: 'local|vless-ws-1.json'}] : [];
+  ctx.fetch = async (url, opts) => { sent.push({url, opts}); return {ok: true, status: 200, json: async () => (url === 'api/subs/add' ? {sub: {name: 'bob', links: []}} : {subs: [], users: []})}; };
+  vm.runInContext(`xForm = {on: true, edit: ''}`, ctx);
+  el('#saGo').disabled = false;
+  await ctx.submitSubAdd({type: 'click'});
+  await flush(10);
+  const single = sent.find(x => x.url === 'api/subs/add');
+  assert(single && JSON.stringify(JSON.parse(single.opts.body).files) === '["vless-ws-1.json"]', '只勾本机的新用户仍走单机接口');
+  assert(!sent.some(x => x.url === 'api/xusers/save'), '只勾本机不建跨 VPS 用户');
+  ctx.document.querySelectorAll = realQSA;
+  ctx.fetch = realFetch;
+  // 卡片
+  const card = ctx.xUserCardHTML({name: 'a<b>', sub_url: 'https://sub.example.com/x', used: 1073741824, limit_bytes: 2147483648, disabled: true,
+    links: ['vless://1', 'vless://2'], servers: [
+      {id: 'local', name: '本机', online: true, files: ['vless-ws-1.json']},
+      {id: 'ab12', name: '东京', online: false, stale: true, files: ['trojan-1.json']},
+      {id: 'cd34', name: '大阪', online: true, pending: true, error: '离线', files: ['h-1.json']}]});
+  assert(card.includes('a&lt;b&gt;') && card.includes('多 VPS') && card.includes('已停用'), '卡片：转义、多 VPS 标签、停用');
+  assert(card.includes('已用 1.00 GB / 2.00 GB') || card.includes('/ 2'), '卡片：合计用量与限额');
+  assert(card.includes('东京 · 1 缓存') && card.includes('大阪 · 1 待同步'), '卡片：各台状态（缓存 / 待同步）');
+  assert(card.includes('data-xact="edit"') && card.includes('data-xact="delete"') && card.includes('data-xact="reset"'), '卡片：编辑 / 删除 / 重置');
+  assert(!ctx.xUserCardHTML({name: 'n', used: 0, servers: [], links: []}).includes('data-xact="reset"'), '没用量不显示重置');
+  // 用户列表里跨 VPS 用户与单机用户一起列
+  vm.runInContext(`xState = {users: [{name: 'xu', used: 0, servers: [], links: []}]}`, ctx);
+  vm.runInContext(`subsState = {subs: [{name: 'solo', protocols: ['vless-ws-1'], links: []}]}`, ctx);
+  ctx.renderSubs();
+  assert(el('#subs').innerHTML.includes('data-xuser="xu"') && el('#subs').innerHTML.includes('data-sub="solo"'), '列表同时有跨 VPS 与单机用户');
+  assert(el('#scount').textContent === '2 个', '用户数含跨 VPS 用户');
+  ctx.srvCur = 'ab12';
+  ctx.renderSubs();
+  assert(!el('#subs').innerHTML.includes('data-xuser'), '切到子机时不列跨 VPS 用户');
+  ctx.srvCur = 'local';
+  assert(ctx.xResultsText([{name: 'A', ok: true}, {name: 'B', ok: false}]) === '待同步：B', '失败的 VPS 列为待同步');
 }

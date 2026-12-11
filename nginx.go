@@ -636,6 +636,65 @@ func ensurePanelProxyKey() error {
 	return nginxApply()
 }
 
+// ensurePanelWebSocket 给面板反代补 WebSocket 升级头（v1.7.0 网页终端要用）：
+// 每个指向面板的 proxy_pass 前加 Upgrade / Connection 头和 1 小时读超时。
+// 已有 Upgrade 头、或没配面板反代就不动；nginx -t 不过就还原。
+func ensurePanelWebSocket() error {
+	blob, err := os.ReadFile(panelNginxConf)
+	if err != nil || strings.Contains(string(blob), "$http_upgrade") {
+		return nil
+	}
+	var out []string
+	for _, ln := range strings.Split(string(blob), "\n") {
+		if reProxyLocal.MatchString(ln) {
+			indent := ln[:len(ln)-len(strings.TrimLeft(ln, " \t"))]
+			out = append(out, indent+"proxy_http_version 1.1;", indent+"proxy_set_header Upgrade $http_upgrade;",
+				indent+"proxy_set_header Connection $http_connection;", indent+"proxy_read_timeout 3600s;")
+		}
+		out = append(out, ln)
+	}
+	next := []byte(strings.Join(out, "\n"))
+	if bytes.Equal(next, blob) {
+		return nil
+	}
+	// 原来就有 proxy_http_version / proxy_read_timeout 的，去掉重复（nginx 不许同一指令写两次）
+	next = dedupeNginxDirectives(next, "proxy_http_version", "proxy_read_timeout")
+	if err := writeFileAtomic(panelNginxConf, next, 0644); err != nil {
+		return err
+	}
+	if err := nginxApply(); err != nil {
+		_ = writeFileAtomic(panelNginxConf, blob, 0644)
+		_ = nginxApply()
+		return err
+	}
+	return nil
+}
+
+// dedupeNginxDirectives 同一个块里同名指令只留第一条。
+func dedupeNginxDirectives(conf []byte, names ...string) []byte {
+	var out []string
+	seen := map[string]bool{}
+	for _, ln := range strings.Split(string(conf), "\n") {
+		t := strings.TrimSpace(ln)
+		if strings.HasSuffix(t, "{") || t == "}" {
+			seen = map[string]bool{}
+		}
+		dup := false
+		for _, n := range names {
+			if strings.HasPrefix(t, n+" ") {
+				if seen[n] {
+					dup = true
+				}
+				seen[n] = true
+			}
+		}
+		if !dup {
+			out = append(out, ln)
+		}
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
 // repointPanelNginx 改端口后把面板反代指向新端口并重载 nginx（没配反代就不动）。
 func repointPanelNginx(port int) error {
 	blob, err := os.ReadFile(panelNginxConf)

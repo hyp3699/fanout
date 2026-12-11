@@ -18,10 +18,14 @@ type agentInfo struct {
 	Mem            float64 `json:"mem"`
 	Uptime         int64   `json:"uptime"`
 	Mode           string  `json:"mode"`
+	// Terminal 网页终端开关（v1.7.0 起；老版本没有这个字段）
+	Terminal *bool `json:"terminal,omitempty"`
 }
 
 func collectAgentInfo() agentInfo {
 	in := agentInfo{Version: version, Mode: agentModeName}
+	term := termEnabledHere()
+	in.Terminal = &term
 	in.Hostname, _ = os.Hostname()
 	if out, err := adminExec(panelPaths().Bin, "version"); err == nil {
 		for _, line := range strings.Split(out, "\n") {

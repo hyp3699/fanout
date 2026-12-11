@@ -217,7 +217,7 @@ func restoreNodeLinksForMembers(n *node) {
 	}
 	for _, u := range n.Users {
 		name := u.Name
-		if name == "" || !validUserName(name) {
+		if name == "" || !validUserName(name) || isXUserDir(name) {
 			continue
 		}
 		dir := filepath.Join(lp.URLDir, name)

@@ -68,6 +68,14 @@ def make_subscription(username):
     limit_data = load_json(limit_file)
     enabled = bool(limit_data.get("enabled", False))
     limit_bytes = int(limit_data.get("limit_bytes", 0) or 0)
+
+    # 跨 VPS 用户：已用与限额由面板汇总各台后写在 <用户>-xvps
+    xvps_file = os.path.join(URL_DIR, username, username + "-xvps")
+    if os.path.isfile(xvps_file):
+        xvps = load_json(xvps_file)
+        used = int(xvps.get("used", 0) or 0)
+        limit_bytes = int(xvps.get("limit", 0) or 0)
+        enabled = limit_bytes > 0
     
     if enabled and limit_bytes > 0:
         remaining = max(limit_bytes - used, 0)

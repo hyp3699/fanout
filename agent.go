@@ -16,6 +16,8 @@ package main
 //     cookie、鉴权、来源头全剥掉；不跟随跳转、不走环境代理；请求 16 MiB、响应 64 MiB 上限，有超时。
 //   - servers.json、主面板客户端私钥、agent/ 下文件均 0600，agent/ 目录 0700；
 //     浏览器只拿到名称、地址、在线状态。
+//   - 网页终端（/api/agent/term）只接受已配对主面板的 mTLS 连接，子机终端开关关着就拒绝，
+//     同时最多 3 个、30 分钟无输入断开；浏览器侧的重新验证与一次性票据见 term.go。
 //
 // 状态都在 <workdir>/agent/ 下（目录 0700，文件 0600）：
 //   agent.json  端口、一次性配对令牌、已配对主面板的客户端证书指纹
@@ -60,7 +62,7 @@ type agentState struct {
 	Token    string `json:"token,omitempty"`     // 一次性配对令牌，配对成功即清空
 	MasterFP string `json:"master_fp,omitempty"` // 主面板客户端证书 sha256（hex）
 	PairedAt int64  `json:"paired_at,omitempty"`
-	// Terminal 网页终端开关（第二阶段才用），nil 视为开。
+	// Terminal 网页终端开关，nil 视为开；只能在子机上用 fanout agent terminal on|off 改。
 	Terminal *bool `json:"terminal,omitempty"`
 }
 
