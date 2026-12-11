@@ -415,6 +415,8 @@ var exitFunc = os.Exit
 func restartSelf() {
 	if hasCmd("systemctl") && dirExists("/run/systemd/system") {
 		_ = exec.Command("systemctl", "--no-block", "restart", "fanout").Start()
+		// 同一个二进制也跑着子机服务时一起拉起新版（没在跑则什么都不做）
+		_ = exec.Command("systemctl", "--no-block", "try-restart", agentUnit).Start()
 		return
 	}
 	if hasCmd("rc-service") {

@@ -3,13 +3,14 @@
 
 // ---- 小工具 ----
 
-async function postJSON(path, body){
+async function postJSON(path, body, server){
   // 界面挂在随机前缀下，请求必须用相对路径（与 app.js 的 api() 一致）
-  const r = await fetch(path.replace(/^\//, ''), {
+  // server 指定发给哪台 VPS，不给就是当前选中的
+  const r = await fetch(path.replace(/^\//, ''), srvOpts({
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body || {})
-  });
+  }, server));
   if(r.status === 401){ location.reload(); return {error: '登录已过期'}; }
   return await r.json().catch(() => ({}));
 }
@@ -1854,6 +1855,7 @@ function openNodeCreate(){
   fillCertSelect('#ncDomain');
   ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
   updateComboProto();
+  ncSrvRender();
   openModal('nodecreate');
 }
 
@@ -3275,14 +3277,27 @@ function initAdmin(){
         body.hop_min = min; body.hop_max = max;
       }
     }
+    const targets = ncSrvPicked();
+    if(!targets.length) return toast('至少选一台 VPS', true);
     const btn = $('#ncGo');
     btn.disabled = true;
-    const d = await postJSON('/api/nodes/create', body);
+    if(targets.length === 1 && targets[0] === srvCur){
+      const d = await postJSON('/api/nodes/create', body);
+      btn.disabled = false;
+      if(d.error) return toast(d.error, true);
+      closeModal('nodecreate');
+      toast('已添加 ' + (d.node && d.node.tag || body.protocol));
+      loadNodes();
+      return;
+    }
+    const res = await createOnServers(body, targets);
     btn.disabled = false;
-    if(d.error) return toast(d.error, true);
-    closeModal('nodecreate');
-    toast('已添加 ' + (d.node && d.node.tag || body.protocol));
+    const bad = res.filter(r => !r.ok).length;
+    $('#ncResult').innerHTML = ncResultHTML(res);
+    $('#ncResult').hidden = false;
     loadNodes();
+    if(!bad){ closeModal('nodecreate'); toast('已添加到 ' + res.length + ' 台'); }
+    else toast(bad + ' 台失败', true);
   };
 
   $('#subNew').onclick = openSubAdd;
@@ -3350,6 +3365,7 @@ function initAdmin(){
   $('#logclose').onclick = () => closeModal('logbox');
   // v1.5.33：顶部 CF 按钮（设置齿轮左边），打开 Cloudflare 管理弹窗。
   $('#cfBtn').onclick = openCFManage;
+  if(typeof initServers === 'function') initServers();
 }
 
 let adminInited = false;

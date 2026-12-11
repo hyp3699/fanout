@@ -32,6 +32,9 @@ func TestIndexHTMLAssembled(t *testing.T) {
 	if !strings.Contains(indexHTML, "function renderExits") {
 		t.Error("原出口脚本没嵌进去")
 	}
+	if !strings.Contains(indexHTML, "function createOnServers") || !strings.Contains(indexHTML, `id="srvbox"`) || !strings.Contains(indexHTML, `id="srvSel"`) || !strings.Contains(indexHTML, `id="ncSrvList"`) {
+		t.Error("多 VPS 脚本或元素没嵌进去")
+	}
 	if !strings.Contains(indexHTML, "function renderNodes") {
 		t.Error("新节点脚本没嵌进去")
 	}

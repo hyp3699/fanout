@@ -94,6 +94,7 @@ function load(path) {
 }
 
 load('web/app.js');
+load('web/servers.js');
 load('web/admin.js');
 
 function assert(cond, msg) {
@@ -1716,3 +1717,81 @@ assert(ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: ['cdn.example.com']
 assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CDN'), '节点卡片没 CDN 时不打 CDN 标签');
 
 
+
+// ---- v1.6.0 多 VPS ----
+{
+  // 默认本机：不带 X-Fanout-Server
+  assert(ctx.srvCur === 'local', '默认操作本机');
+  assert(!(ctx.srvOpts({}).headers || {})['X-Fanout-Server'], '本机请求不带 X-Fanout-Server');
+  assert(ctx.srvOpts({headers: {'Content-Type': 'application/json'}}, 'ab12').headers['X-Fanout-Server'] === 'ab12', '指定 VPS 时带 X-Fanout-Server');
+  assert(ctx.srvOpts({headers: {'Content-Type': 'application/json'}}, 'ab12').headers['Content-Type'] === 'application/json', '带 VPS 头时保留原有头');
+  // 只有本机：切换器与多选都隐藏
+  ctx.srvList = [{id: 'local', name: '本机', online: true}];
+  ctx.renderSrvSwitch();
+  assert(el('#srvSelWrap').hidden === true, '没有子机时隐藏 VPS 切换器');
+  ctx.ncSrvRender();
+  assert(el('#ncSrvWrap').hidden === true, '没有子机时添加入站不显示 VPS 多选');
+  assert(JSON.stringify(ctx.ncSrvPicked()) === '["local"]', '没有子机时只发给本机');
+  // 有子机
+  ctx.srvList = [
+    {id: 'local', name: '本机', online: true, info: {hostname: 'm', version: 'v1.6.0', singbox_running: true, cpu: 3.5, mem: 40, uptime: 90000}},
+    {id: 'ab12', name: '东京', host: '1.2.3.4', online: true, info: {hostname: 'tyo', version: 'v1.6.0', singbox_running: false, cpu: 1, mem: 20, uptime: 120}},
+    {id: 'cd34', name: '<b>大阪</b>', host: '5.6.7.8', online: false, error: '离线：端口未开放'},
+  ];
+  ctx.renderSrvSwitch();
+  assert(el('#srvSelWrap').hidden === false, '有子机时显示 VPS 切换器');
+  assert(el('#srvSel').innerHTML.includes('东京') && el('#srvSel').innerHTML.includes('（离线）'), '切换器列出 VPS 并标离线');
+  assert(!el('#srvSel').innerHTML.includes('<b>'), 'VPS 名称转义');
+  ctx.renderSrvBox();
+  const box = el('#srvList').innerHTML;
+  assert(box.includes('tyo') && box.includes('停止') && box.includes('CPU 1%'), 'VPS 列表显示主机名 / sing-box / CPU');
+  assert(box.includes('离线：端口未开放'), 'VPS 列表显示离线原因');
+  assert(box.includes('data-srvdel="ab12"') && !box.includes('data-srvdel="local"'), '本机不能删除，子机可以');
+  assert(ctx.fmtUptime(90000) === '1天1时', '运行时间格式');
+  ctx.ncSrvRender();
+  assert(el('#ncSrvWrap').hidden === false, '有子机时添加入站显示 VPS 多选');
+  assert(el('#ncSrvList').innerHTML.includes('全部') && el('#ncSrvList').innerHTML.includes('value="local" checked'), '多选默认只勾当前 VPS（本机）');
+  // 多选：模拟勾选框
+  const boxes = [{value: 'local', checked: true}, {value: 'ab12', checked: true}, {value: 'cd34', checked: false}];
+  const realQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = (sel) => sel.includes('ncSrv') ? boxes : [];
+  assert(JSON.stringify(ctx.ncSrvPicked()) === '["local","ab12"]', '取到勾选的 VPS');
+  ctx.document.querySelectorAll = realQSA;
+  // 并发创建：一台成功、一台端口占用、一台离线，互不影响
+  const realFetch = ctx.fetch;
+  const seen = [];
+  ctx.fetch = async (url, opts) => {
+    const sid = (opts && opts.headers && opts.headers['X-Fanout-Server']) || 'local';
+    seen.push(sid + ' ' + url);
+    const body = sid === 'local' ? {node: {tag: 'vless-reality-2'}}
+      : sid === 'ab12' ? {error: '端口 443 已被占用'} : {error: '大阪：离线'};
+    return {ok: sid === 'local', status: sid === 'cd34' ? 502 : 200, json: async () => body};
+  };
+  const res = await ctx.createOnServers({protocol: 'vless', port: 443}, ['local', 'ab12', 'cd34']);
+  ctx.fetch = realFetch;
+  assert(seen.length === 3 && seen.every(x => x.endsWith('api/nodes/create')), '每台各发一次创建');
+  assert(res[0].ok && res[0].tag === 'vless-reality-2', '本机成功');
+  assert(!res[1].ok && res[1].error.includes('占用'), '东京失败：端口占用');
+  assert(!res[2].ok && res[2].error.includes('离线'), '大阪失败：离线');
+  const rh = ctx.ncResultHTML(res);
+  assert(rh.includes('成功') && rh.includes('失败：端口 443 已被占用') && rh.includes('&lt;b&gt;'), '逐台显示结果并转义');
+  // 选中的 VPS 被删：自动回本机
+  ctx.srvCur = 'gone';
+  responses['api/servers'] = {servers: [{id: 'local', name: '本机', online: true}]};
+  await ctx.loadServers();
+  assert(ctx.srvCur === 'local', '选中的 VPS 不在了自动回到本机');
+  assert(store.get('fanout-server') === 'local', '选择记在 localStorage');
+  // 切换 VPS 后请求带头
+  responses['api/servers'] = {servers: [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true}]};
+  await ctx.loadServers();
+  ctx.srvSwitch('ab12');
+  assert(ctx.srvCur === 'ab12' && store.get('fanout-server') === 'ab12', '切换到子机并记住');
+  let hdr = null;
+  ctx.fetch = async (url, opts) => { hdr = opts && opts.headers; return {ok: true, status: 200, json: async () => ({})}; };
+  await ctx.postJSON('/api/nodes/delete', {file: 'x'});
+  assert(hdr && hdr['X-Fanout-Server'] === 'ab12', '切换后 postJSON 带当前 VPS');
+  await ctx.api('/api/nodes');
+  assert(hdr && hdr['X-Fanout-Server'] === 'ab12', '切换后 api() 带当前 VPS');
+  ctx.fetch = realFetch;
+  ctx.srvSwitch('local');
+}

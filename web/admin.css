@@ -168,3 +168,25 @@ details.cfonce{border:1px solid var(--line);border-radius:5px;padding:8px 10px;m
 details.cfonce summary{cursor:pointer;color:var(--dim);font-size:11px}
 details.cfonce[open] summary{margin-bottom:10px}
 .ulim{font-size:11px;color:var(--dim)}
+
+/* 多 VPS */
+.srvsel .dsel-btn{max-width:150px}
+.srvsel select{max-width:150px}
+.srvrow{margin-bottom:8px}
+.srvrow.cur{border-color:var(--accent)}
+.srvtop{display:flex;align-items:center;gap:8px;min-width:0}
+.srvtop strong{overflow-wrap:anywhere}
+.srvtop .dim,.srvinfo .dim{color:var(--dim)}
+.srvinfo{color:var(--dim);font-size:11px;margin-top:5px;overflow-wrap:anywhere}
+.srvrow .ok,.srvres .ok{color:var(--ok)}
+.srvrow .bad,.srvres .bad{color:var(--bad)}
+.srvrow .acts .danger{color:var(--bad)}
+.srvpick{display:flex;flex-wrap:wrap;gap:6px 14px}
+.srvres{border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:4px 0 10px}
+.srvresrow{padding:2px 0;overflow-wrap:anywhere}
+#srvConn{width:100%;font:inherit;word-break:break-all}
+@media (max-width:640px){
+  header .srvbtn span{display:none}
+  header:has(#srvSelWrap:not([hidden])) #panel{display:none}
+  .srvsel .dsel-btn,.srvsel select{max-width:110px}
+}

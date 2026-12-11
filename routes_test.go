@@ -15,4 +15,11 @@ func TestRoutesNoConflict(t *testing.T) {
 	mux := http.NewServeMux()
 	registerCoreRoutes(mux, NewManager(4, t.TempDir()))
 	registerSettingsRoutes(mux, nil, nil)
+	store, err := newServerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerServerRoutes(mux, store)
+	// 子机独立模式：核心路由 + 更新路由，不能和面板专属的重名
+	registerUpdateRoutes(http.NewServeMux())
 }

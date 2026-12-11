@@ -14,8 +14,19 @@ const ICON = {
 };
 
 // 界面挂在随机前缀下，请求一律走相对路径
+// 多 VPS：当前操作的 VPS（local = 本机），记在 localStorage。
+// 请求带 X-Fanout-Server 头，主面板验完登录后转给那台子机。
+var srvCur = 'local';
+try{ srvCur = localStorage.getItem('fanout-server') || 'local'; }catch(e){}
+function srvOpts(opts, id){
+  const sid = id || srvCur;
+  const o = Object.assign({}, opts || {});
+  if(sid && sid !== 'local') o.headers = Object.assign({}, o.headers || {}, {'X-Fanout-Server': sid});
+  return o;
+}
+
 async function api(path, opts){
-  const r = await fetch(path.replace(/^\//, ''), opts);
+  const r = await fetch(path.replace(/^\//, ''), srvOpts(opts));
   if(r.status === 401){ location.reload(); throw new Error('登录已过期'); }
   const d = await r.json().catch(()=>({}));
   if(!r.ok) throw new Error(d.error || ('HTTP '+r.status));

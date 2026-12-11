@@ -19,6 +19,10 @@ import (
 var version = "dev"
 
 func main() {
+	// fanout agent …：子机命令，见 agent.go
+	if len(os.Args) > 1 && os.Args[1] == "agent" {
+		os.Exit(agentMain(os.Args[2:]))
+	}
 	var (
 		webPort  = flag.Int("web", 8899, "Web 管理端口")
 		maxSlots = flag.Int("max", 20, "最多同时运行的隧道数")
@@ -118,7 +122,16 @@ func main() {
 	mux := http.NewServeMux()
 	registerCoreRoutes(mux, mgr)
 
-	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(mux))))
+	// 多 VPS：子机清单与转发（转发在登录/CSRF 检查之后，见 servers.go）
+	store, err := newServerStore(*workDir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	servers = store
+	registerServerRoutes(mux, store)
+	go store.heartbeat()
+
+	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux)))))
 	registerSettingsRoutes(mux, auth, srv)
 
 	log.Printf("管理界面只监听 %s，经 nginx HTTPS 反代访问（路径 %s/）", webCfg.listenAddrString(), currentBasePath())
@@ -222,6 +235,9 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 	// （两条出站：SS detour → ShadowTLS）；鉴权在 auth.Wrap 里放行本机调用。
 	mux.HandleFunc("/sub-json/", handleSubJSON)
 
+	// 心跳：主面板看本机、子机都用它
+	mux.HandleFunc("/api/agent/info", handleAgentInfo)
+
 	// 网页面板扩展：入站读写、订阅用户、Nginx、证书、Cloudflare、系统
 	// （全部走同一个鉴权中间件，见 registerAdminAPI）
 	registerAdminAPI(mux)
@@ -233,6 +249,11 @@ func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
 	mux.HandleFunc("/api/settings", apiSettings(auth, srv))
 	mux.HandleFunc("/api/settings/totp", apiTOTP(auth))
 	mux.HandleFunc("/api/settings/sessions", apiSessions(auth))
+	registerUpdateRoutes(mux)
+}
+
+// registerUpdateRoutes 更新接口：面板和子机（独立模式）都挂。
+func registerUpdateRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/update/check", apiUpdateCheck)
 	mux.HandleFunc("/api/update/apply", apiUpdateApply)
 	mux.HandleFunc("/api/update/singbox/check", apiSingboxUpdateCheck)

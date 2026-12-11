@@ -23,12 +23,16 @@ var appJS string
 //go:embed web/admin.js
 var adminJS string
 
+//go:embed web/servers.js
+var serversJS string
+
 // indexHTML 是拼好的页面。{{CSS}} / {{JS}} 在启动时换掉。
 var indexHTML = strings.NewReplacer(
 	"{{CSS}}", appCSS,
 	"{{CSS2}}", adminCSS,
 	"{{JS}}", appJS,
 	"{{JS2}}", adminJS,
+	"{{JS3}}", serversJS,
 ).Replace(indexTemplate)
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -53,8 +57,12 @@ const indexTemplate = `<!DOCTYPE html>
 <body>
 <header>
   <h1>fanout</h1>
+  <span class="srvsel" id="srvSelWrap" hidden><select id="srvSel"></select></span>
   <span class="count" id="panel"></span>
   <span class="spacer"></span>
+  <button class="icon srvbtn" id="srvBtn" title="VPS">
+    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/></svg><span>VPS</span>
+  </button>
   <button class="icon" id="logoutBtn" title="退出登录">
     <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
   </button>
@@ -474,6 +482,8 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
+      <div class="sec" id="ncSrvWrap" hidden><h3>VPS</h3><div class="srvpick" id="ncSrvList"></div></div>
+      <div class="srvres" id="ncResult" hidden></div>
       <div class="sec" id="ncProtoSec"><h3>协议</h3>
       <label class="field"><span>协议</span><select id="ncProto"></select></label>
       <label class="chk" id="ncEncWrap" hidden><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
@@ -552,6 +562,30 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="foot">
       <span class="spacer"></span>
       <button data-close="tunbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="srvbox">
+  <div class="sheet">
+    <div class="head">
+      <h2>VPS</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="srvbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div id="srvList"></div>
+      <div class="sec"><h3>添加</h3>
+        <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
+        <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
+        <div class="rowbtn"><button class="primary" id="srvAdd">添加</button></div>
+      </div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="srvbox">关闭</button>
     </div>
   </div>
 </div>
@@ -1090,6 +1124,7 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script nonce="{{NONCE}}">{{JS}}</script>
+<script nonce="{{NONCE}}">{{JS3}}</script>
 <script nonce="{{NONCE}}">{{JS2}}</script>
 </body>
 </html>`
