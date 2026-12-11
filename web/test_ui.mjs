@@ -1750,7 +1750,8 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(!el('#srvSel').innerHTML.includes('<b>'), 'VPS 名称转义');
   ctx.renderSrvBox();
   const box = el('#srvList').innerHTML;
-  assert(box.includes('tyo') && box.includes('sing-box 停止') && box.includes('<span>CPU</span><b>1%</b>'), 'VPS 列表显示主机名 / sing-box / CPU');
+  assert(box.includes('sing-box 停止') && box.includes('<span>CPU</span><b>1%</b>'), 'VPS 列表显示 sing-box / CPU');
+  assert(!box.includes('tyo') && !box.includes('v1.6.0') && !box.includes('1.2.3.4') && !box.includes('5.6.7.8'), 'VPS 列表不显示主机名、版本、地址');
   assert(box.includes('离线：端口未开放'), 'VPS 列表显示离线原因');
   assert(box.includes('data-srvdel="ab12"') && !box.includes('data-srvdel="local"'), '本机不能删除，子机可以');
   assert(ctx.fmtUptime(90000) === '1天1时', '运行时间格式');
@@ -1854,7 +1855,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const localOff = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info: {terminal: false}});
   assert(!localOff.includes('data-term="local"') && localOff.includes('开启终端'), '本机终端关着：不给终端按钮，给开启');
   const remoteOff = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: {terminal: false, cpu: 1, mem: 2}});
-  assert(!remoteOff.includes('data-term=') && !remoteOff.includes('data-termlocal') && remoteOff.includes('终端关'), '子机终端关着：只显示状态，面板不能开');
+  assert(!remoteOff.includes('data-term=') && !remoteOff.includes('data-termlocal') && !remoteOff.includes('终端关'), '子机终端关着：不给终端按钮，面板不能开');
   const remoteOn = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: {terminal: true}});
   assert(remoteOn.includes('data-term="ab12"'), '子机终端开着有终端按钮');
   const offline = ctx.srvRowHTML({id: 'ab12', name: '东京', online: false, info: {terminal: true}});
@@ -1956,12 +1957,24 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   // 卡片：服务状态、资源
   const info = {hostname: 'tyo', version: 'v1.7.1', cpu: 12.5, cores: 2, mem_used: 512 * 1048576, mem_total: 2048 * 1048576,
     disk_used: 5 * 1073741824, disk_total: 20 * 1073741824, net_rx_rate: 2048, net_tx_rate: 1024, net_rx: 3 * 1073741824, net_tx: 1073741824,
-    uptime: 3600, terminal: true, services: [{name: 'sing-box', running: true}, {name: 'nginx', running: false}, {name: 'fanout', running: true}, {name: 'ufw', running: true}]};
+    uptime: 3600, terminal: true, services: [{name: 'sing-box', running: true}, {name: 'nginx', running: false}, {name: 'fanout', running: true}, {name: 'ufw', running: true}], singbox_version: '1.14.8'};
   const card = ctx.srvRowHTML({id: 'ab12', name: '东京', host: '1.2.3.4', port: 24999, online: true, info});
-  for (const k of ['sing-box 运行', 'nginx 停止', 'fanout 运行', 'ufw 运行']) assert(card.includes(k), '卡片服务状态：' + k);
-  assert(card.includes('12.5% · 2核') && card.includes('512M/2.0G') && card.includes('5.0G/20G'), '卡片 CPU / 内存 / 硬盘');
+  for (const k of ['sing-box 运行', 'nginx 停止', 'fanout 运行', '防火墙 运行']) assert(card.includes(k), '卡片服务状态：' + k);
+  assert(!card.includes('ufw'), '防火墙统一叫「防火墙」');
+  assert(card.includes('12.5% · 2核') && card.includes('512M/2.0G') && card.includes('5.0G/20G') && card.includes('<span>磁盘</span>'), '卡片 CPU / 内存 / 磁盘');
   assert(card.includes('↑1.0K/s ↓2.0K/s') && card.includes('↑1.0G ↓3.0G') && card.includes('1时0分'), '卡片网速、流量、运行时间');
-  assert(card.includes('1.2.3.4:24999'), '卡片显示地址和端口');
+  assert(!card.includes('1.2.3.4') && !card.includes('24999'), 'v1.7.3：卡片不显示地址和端口');
+  assert(!card.includes('tyo') && !card.includes('v1.7.1') && !card.includes('1.14.8') && !card.includes('srvinfo'), 'v1.7.3：卡片不显示主机名 / 版本行');
+  // v1.7.3 固定四行：名称+状态 / 服务 / CPU 内存 磁盘 / 网络 流量 运行，然后按钮
+  const pos = ['class="srvtop"', '东京', '在线', 'class="srvchips"', 'sing-box 运行', 'nginx 停止', 'fanout 运行', '防火墙 运行',
+    '<span>CPU</span>', '<span>内存</span>', '<span>磁盘</span>', '<span>网络</span>', '<span>流量</span>', '<span>运行</span>', 'class="acts"'].map(k => card.indexOf(k));
+  assert(pos.every((v, i) => v >= 0 && (i === 0 || v > pos[i - 1])), '卡片布局顺序');
+  assert((card.match(/class="srvstats"/g) || []).length === 2, '资源两行：CPU 内存 磁盘 / 网络 流量 运行');
+  const bare = ctx.srvRowHTML({id: 'cd34', name: '大阪', host: '5.6.7.8', online: false, error: '离线'});
+  assert((bare.match(/class="srvstats"/g) || []).length === 2 && bare.includes('class="srvchips"') && bare.includes('防火墙 -') && !bare.includes('5.6.7.8'), '离线卡片同样四行，尺寸一致');
+  const adminCss = fs.readFileSync(new URL('./admin.css', import.meta.url), 'utf8');
+  assert(/\.srvrow\{[^}]*height:\d+px/.test(adminCss) && /\.srvrow\{[^}]*grid-template-rows/.test(adminCss), 'VPS 卡片固定高度');
+  assert(adminCss.includes('.srvsel{flex:0 1 300px;min-width:0}') && adminCss.includes('max-width:300px'), 'VPS 切换器加宽到 300px，可收缩');
   for (const b of ['data-term="ab12"', 'data-srvedit="ab12"', 'data-srvtest="ab12"', 'data-srvdel="ab12"']) assert(card.includes(b), '卡片按钮：' + b);
   const localCard = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info});
   assert(localCard.includes('data-term="local"') && localCard.includes('data-termlocal') && !localCard.includes('data-srvedit') && localCard.includes('sing-box 运行'), '本机卡片：终端 + 开关 + 状态');

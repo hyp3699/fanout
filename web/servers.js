@@ -34,29 +34,34 @@ function srvState(s){
   return {cls: 'bad', text: s.error || '离线'};
 }
 
+// 卡片固定四行：名称+状态 / 服务 / CPU 内存 磁盘 / 网络 流量 运行。不显示地址、主机名、版本。
+var SRV_SVC = ['sing-box', 'nginx', 'fanout', '防火墙'];
+var SRV_FW = ['ufw', 'firewalld', 'nftables', 'iptables', '防火墙'];
+
 function srvChips(i){
   const list = (i && i.services) || [];
-  if(!list.length && i) list.push({name: 'sing-box', running: !!i.singbox_running});
-  return list.map(x => '<span class="badge ' + (x.running ? 'ok' : 'bad') + '">' + esc(x.name) + ' ' + (x.running ? '运行' : '停止') + '</span>').join('');
+  const run = {};
+  list.forEach(x => { run[SRV_FW.includes(x.name) ? '防火墙' : x.name] = !!x.running; });
+  if(i && !('sing-box' in run) && i.singbox_running !== undefined) run['sing-box'] = !!i.singbox_running;
+  return SRV_SVC.map(n => n in run
+    ? '<span class="badge ' + (run[n] ? 'ok' : 'bad') + '">' + esc(n) + ' ' + (run[n] ? '运行' : '停止') + '</span>'
+    : '<span class="badge">' + esc(n) + ' -</span>').join('');
 }
 
 function srvStats(i){
   const cell = (k, v) => '<div class="st"><span>' + k + '</span><b>' + v + '</b></div>';
-  const cpu = esc(i.cpu) + '%' + (i.cores ? ' · ' + esc(i.cores) + '核' : '');
-  const mem = i.mem_total ? srvBytes(i.mem_used) + '/' + srvBytes(i.mem_total) : esc(i.mem) + '%';
-  const disk = i.disk_total ? srvBytes(i.disk_used) + '/' + srvBytes(i.disk_total) : '-';
-  const net = '↑' + fmtRate(i.net_tx_rate) + ' ↓' + fmtRate(i.net_rx_rate);
-  const tot = '↑' + srvBytes(i.net_tx) + ' ↓' + srvBytes(i.net_rx);
-  return '<div class="srvstats">' + cell('CPU', cpu) + cell('内存', mem) + cell('硬盘', disk)
-    + cell('网络', net) + cell('流量', tot) + cell('运行', esc(fmtUptime(i.uptime))) + '</div>';
-}
-
-function srvInfoLine(s){
-  const i = s.info;
-  if(!i) return s.online ? '<span class="dim">检测中</span>' : '';
-  return esc(i.hostname || '') + ' · fanout ' + esc(i.version || '?')
-    + (i.singbox_version ? ' · sing-box ' + esc(i.singbox_version) : '')
-    + (i.terminal === false ? ' · 终端关' : '');
+  let cpu = '-', mem = '-', disk = '-', net = '-', tot = '-', up = '-';
+  if(i){
+    if(i.cpu !== undefined) cpu = esc(i.cpu) + '%' + (i.cores ? ' · ' + esc(i.cores) + '核' : '');
+    if(i.mem_total) mem = srvBytes(i.mem_used) + '/' + srvBytes(i.mem_total);
+    else if(i.mem !== undefined) mem = esc(i.mem) + '%';
+    if(i.disk_total) disk = srvBytes(i.disk_used) + '/' + srvBytes(i.disk_total);
+    if(i.net_tx_rate !== undefined || i.net_rx_rate !== undefined) net = '↑' + fmtRate(i.net_tx_rate) + ' ↓' + fmtRate(i.net_rx_rate);
+    if(i.net_tx !== undefined || i.net_rx !== undefined) tot = '↑' + srvBytes(i.net_tx) + ' ↓' + srvBytes(i.net_rx);
+    if(i.uptime !== undefined) up = esc(fmtUptime(i.uptime));
+  }
+  return '<div class="srvstats">' + cell('CPU', cpu) + cell('内存', mem) + cell('磁盘', disk) + '</div>'
+    + '<div class="srvstats">' + cell('网络', net) + cell('流量', tot) + cell('运行', up) + '</div>';
 }
 
 function srvRowHTML(s){
@@ -70,14 +75,12 @@ function srvRowHTML(s){
     + '<button data-srvedit="' + esc(s.id) + '">修改</button>'
     + '<button data-srvtest="' + esc(s.id) + '">测试</button>'
     + '<button class="danger" data-srvdel="' + esc(s.id) + '">删除</button></div>';
-  const addr = s.host ? esc(s.host) + (s.port ? ':' + esc(s.port) : '') : '';
   return '<div class="card srvrow' + (s.id === srvCur ? ' cur' : '') + '">'
     + '<div class="srvtop"><span class="dot' + (s.online ? ' up' : (s.panel_down ? ' warn' : '')) + '"></span>'
     + '<strong>' + esc(s.name) + '</strong>'
-    + (addr ? '<span class="dim">' + addr + '</span>' : '')
     + '<span class="spacer"></span><span class="' + st.cls + '">' + esc(st.text) + '</span></div>'
-    + (s.info ? '<div class="srvchips">' + srvChips(s.info) + '</div>' + srvStats(s.info) : '')
-    + '<div class="srvinfo">' + srvInfoLine(s) + '</div>' + acts + '</div>';
+    + '<div class="srvchips">' + srvChips(s.info) + '</div>' + srvStats(s.info)
+    + acts + '</div>';
 }
 
 function renderSrvBox(){

@@ -170,14 +170,13 @@ details.cfonce[open] summary{margin-bottom:10px}
 .ulim{font-size:11px;color:var(--dim)}
 
 /* 多 VPS */
-.srvsel .dsel-btn{max-width:150px}
-.srvsel select{max-width:150px}
-.srvrow{margin-bottom:8px}
+.srvsel{flex:0 1 300px;min-width:0}
+.srvsel .dsel-btn,.srvsel select{width:100%;max-width:300px}
+.srvrow{margin-bottom:8px;display:grid;grid-template-rows:20px 22px 30px 30px 26px;row-gap:7px;height:180px;box-sizing:border-box;overflow:hidden}
 .srvrow.cur{border-color:var(--accent)}
 .srvtop{display:flex;align-items:center;gap:8px;min-width:0}
-.srvtop strong{overflow-wrap:anywhere}
-.srvtop .dim,.srvinfo .dim{color:var(--dim)}
-.srvinfo{color:var(--dim);font-size:11px;margin-top:5px;overflow-wrap:anywhere}
+.srvtop strong,.srvtop .spacer+span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.srvtop .spacer+span{flex:0 1 auto;font-size:12px}
 .srvrow .ok,.srvres .ok{color:var(--ok)}
 .srvrow .bad,.srvres .bad{color:var(--bad)}
 .srvrow .acts .danger{color:var(--bad)}
@@ -188,7 +187,8 @@ details.cfonce[open] summary{margin-bottom:10px}
 @media (max-width:640px){
   header .srvbtn span{display:none}
   header:has(#srvSelWrap:not([hidden])) #panel{display:none}
-  .srvsel .dsel-btn,.srvsel select{max-width:110px}
+  .srvsel{flex-basis:220px}
+  .srvsel .dsel-btn,.srvsel select{max-width:220px}
 }
 
 /* v1.7.0 网页终端 */
@@ -208,15 +208,15 @@ body.termopen{overflow:hidden}
 /* v1.7.1 VPS 卡片：服务状态、资源、子机安装命令 */
 .dot.warn{background:var(--warn)}
 .srvrow .warn{color:var(--warn)}
-.srvchips{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
-.srvstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 10px;margin-top:8px;font-size:11px}
-.srvstats .st{display:flex;flex-direction:column;min-width:0}
+.srvchips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;align-items:center;min-width:0}
+.srvchips .badge{display:block;text-align:center;overflow:hidden;text-overflow:ellipsis;min-width:0;padding:4px 5px}
+.srvstats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 10px;font-size:11px;min-width:0}
+.srvstats .st{display:flex;flex-direction:column;justify-content:center;min-width:0}
 .srvstats .st span{color:var(--dim)}
-.srvstats .st b{font-weight:500;overflow-wrap:anywhere}
+.srvstats .st span,.srvstats .st b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srvstats .st b{font-weight:500}
+.srvrow .acts{margin-top:0;flex-wrap:nowrap;align-items:center;overflow:hidden}
 .cmdrow{display:flex;align-items:center;gap:6px;margin-top:6px}
 .cmdrow code{flex:1;min-width:0;font-size:11px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere;word-break:break-all}
 .cmdrow button{flex:none;font-size:11px;padding:4px 9px}
 #settings .foot .danger{color:var(--bad)}
-@media (max-width:600px){
-  .srvstats{grid-template-columns:repeat(2,minmax(0,1fr))}
-}
