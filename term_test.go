@@ -129,27 +129,45 @@ func TestTermTicketSingleUseExpiryAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.consume(tk, "sessB", "1.2.3.4"); ok {
+	if _, ok := h.consume(tk, "sessB"); ok {
 		t.Fatal("别的会话不能用这张票据")
 	}
-	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
+	if _, ok := h.consume(tk, "sessA"); ok {
 		t.Fatal("会话不符后票据应已作废")
 	}
 	tk, _ = h.issue("local", "sessA", "1.2.3.4")
-	got, ok := h.consume(tk, "sessA", "1.2.3.4")
+	got, ok := h.consume(tk, "sessA")
 	if !ok || got.server != "local" || got.ip != "1.2.3.4" {
 		t.Fatalf("票据应可用一次: %+v %v", got, ok)
 	}
-	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
+	if _, ok := h.consume(tk, "sessA"); ok {
 		t.Fatal("票据只能用一次")
 	}
 	tk, _ = h.issue("local", "sessA", "")
 	now = now.Add(termTicketTTL + time.Second)
-	if _, ok := h.consume(tk, "sessA", "1.2.3.4"); ok {
+	if _, ok := h.consume(tk, "sessA"); ok {
 		t.Fatal("过期票据应无效")
 	}
-	if _, ok := h.consume("", "sessA", "1.2.3.4"); ok {
+	if _, ok := h.consume("", "sessA"); ok {
 		t.Fatal("空票据无效")
+	}
+}
+
+// 票据不绑来源 IP：套 Cloudflare 或双栈切换时，签发与 WS 握手的来源 IP 会变，
+// 同会话换了 IP 仍要能用；会话不符或过期照样拒绝。
+func TestTermTicketNotBoundToSourceIP(t *testing.T) {
+	h := newTermHub(t.TempDir(), nil, nil)
+	tk, _ := h.issue("local", "sessA", "1.1.1.1")
+	got, ok := h.consume(tk, "sessA")
+	if !ok || got.server != "local" {
+		t.Fatalf("同会话换 IP 应可消费: %+v %v", got, ok)
+	}
+	if _, ok := h.consume(tk, "sessA"); ok {
+		t.Fatal("换 IP 也不能让票据用两次")
+	}
+	tk, _ = h.issue("local", "sessA", "1.1.1.1")
+	if _, ok := h.consume(tk, "sessB"); ok {
+		t.Fatal("换了会话仍然要拒绝")
 	}
 }
 

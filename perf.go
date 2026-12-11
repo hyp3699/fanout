@@ -100,15 +100,21 @@ var unitStatusCache = struct {
 
 // unitActiveCached 心跳用：同一个服务 svcStatusTTL 内只查一次。
 func unitActiveCached(unit string) bool {
+	return cachedBoolFor(unit, func() bool { return unitActiveFn(unit) })
+}
+
+// cachedBoolFor 同一个键 svcStatusTTL 内只算一次（心跳里的服务状态与防火墙是否在拦共用）。
+// 键不能与服务名撞车：防火墙那边带 "firewall:" 前缀。
+func cachedBoolFor(key string, fn func() bool) bool {
 	unitStatusCache.Lock()
-	if c, ok := unitStatusCache.m[unit]; ok && time.Since(c.at) < svcStatusTTL {
+	if c, ok := unitStatusCache.m[key]; ok && time.Since(c.at) < svcStatusTTL {
 		unitStatusCache.Unlock()
 		return c.val
 	}
 	unitStatusCache.Unlock()
-	v := unitActiveFn(unit)
+	v := fn()
 	unitStatusCache.Lock()
-	unitStatusCache.m[unit] = cachedBool{at: time.Now(), val: v}
+	unitStatusCache.m[key] = cachedBool{at: time.Now(), val: v}
 	unitStatusCache.Unlock()
 	return v
 }

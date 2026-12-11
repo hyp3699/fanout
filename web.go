@@ -827,7 +827,7 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="modal" id="fwalllow">
   <div class="sheet">
     <div class="head">
-      <h2 id="fwatitle">放行端口</h2>
+      <button class="primary" id="fwatitle" data-fwaview="form" title="打开放行设置">放行端口</button>
       <span class="spacer"></span>
       <button class="icon" data-close="fwalllow" title="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>

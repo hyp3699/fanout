@@ -2697,7 +2697,7 @@ function renderSystem(){
   $('#sysinfo').innerHTML = '<div class="kvgrid">'
     + kv('版本', o.version || '—') + kv('sing-box', o.singbox_version || '—')
     + kv('入站', o.node_count || 0) + kv('用户', o.user_count || 0)
-    + kv('配置文件', o.conf_count || 0) + kv('防火墙', o.firewall === 'drop' ? '开启（drop）' : '放行（accept）')
+    + kv('配置文件', o.conf_count || 0) + (o.firewall === 'drop' ? kv('防火墙', '开启（drop）') : kv('防火墙', '未拦截', 'bad'))
     + '</div>';
 
   // v1.5.28：cf隧道卡片直接拼在 sing-box 服务卡片下面（不是全部服务卡之后）。
@@ -2727,7 +2727,8 @@ function renderSystem(){
   const allowed = fw.allowed || [];
   $('#fwcount').textContent = allowed.length + ' 个端口';
   $('#firewall').innerHTML = '<div class="card"><div class="top"><span class="name">已放行端口</span>'
-    + (fw.available ? (fw.policy === 'drop' ? tag('warn', '防火墙已开启') : tag('ok', '防火墙未拦截')) : tag('bad', '没有 nft'))
+    // v1.7.4：没开拦截（input 策略不是 drop）就报红色「未拦截」，不能是绿色的「未拦截」
+    + (fw.available ? (fw.policy === 'drop' ? tag('warn', '防火墙已开启') : tag('bad', '防火墙未拦截')) : tag('bad', '没有 nft'))
     + '</div>'
     + '<div class="dlist" style="margin-top:9px">'
     + (allowed.map(p => {
@@ -2924,8 +2925,8 @@ $('#updGo').onclick = async () => {
   startUpdPoll(kind);
 };
 
-function kv(label, value){
-  return '<div class="kvitem"><b>' + esc(String(value)) + '</b><span>' + esc(label) + '</span></div>';
+function kv(label, value, cls){
+  return '<div class="kvitem"><b' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(String(value)) + '</b><span>' + esc(label) + '</span></div>';
 }
 
 async function loadOplog(){
@@ -3161,8 +3162,15 @@ function openFwManage(port){
   openModal('fwmanage');
 }
 
-// 放行端口弹窗：监听中未放行的端口 + 自定义端口。
+// 放行端口弹窗（v1.7.4）：列表与「放行设置」分成两个视图，共用一个弹窗。
+// 顶部标题「放行端口」本身就是按钮——列表视图点它进放行设置，设置视图点它回列表；
+// 列表里每行的「放行」会填好端口与协议后直接进放行设置，不再把表单堆在列表下面。
+var fwaData = null;
+var fwaView = 'list';
+
 async function openFwAllow(){
+  fwaData = null;
+  fwaView = 'list';
   $('#fwatitle').textContent = '放行端口';
   $('#fwabody').innerHTML = '<div class="hintline">正在读取监听端口…</div>';
   openModal('fwalllow');
@@ -3172,8 +3180,30 @@ async function openFwAllow(){
 }
 
 function renderFwAllow(d){
+  if(d) fwaData = d;
+  renderFwAllowView(fwaView);
+}
+
+// 顶部按钮跟着视图变：列表 = 主按钮「放行端口」，设置 = 普通按钮「返回列表」。
+function fwAllowTitle(view){
+  const b = $('#fwatitle');
+  if(!b) return;
+  b.textContent = view === 'form' ? '返回列表' : '放行端口';
+  b.title = view === 'form' ? '回到未放行端口列表' : '打开放行设置';
+  if(b.classList) b.classList.toggle('primary', view !== 'form');
+  b.dataset.fwaview = view === 'form' ? 'list' : 'form';
+}
+
+function renderFwAllowView(view, prefill){
+  fwaView = view === 'form' ? 'form' : 'list';
+  fwAllowTitle(fwaView);
+  if(fwaView === 'form') renderFwAllowForm(prefill); else renderFwAllowList();
+}
+
+// 列表视图：监听中未放行的端口。
+function renderFwAllowList(){
+  const d = fwaData || {};
   const list = d.listening || [];
-  const cdn = d.cdn || {};
   const rows = list.map(p => {
     const protos = [];
     if(p.tcp) protos.push('TCP');
@@ -3185,23 +3215,8 @@ function renderFwAllow(d){
   $('#fwabody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>监听中未放行的端口</h3>'
     + (d.ss_ok === false ? '<div class="hintline">读不到 ss，只列出 sing-box 入站端口。</div>' : '')
     + '<div class="dlist">' + (rows || '<div class="hintline">没有监听中未放行的端口</div>') + '</div>'
-    + '<div class="rowbtn"><button id="fwaSyncAll">一键放行全部入站</button></div></div>'
-    + '<div class="sec"><h3>放行设置</h3>'
-    + '<div class="row2"><label class="field"><span>端口</span><input id="fwaPort" type="number" min="1" max="65535" placeholder="例如 443"></label></div>'
-    + fwAllowFormHTML('fwa', 'both', 'none', '', ['cloudflare', 'gcore', 'aws'])
-    + '<div class="rowbtn"><button class="primary" id="fwaGo">确认放行</button></div></div>';
-  // v1.5.23：放行弹窗是先开后填，里面的协议/IP 模式两个 select 不能只靠
-  // MutationObserver 异步补——这里同步增强，点开就是深色 dsel 菜单。
+    + '<div class="rowbtn"><button id="fwaSyncAll">一键放行全部入站</button></div></div>';
   dselSyncAll($('#fwabody'));
-  fwBindIPModeForm('fwa');
-  fwSetCDNWarn('fwa', cdn);
-  document.querySelectorAll('#fwabody [data-fwallow]').forEach(b => {
-    b.onclick = () => {
-      $('#fwaPort').value = b.dataset.fwallow;
-      const protos = (b.dataset.proto || 'tcp,udp').split(',');
-      $('#fwaProto').value = protos.length === 2 ? 'both' : protos[0];
-    };
-  });
   if($('#fwaSyncAll')) $('#fwaSyncAll').onclick = async () => {
     const r = await postJSON('/api/firewall', {action: 'sync'});
     if(r.error) return toast(r.error, true);
@@ -3209,6 +3224,24 @@ function renderFwAllow(d){
     closeModal('fwalllow');
     loadSystem();
   };
+}
+
+// 放行设置视图：端口 + 协议 + IP 限制 + 确认放行。
+// 从行内「放行」进来时端口和协议已经填好；CDN 集合状态沿用列表那次请求的结果。
+function renderFwAllowForm(prefill){
+  const cdn = (fwaData && fwaData.cdn) || {};
+  const port = prefill && prefill.port ? String(prefill.port) : '';
+  const proto = prefill && prefill.proto ? prefill.proto : 'both';
+  $('#fwabody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>放行设置</h3>'
+    + '<div class="row2"><label class="field"><span>端口</span><input id="fwaPort" type="number" min="1" max="65535" placeholder="例如 443" value="' + esc(port) + '"></label></div>'
+    + fwAllowFormHTML('fwa', proto, 'none', '', ['cloudflare', 'gcore', 'aws'])
+    + '<div class="rowbtn"><button id="fwaBack">返回端口列表</button><button class="primary" id="fwaGo">确认放行</button></div></div>';
+  // v1.5.23：放行弹窗是先开后填，里面的协议/IP 模式两个 select 不能只靠
+  // MutationObserver 异步补——这里同步增强，点开就是深色 dsel 菜单。
+  dselSyncAll($('#fwabody'));
+  fwBindIPModeForm('fwa');
+  fwSetCDNWarn('fwa', cdn);
+  $('#fwaBack').onclick = () => renderFwAllowView('list');
   $('#fwaGo').onclick = async () => {
     const port = parseInt((($('#fwaPort').value || '') + '').trim(), 10);
     if(!port || port < 1 || port > 65535) return toast('端口无效（1-65535）', true);
@@ -3219,10 +3252,21 @@ function renderFwAllow(d){
     if(r.error) return toast(r.error, true);
     toast('已放行端口 ' + port);
     const d2 = await postJSON('/api/firewall', {action: 'listening'});
-    if(!d2.error) renderFwAllow(d2);
+    fwaView = 'list';
+    if(!d2.error) renderFwAllow(d2); else renderFwAllowView('list');
     loadSystem();
   };
 }
+
+// 放行弹窗里的两处点击：顶部「放行端口」/「返回列表」切视图；行内「放行」填好端口/协议直接进设置。
+document.addEventListener('click', e => {
+  const v = e.target.closest('[data-fwaview]');
+  if(v){ renderFwAllowView(v.dataset.fwaview); return; }
+  const b = e.target.closest('[data-fwallow]');
+  if(!b) return;
+  const protos = (b.dataset.proto || 'tcp,udp').split(',').filter(Boolean);
+  renderFwAllowView('form', {port: b.dataset.fwallow, proto: protos.length === 2 ? 'both' : (protos[0] || 'both')});
+});
 
 // 已放行端口卡片里的“管理”按钮。
 document.addEventListener('click', e => {

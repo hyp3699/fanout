@@ -836,6 +836,21 @@ assert(el('#firewall').innerHTML.includes(':23456') && el('#firewall').innerHTML
 assert(el('#firewall').innerHTML.includes('仅 CDN'), '已放行端口显示 CDN 限制');
 assert(el('#firewall').innerHTML.includes('sing-box'), '已放行端口显示监听程序');
 assert(el('#fwcount').textContent.includes('2'), '已放行端口数量统计');
+// v1.7.4：没开拦截（input 策略不是 drop）→ 已放行端口卡片红色「防火墙未拦截」，概览也是红色
+{
+  const drop = ctx.sysState.firewall.policy;
+  ctx.sysState.firewall.policy = 'accept';
+  ctx.sysState.overview.firewall = 'accept';
+  ctx.renderSystem();
+  assert(el('#firewall').innerHTML.includes('<span class="badge bad">防火墙未拦截</span>'), '未开拦截：红色「防火墙未拦截」');
+  assert(!el('#firewall').innerHTML.includes('<span class="badge ok">防火墙未拦截</span>'), '未开拦截不能还是绿色');
+  assert(el('#sysinfo').innerHTML.includes('<b class="bad">未拦截</b>'), '概览：防火墙未拦截用红色');
+  ctx.sysState.firewall.policy = drop;
+  ctx.sysState.overview.firewall = drop;
+  ctx.renderSystem();
+  assert(el('#firewall').innerHTML.includes('防火墙已开启'), '开了拦截仍显示防火墙已开启');
+  assert(el('#sysinfo').innerHTML.includes('开启（drop）'), '概览：开了拦截显示开启（drop）');
+}
 // 管理弹窗
 ctx.openFwManage(23457);
 assert(el('#fwmtitle').textContent.includes('23457'), '管理弹窗能打开');
@@ -846,8 +861,33 @@ responses['api/firewall'] = { listening: [{ port: 8443, tcp: true, udp: true, ta
 await ctx.openFwAllow();
 assert(el('#fwabody').innerHTML.includes(':8443'), '放行弹窗列出监听未放行端口');
 assert(el('#fwabody').innerHTML.includes('sing-box'), '放行弹窗显示监听程序');
-assert(el('#fwabody').innerHTML.includes('确认放行'), '放行弹窗有确认按钮');
-assert(el('#fwabody').innerHTML.includes('fwaPort'), '放行弹窗有自定义端口输入');
+// v1.7.4：顶部「放行端口」是可点的按钮，放行设置不再堆在列表底部
+assert(el('#fwatitle').textContent === '放行端口', '顶部标题是「放行端口」按钮');
+assert(fs.readFileSync('web.go', 'utf8').includes('<button class="primary" id="fwatitle" data-fwaview="form"'), '放行弹窗顶部「放行端口」是可点的按钮');
+assert(!el('#fwabody').innerHTML.includes('放行设置') && !el('#fwabody').innerHTML.includes('fwaPort'), '列表视图底部不再堆放行设置表单');
+assert(el('#fwabody').innerHTML.includes('data-fwallow="8443"'), '列表每行有放行按钮');
+// 点顶部按钮进放行设置，再点（返回列表）回列表
+const fwTitleBtn = mkBtn({ fwaview: 'form' }, (sel) => sel === '[data-fwaview]' ? fwTitleBtn : null);
+await fireClick(fwTitleBtn);
+assert(el('#fwabody').innerHTML.includes('放行设置') && el('#fwabody').innerHTML.includes('fwaPort') && el('#fwabody').innerHTML.includes('确认放行'), '点顶部「放行端口」按钮打开放行设置');
+assert(el('#fwatitle').textContent === '返回列表', '放行设置里顶部按钮变成返回列表');
+// 行内「放行」填好端口/协议直接进设置
+ctx.renderFwAllowView('list');
+const fwRowBtn = mkBtn({ fwallow: '8443', proto: 'tcp,udp' }, (sel) => sel === '[data-fwallow]' ? fwRowBtn : null);
+await fireClick(fwRowBtn);
+assert(el('#fwabody').innerHTML.includes('value="8443"'), '行内「放行」带入端口');
+assert(/<option value="both" selected>/.test(el('#fwabody').innerHTML), '行内「放行」带入协议');
+// 放行设置里照旧能提交
+const realFwFetch = ctx.fetch;
+const fwPosts = [];
+ctx.fetch = async (url, opts) => { if(url === 'api/firewall' && opts && opts.body) fwPosts.push(JSON.parse(opts.body)); return realFwFetch(url, opts); };
+el('#fwaPort').value = '8444';
+clearToast();
+await el('#fwaGo').onclick();
+assert(fwPosts.some(x => x.action === 'allow' && x.port === 8444), '放行设置提交仍走 /api/firewall allow');
+assert(el('#toast').textContent.includes('已放行端口 8444'), '放行设置提交后提示已放行');
+assert(el('#fwabody').innerHTML.includes('监听中未放行的端口'), '提交后回到端口列表');
+ctx.fetch = realFwFetch;
 ctx.renderOplog([{ time: '01-02 03:04', action: '添加入站', detail: 'vless-ws', ok: true }]);
 assert(el('#oplog').innerHTML.includes('添加入站'), '操作日志渲染');
 
@@ -1972,6 +2012,16 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert((card.match(/class="srvstats"/g) || []).length === 2, '资源两行：CPU 内存 磁盘 / 网络 流量 运行');
   const bare = ctx.srvRowHTML({id: 'cd34', name: '大阪', host: '5.6.7.8', online: false, error: '离线'});
   assert((bare.match(/class="srvstats"/g) || []).length === 2 && bare.includes('class="srvchips"') && bare.includes('防火墙 -') && !bare.includes('5.6.7.8'), '离线卡片同样四行，尺寸一致');
+  // v1.7.4：防火墙服务在跑但没设拦截规则 → 红色「未拦截」，不报「运行」；真的在拦才是绿色运行
+  const chips = (name, running, blocking) => ({...info, services: [{name: 'sing-box', running: true}, {name: 'nginx', running: true},
+    {name: 'fanout', running: true}, (blocking === undefined ? {name, running} : {name, running, blocking})]});
+  const noFw = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: chips('nftables', true, false)});
+  assert(noFw.includes('<span class="badge bad">防火墙 未拦截</span>'), 'VPS 卡片：没开拦截显示红色「未拦截」');
+  assert(!noFw.includes('防火墙 运行'), 'VPS 卡片：没开拦截不能报运行');
+  const fwOn = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: chips('nftables', true, true)});
+  assert(fwOn.includes('<span class="badge ok">防火墙 运行</span>'), 'VPS 卡片：开着拦截显示运行');
+  const fwOld = ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, info: chips('ufw', true)});
+  assert(fwOld.includes('<span class="badge ok">防火墙 运行</span>'), 'VPS 卡片：老版本子机没有 blocking 字段仍按运行显示');
   const adminCss = fs.readFileSync(new URL('./admin.css', import.meta.url), 'utf8');
   assert(/\.srvrow\{[^}]*height:\d+px/.test(adminCss) && /\.srvrow\{[^}]*grid-template-rows/.test(adminCss), 'VPS 卡片固定高度');
   assert(adminCss.includes('.srvsel{flex:0 1 300px;min-width:0}') && adminCss.includes('max-width:300px'), 'VPS 切换器加宽到 300px，可收缩');

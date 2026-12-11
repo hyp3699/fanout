@@ -218,6 +218,23 @@ func firewallPolicy() string {
 	return ""
 }
 
+// firewallBlocking 防火墙是不是真的在拦（v1.7.4）。服务在跑不等于在拦：
+// nftables 在跑但 input 链策略是 accept（或根本没有规则）就什么都没挡；
+// ufw 看 ufw status（ufw disable 后 ufw.service 仍是 active）；
+// firewalld 看 firewall-cmd --state（单元 active 不等于 daemon 在管）。
+func firewallBlocking(name string) bool {
+	switch name {
+	case "ufw":
+		out, err := adminExec("ufw", "status")
+		return err == nil && strings.Contains(out, "Status: active")
+	case "firewalld":
+		out, err := adminExec("firewall-cmd", "--state")
+		return err == nil && strings.TrimSpace(out) == "running"
+	default:
+		return firewallPolicy() == "drop"
+	}
+}
+
 // ---- 已放行端口（解析 + IP 限制）----
 //
 // 放行规则都在 inet filter script_input 链，IP 限制与 sing-box-08.sh 同一套：

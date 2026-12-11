@@ -555,12 +555,13 @@ func TestV171MainAssignsBeforeHeartbeat(t *testing.T) {
 	}
 }
 
-// P2-7：票据绑来源 IP，且只认 WebSocket 子协议里的票据（不进 URL）。
-func TestV171TermTicketIPAndNotInURL(t *testing.T) {
+// P2-7：票据只认 WebSocket 子协议里的（不进 URL）；v1.7.4 起不再绑来源 IP
+// （套 Cloudflare / 双栈切换时回源 IP 会变，强绑会让 WS 握手 403）。
+func TestV171TermTicketNotInURL(t *testing.T) {
 	h := newTermHub(t.TempDir(), nil, nil)
 	tk, _ := h.issue("local", "s", "1.1.1.1")
-	if _, ok := h.consume(tk, "s", "2.2.2.2"); ok {
-		t.Fatal("换了 IP 不能用")
+	if _, ok := h.consume(tk, "s"); !ok {
+		t.Fatal("同会话换 IP 也应该能用")
 	}
 	e := newTermTestEnv(t, nil)
 	tk = e.ticket(t, "local")

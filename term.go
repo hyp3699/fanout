@@ -9,6 +9,8 @@ package main
 // 安全要点：
 //   - 开终端前要重新输入面板口令（开了两步验证还要验证码，验证码用过即作废），
 //     换一张 60 秒有效、只能用一次、绑定当前会话与目标 VPS 的票据。
+//     票据不绑来源 IP：套 Cloudflare 或双栈切换时，验证请求与 WS 握手的
+//     回源 IP 会变，强绑会让终端直接 403「已断开」。
 //   - 没有会话 cookie 的请求（本机脚本令牌 X-Fanout-Local）一律不能开终端。
 //   - 重新验证失败按来源 IP 节流（同 IP 10 分钟错 5 次锁定，全局错 20 次锁 30 分钟），
 //     同时计入登录失败。
@@ -155,8 +157,9 @@ func (h *termHub) issue(server, sess, ip string) (string, error) {
 	return tok, nil
 }
 
-// consume 取出并作废票据：过期、会话不符、来源 IP 变了都算无效（取了就删，只能用一次）。
-func (h *termHub) consume(tok, sess, ip string) (termTicket, bool) {
+// consume 取出并作废票据：过期、会话不符都算无效（取了就删，只能用一次）。
+// 不比对来源 IP，见文件头注释。
+func (h *termHub) consume(tok, sess string) (termTicket, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t, ok := h.tickets[tok]
@@ -164,7 +167,7 @@ func (h *termHub) consume(tok, sess, ip string) (termTicket, bool) {
 		return termTicket{}, false
 	}
 	delete(h.tickets, tok)
-	if h.now().After(t.exp) || t.sess != sha256.Sum256([]byte(sess)) || t.ip != ip {
+	if h.now().After(t.exp) || t.sess != sha256.Sum256([]byte(sess)) {
 		return termTicket{}, false
 	}
 	return t, true
@@ -363,7 +366,7 @@ func (h *termHub) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "跨站请求被拒绝"})
 		return
 	}
-	tk, ok := h.consume(termTicketFrom(r), sess, h.auth.clientIP(r))
+	tk, ok := h.consume(termTicketFrom(r), sess)
 	if !ok {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "票据无效或已过期"})
 		return

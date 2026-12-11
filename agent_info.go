@@ -44,12 +44,17 @@ type agentInfo struct {
 type svcBrief struct {
 	Name    string `json:"name"`
 	Running bool   `json:"running"`
+	// Blocking 防火墙是不是真的在拦（v1.7.4）。只有防火墙这一项带这个字段，
+	// 其它服务为 nil（不输出）。服务在跑但 Blocking=false（nftables input
+	// 策略是 accept、ufw 没启用）时，卡片显示红色「未拦截」而不是「运行」。
+	Blocking *bool `json:"blocking,omitempty"`
 }
 
 // 变量：单测里换掉。
 var (
-	unitActiveFn    = unitActive
-	unitInstalledFn = func(unit string) bool { return detectService(unit) != "" }
+	unitActiveFn       = unitActive
+	unitInstalledFn    = func(unit string) bool { return detectService(unit) != "" }
+	firewallBlockingFn = firewallBlocking
 )
 
 // panelAliveFn 本进程所在机器上的面板是否在应答（面板进程自己恒为真；转发模式下由子机去探）。
@@ -79,13 +84,19 @@ func unitActive(unit string) bool {
 }
 
 // firewallBrief 本机用的是哪种防火墙：firewalld / ufw 优先（它们装着就是在管），否则 nftables。
+// v1.7.4：Running 只表示服务在跑，是否真在拦看 Blocking——nftables 的 input 链策略
+// 是 accept（或没有规则）时就什么都没挡，不能报成「运行」。
 func firewallBrief() svcBrief {
+	blocking := func(name string) *bool {
+		b := cachedBoolFor("firewall:"+name, func() bool { return firewallBlockingFn(name) })
+		return &b
+	}
 	for _, u := range []string{"firewalld", "ufw"} {
 		if unitInstalledFn(u) {
-			return svcBrief{Name: u, Running: unitActiveCached(u)}
+			return svcBrief{Name: u, Running: unitActiveCached(u), Blocking: blocking(u)}
 		}
 	}
-	return svcBrief{Name: "nftables", Running: unitActiveCached("nftables")}
+	return svcBrief{Name: "nftables", Running: unitActiveCached("nftables"), Blocking: blocking("nftables")}
 }
 
 // singboxRunningBrief 卡片上的 sing-box 运行状态：只要 is-active（缓存），

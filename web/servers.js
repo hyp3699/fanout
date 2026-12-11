@@ -40,12 +40,20 @@ var SRV_FW = ['ufw', 'firewalld', 'nftables', 'iptables', '防火墙'];
 
 function srvChips(i){
   const list = (i && i.services) || [];
-  const run = {};
-  list.forEach(x => { run[SRV_FW.includes(x.name) ? '防火墙' : x.name] = !!x.running; });
+  const run = {}, block = {};
+  list.forEach(x => {
+    const k = SRV_FW.includes(x.name) ? '防火墙' : x.name;
+    run[k] = !!x.running;
+    if(k === '防火墙' && typeof x.blocking === 'boolean') block[k] = x.blocking;
+  });
   if(i && !('sing-box' in run) && i.singbox_running !== undefined) run['sing-box'] = !!i.singbox_running;
-  return SRV_SVC.map(n => n in run
-    ? '<span class="badge ' + (run[n] ? 'ok' : 'bad') + '">' + esc(n) + ' ' + (run[n] ? '运行' : '停止') + '</span>'
-    : '<span class="badge">' + esc(n) + ' -</span>').join('');
+  return SRV_SVC.map(n => {
+    if(!(n in run)) return '<span class="badge">' + esc(n) + ' -</span>';
+    // v1.7.4：防火墙服务在跑但没设拦截规则（nftables input 策略 accept、ufw 没启用）
+    // 不报「运行」，显示红色「未拦截」；老版本子机没这个字段，仍按运行/停止。
+    if(n === '防火墙' && block[n] === false) return '<span class="badge bad">' + esc(n) + ' 未拦截</span>';
+    return '<span class="badge ' + (run[n] ? 'ok' : 'bad') + '">' + esc(n) + ' ' + (run[n] ? '运行' : '停止') + '</span>';
+  }).join('');
 }
 
 function srvStats(i){
