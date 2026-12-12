@@ -17,6 +17,11 @@ var xtermFitJS []byte
 //go:embed web/vendor/xterm.css
 var xtermCSS []byte
 
+// 链接弹窗的二维码（v1.7.15）：qrcode-generator，许可见 web/vendor/LICENSE-qrcode。
+//
+//go:embed web/vendor/qrcode.js
+var qrcodeJS []byte
+
 func registerVendorRoutes(mux *http.ServeMux) {
 	serve := func(body []byte, ctype string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -32,4 +37,5 @@ func registerVendorRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/vendor/xterm.js", serve(xtermJS, "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/vendor/addon-fit.js", serve(xtermFitJS, "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/vendor/xterm.css", serve(xtermCSS, "text/css; charset=utf-8"))
+	mux.HandleFunc("/vendor/qrcode.js", serve(qrcodeJS, "text/javascript; charset=utf-8"))
 }

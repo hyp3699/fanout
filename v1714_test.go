@@ -8,7 +8,7 @@ import (
 )
 
 // v1.7.14：网页终端脚本内联在主页里，主页必须 no-store，手机刷新才拿得到新的 term.js；
-// 并且拼进页面的是新版 Ctrl + 软键盘去重逻辑。
+// v1.7.15 起 Ctrl + 软键盘改成 CloudSSH 的做法：只改写 xterm 交出的数据，去重 / 拦截逻辑都去掉。
 func TestV1714IndexNoStoreAndTermIME(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handleIndex(rec, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -19,12 +19,14 @@ func TestV1714IndexNoStoreAndTermIME(t *testing.T) {
 		t.Fatalf("主页 Cache-Control 应为 no-store，实际 %q", cc)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"function termEatArm", "TERM_EAT_MS = 300", "'compositionend'", "function termImeCompEnd"} {
+	for _, want := range []string{"function termInput", "function termImeAttrs", "'enterkeyhint'"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("主页里的 term.js 缺少 %q", want)
 		}
 	}
-	if strings.Contains(body, "TERM_SWALLOW_MS") {
-		t.Fatal("旧的 1.5 秒丢一次逻辑应已去掉")
+	for _, gone := range []string{"TERM_SWALLOW_MS", "TERM_EAT_MS", "'beforeinput'", "function termImeClear"} {
+		if strings.Contains(body, gone) {
+			t.Fatalf("旧的 Ctrl 去重 / 拦截逻辑 %q 应已去掉", gone)
+		}
 	}
 }

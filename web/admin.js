@@ -488,27 +488,84 @@ document.addEventListener('click', async e => {
   if(act === 'config') return showNodeConfig(file);
 });
 
+// v1.7.15：每条链接一张卡（复制 + 二维码）；IP 直连且这台 VPS 有全局 IPv6 时，IPv4 / IPv6 各一张。
+// links_v6 由处理请求的那台机器给（与 links 一一对应，给不了的是空串；老版本子机没有这个字段）。
+function linkCardHTML(l, tag){
+  return '<div class="client lcard" data-link="' + esc(l) + '"><div class="crow">'
+    + (tag ? '<span class="cemail">' + esc(tag) + '</span>' : '') + '<span class="spacer"></span>'
+    + '<button class="icon" data-lqr="1" title="二维码">' + ICON.qr + '</button>'
+    + '<button class="icon" data-copy="' + esc(l) + '" title="复制">' + ICON.copy + '</button></div>'
+    + '<div class="share">' + esc(l) + '</div><div class="lqr" hidden></div></div>';
+}
+
+function linkCardsHTML(links, l6){
+  return (links || []).map((l, i) => {
+    const v6 = Array.isArray(l6) ? l6[i] : '';
+    return v6 ? linkCardHTML(l, 'IPv4') + linkCardHTML(v6, 'IPv6') : linkCardHTML(l, '');
+  }).join('');
+}
+
 async function showNodeLinks(file){
   // 先开弹窗写读取中：等请求回来才开的话，慢的时候点了像没点。
-  $('#logtitle').textContent = '分享链接 · ' + file;
-  $('#logtext').value = '读取中…';
-  openModal('logbox');
+  $('#lktitle').textContent = '分享链接 · ' + file;
+  $('#lkbody').innerHTML = '<div class="empty small">读取中…</div>';
+  openModal('linkbox');
   let d;
   try{ d = await api('/api/nodes/detail?file=' + encodeURIComponent(file)); }
   catch(e){ d = {error: String((e && e.message) || e)}; }
-  if(d.error){ $('#logtext').value = '读取失败：' + d.error; return toast(d.error, true); }
-  $('#logtitle').textContent = '分享链接 · ' + (d.node && d.node.tag || file);
-  let text = ((d.node && d.node.links) || []).join('\n') || '（还没有链接文件）';
+  if(d.error){ $('#lkbody').innerHTML = '<div class="empty small">读取失败：' + esc(d.error) + '</div>'; return toast(d.error, true); }
+  const n = d.node || {};
+  $('#lktitle').textContent = '分享链接 · ' + (n.tag || file);
+  const links = n.links || [];
+  let html = links.length ? linkCardsHTML(links, d.links_v6) : '<div class="empty small">还没有链接文件</div>';
   // v1.5.24：ShadowTLS 单条链接连上也走不通，要走 JSON 订阅。
-  if(d.node && d.node.protocol === 'shadowtls'){
-    text += '\n\n注意：ShadowTLS 单条链接连上也走不通（没有内层 SS 携带目标地址），'
-      + '要用 JSON 订阅导入：用户页 → 该用户 → “ShadowTLS 专用订阅（JSON）”。'
-      + 'Throne / sing-box 客户端走订阅才能用。';
+  if(n.protocol === 'shadowtls'){
+    html += '<div class="dim lnote">ShadowTLS 单条链接连不通，用 JSON 订阅导入：用户页 → 该用户 → “ShadowTLS 专用订阅（JSON）”。</div>';
   }
-  $('#logtext').value = text;
-  $('#logcopy').onclick = () => copy($('#logtext').value);
-  openModal('logbox');
+  $('#lkbody').innerHTML = html;
 }
+
+// 二维码库只在第一次点二维码时加载
+var qrLib = null;
+function loadQR(){
+  if(window.qrcode) return Promise.resolve(window.qrcode);
+  if(!qrLib) qrLib = new Promise((ok, bad) => {
+    const e = document.createElement('script');
+    e.src = 'vendor/qrcode.js';
+    e.onload = () => window.qrcode ? ok(window.qrcode) : bad(new Error('加载失败'));
+    e.onerror = () => { qrLib = null; bad(new Error('加载失败')); };
+    (document.head || document.body).appendChild(e);
+  });
+  return qrLib;
+}
+
+function qrDataURL(q, text){
+  if(q.stringToBytesFuncs && q.stringToBytesFuncs['UTF-8']) q.stringToBytes = q.stringToBytesFuncs['UTF-8'];
+  const c = q(0, 'L');
+  c.addData(text, 'Byte');
+  c.make();
+  return c.createDataURL(4, 2);
+}
+
+async function toggleLinkQR(card){
+  const box = card && card.querySelector('.lqr');
+  if(!box) return;
+  if(!box.hidden){ box.hidden = true; return; }
+  if(!box.dataset.done){
+    let q;
+    try{ q = await loadQR(); }catch(e){ return toast('二维码加载失败', true); }
+    let src;
+    try{ src = qrDataURL(q, card.dataset.link || ''); }catch(e){ return toast('链接太长，生成不了二维码', true); }
+    box.innerHTML = '<img alt="" src="' + esc(src) + '">';
+    box.dataset.done = '1';
+  }
+  box.hidden = false;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-lqr]');
+  if(b) toggleLinkQR(b.closest('.lcard'));
+});
 
 async function showNodeConfig(file){
   $('#logtitle').textContent = '入站配置 · ' + file;

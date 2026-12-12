@@ -257,3 +257,11 @@ textarea.dom{min-height:120px}
   transition:opacity .18s}
 .toast.show{opacity:1}
 .toast.bad{border-color:rgba(194,84,80,.5);color:var(--bad)}
+
+/* v1.7.15 链接弹窗：每条链接一张卡，复制 + 二维码 */
+.lcard .crow{min-height:28px}
+.lcard .share{margin:6px 0 0}
+.lqr{text-align:center;margin-top:8px}
+.lqr img{width:min(260px,100%);height:auto;image-rendering:pixelated;background:#fff;
+  padding:8px;border-radius:4px;box-sizing:border-box}
+.lnote{font-size:12px;line-height:1.6;margin-top:8px}

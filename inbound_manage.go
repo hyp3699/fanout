@@ -147,9 +147,15 @@ func handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	if n.Kind == "hysteria2" {
 		obfsPwd = hy2ObfsPassword(n)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"node": n, "config": cfg, "obfs_password": obfsPwd,
-	})
+	out := map[string]any{"node": n, "config": cfg, "obfs_password": obfsPwd}
+	// v1.7.15：本机有全局 IPv6 时，IP 直连的链接配一条 v6 链接（与 node.links 一一对应，给不了的是空串）
+	if v6 := hostGlobalIPv6(); v6 != "" {
+		out["ipv6"] = v6
+		if l6 := nodeLinksV6(n.Links, v6); l6 != nil {
+			out["links_v6"] = l6
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleNodeConfig 只取配置文本（「查看配置」）。

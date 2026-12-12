@@ -38,6 +38,8 @@ type agentInfo struct {
 	Services  []svcBrief `json:"services,omitempty"`
 	// PanelDown 转发模式（子机上装了面板）而本机面板没应答：主面板据此判「面板未运行」
 	PanelDown bool `json:"panel_down,omitempty"`
+	// IPv6 本机全局 IPv6（v1.7.15 起；没有或老版本不输出）
+	IPv6 string `json:"ipv6,omitempty"`
 }
 
 // svcBrief 卡片上的一个服务：名称 + 运行与否。
@@ -128,6 +130,7 @@ func collectAgentInfo() agentInfo {
 		return ""
 	})
 	in.SingboxRunning = singboxRunningBrief()
+	in.IPv6 = hostGlobalIPv6()
 	panelUp := panelAliveHere()
 	in.PanelDown = !panelUp
 	in.Services = []svcBrief{

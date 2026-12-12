@@ -179,8 +179,7 @@ async function openTerm(ticket, name, resume){
   const enc = new TextEncoder();
   const s = termSess = {term, fit, enc, ws: null, name, server: termTarget, token: (resume && resume.token) || '',
     closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0,
-    touch: null, fling: null, flingRaf: 0, vvDirty: false, swallow: null,
-    composing: false, compSeq: 0, compEndT: 0, keySeq: 0};
+    touch: null, fling: null, flingRaf: 0, vvDirty: false};
   // 刷新页面后接回：只试几次
   if(resume && resume.reload) s.tries = TERM_MAX_TRIES - 3;
   if(s.token) termSave(s);
@@ -429,57 +428,16 @@ function termSend(s, d){
 }
 
 // 键盘 / 软键盘 / 粘贴进来的数据都走这里（term.onData → WebSocket 前的唯一出口）
-// Ctrl / Alt 锁定只作用于「一个字符」：软键盘提交的一整段词、焦点 / 鼠标上报都不吃掉锁定（v1.7.8）。
-// v1.7.14：锁定被一个字用掉后（不管这个字先从 beforeinput 还是 onData 到），记下「被吃掉的字」：
-//   · 这一下按键的重影（xterm 的 keydown(229) 比对、input 事件、compositionend 定稿、输入法再提交…）
-//     在 300ms 内从哪条路、以什么顺序到都去掉，不只丢一次；
-//   · 这个字是在一段组字里打的：认这段组字本身（不限时）——组字没结束前接着打的字会和它连成
-//     "cls" 一起定稿，只去掉打头的 c；中文输入法定稿成汉字则原样发；
-//   · 组字中绝不改 textarea 的值（安卓 Chrome 上改值会让输入法把组字里的字再提交一遍，
-//     v1.7.9 多出来的 c 就是这么来的），等这段组字结束、xterm 读完再清空。
-var TERM_EAT_MS = 300;
-function termEatSame(a, b){
-  return typeof a === 'string' && typeof b === 'string' && a.length > 0 && b.length > 0 &&
-    a.charAt(0).toLowerCase() === b.charAt(0).toLowerCase();
-}
-// fromData：字是从 onData 到的——刚结束的组字定稿交出的，也算那段组字的
-function termEatArm(s, d, composing, fromData){
-  const now = Date.now();
-  const justEnded = !!fromData && !composing && s.compEndT && now - s.compEndT <= TERM_EAT_MS;
-  s.swallow = {d, t: now, sess: (composing || justEnded) ? (s.compSeq || 0) : 0, endT: justEnded ? s.compEndT : 0};
-}
-// 被吃掉的字还要不要拦：它那段组字还没结束（或刚结束、xterm 还在定稿），或者离它不到 300ms
-function termEatLive(s, w, now){
-  if(w.sess && w.sess === s.compSeq && (s.composing || (w.endT && now - w.endT <= TERM_EAT_MS))) return true;
-  return now - w.t <= TERM_EAT_MS;
-}
-function termEatInSess(s, w){
-  return !!(w.sess && w.sess === s.compSeq);
-}
+// v1.7.15 起照 CloudSSH 的做法：锁定的 Ctrl / Alt 只在这里改写 xterm 交出来的数据。
+//   不看 beforeinput、不取消输入事件、不改隐藏 textarea 的值、不抢在 xterm 前面先发——
+//   输入法以为打进去的字和 textarea 里的字始终一致，就不会再补交一次（v1.7.9～1.7.14 多出来的 c）。
+// 锁定只作用于「一个字符」：软键盘一次交出的整段词、焦点 / 鼠标上报都不吃掉锁定（v1.7.8）。
 function termInput(s, d){
   if(typeof d !== 'string' || !d) return;
-  const w = s.swallow;
-  if(w && !termIsReport(d)){
-    const now = Date.now();
-    if(!termEatLive(s, w, now)) s.swallow = null;
-    else{
-      const inSess = termEatInSess(s, w);
-      if(termEatSame(d, w.d)){
-        // 组字结束时可能连着后面的字一起交出来（"c" + "ls"）：只去掉打头那个
-        d = d.slice(1);
-        if(inSess){ w.sess = 0; w.t = now; } // 这段组字交过了；之后 300ms 内别的路来的重影照样去掉
-      }else if(inSess && !s.composing){
-        w.sess = 0; // 这段组字定稿成了别的（如汉字）：原样发，不再按组字认
-      }
-      if(!d) return;
-    }
-  }
   if(s.mod && termModApplies(d)){
     const mod = s.mod;
     termSetMod(s, null);
-    termEatArm(s, d, !!s.composing, true);
     termSend(s, termApplyMod(d, mod));
-    if(!s.composing) termImeClear(s);
     return;
   }
   termSend(s, d);
@@ -489,70 +447,15 @@ function termModApplies(d){
   return typeof d === 'string' && d.length === 1 && !termIsReport(d);
 }
 
-/* 安卓输入法常走 composition / input（keydown 是 229），字可能迟迟不进 onData。
-   锁定 Ctrl / Alt 时在 xterm 的隐藏 textarea 上先看 beforeinput：单个字直接换成控制码发出、
-   消耗锁定、能取消就取消；同一个字之后再从 xterm 吐出来，由 termInput 按上面的规则去掉。 */
-function termImeBeforeInput(s, e){
-  if(!s || !e) return false;
-  const t = e.inputType || '';
-  if(t !== 'insertText' && t !== 'insertCompositionText') return false;
-  const d = e.data;
-  const composing = !!s.composing || t === 'insertCompositionText';
-  if(!s.mod){
-    // 锁定已被这一下用掉（字先从 onData 到了），输入法又提交同一个字：能取消就取消
-    const w = s.swallow;
-    if(w && t === 'insertText' && typeof d === 'string' && d.length === 1 && termEatSame(d, w.d) && termEatLive(s, w, Date.now())){
-      if(e.cancelable && e.preventDefault) e.preventDefault();
-      return true;
-    }
-    return false;
-  }
-  if(!termModApplies(d)) return false;
-  const mod = s.mod;
-  termSetMod(s, null);
-  if(t === 'insertCompositionText' && !s.composing){ s.composing = true; s.compSeq = (s.compSeq || 0) + 1; } // 没收到 compositionstart 也按组字认
-  termEatArm(s, d, composing, false);
-  termSend(s, termApplyMod(d, mod));
-  if(e.cancelable && e.preventDefault) e.preventDefault();
-  if(!composing) termImeClear(s);
-  return true;
-}
-
-// 清空 xterm 的隐藏 textarea，免得被吃掉的字留在里面被输入法当上下文再组字 / 再提交。
-// 只在没有组字时清；xterm 在 keydown(229) 时记下旧值、setTimeout(0) 后比对发差值，
-// 中间插进新的按键就不清（否则旧值比新值长会被当成退格发出去）。
-function termImeClear(s){
-  const k = s.keySeq || 0;
-  setTimeout(() => {
-    if(termSess !== s || s.composing || (s.keySeq || 0) !== k) return;
-    let ta = null;
-    try{ ta = s.term.textarea; }catch(e){}
-    if(ta && ta.value) try{ ta.value = ''; }catch(e){}
-  }, 0);
-}
-
-function termImeCompStart(s){
-  s.composing = true;
-  s.compSeq = (s.compSeq || 0) + 1;
-}
-function termImeCompUpdate(s, e){
-  // xterm 的组字浮层会显示整段组字（"cl"）：被吃掉的 c 已经发成 ^C，不再显示它
-  const w = s.swallow;
-  if(!w || !termEatInSess(s, w) || !e || !termEatSame(e.data, w.d)) return;
-  let v = null;
-  try{ v = s.term.element.querySelector('.composition-view'); }catch(x){}
-  if(v) v.textContent = String(e.data).slice(1);
-}
-function termImeCompEnd(s){
-  const now = Date.now();
-  s.composing = false;
-  s.compEndT = now;
-  const w = s.swallow;
-  if(w && termEatInSess(s, w)){
-    w.endT = now;
-    // 等 xterm 的定稿（setTimeout 0）读完 textarea 再清
-    setTimeout(() => termImeClear(s), 0);
-  }
+// 同 CloudSSH：关掉隐藏 textarea 的自动纠错 / 补全 / 大写 / 拼写检查，回车键显示为回车
+function termImeAttrs(ta){
+  if(!ta || !ta.setAttribute) return;
+  ta.setAttribute('autocomplete', 'off');
+  ta.setAttribute('autocorrect', 'off');
+  ta.setAttribute('autocapitalize', 'off');
+  ta.setAttribute('spellcheck', 'false');
+  ta.setAttribute('enterkeyhint', 'enter');
+  try{ ta.spellcheck = false; }catch(e){}
 }
 
 function termImeBind(s, on){
@@ -560,26 +463,12 @@ function termImeBind(s, on){
   try{ ta = s.term.textarea; }catch(e){}
   if(!ta || !ta.addEventListener) return;
   if(on){
-    s.onBI = e => termImeBeforeInput(s, e);
-    s.onKD = () => { s.keySeq = (s.keySeq || 0) + 1; };
-    s.onCS = () => termImeCompStart(s);
-    s.onCU = e => termImeCompUpdate(s, e);
-    s.onCE = () => termImeCompEnd(s);
-    ta.addEventListener('beforeinput', s.onBI, true);
-    ta.addEventListener('keydown', s.onKD, true);
-    ta.addEventListener('compositionstart', s.onCS, true);
-    ta.addEventListener('compositionupdate', s.onCU); // 冒泡阶段：在 xterm 自己的处理之后
-    ta.addEventListener('compositionend', s.onCE, true);
+    termImeAttrs(ta);
     // 收起键盘（textarea 失焦）后系统可能先缩 / 后放 visualViewport：稍后再量一次
     s.onBlur = () => termViewportLater();
     ta.addEventListener('blur', s.onBlur);
-  }else if(s.onBI && ta.removeEventListener){
-    ta.removeEventListener('beforeinput', s.onBI, true);
-    if(s.onKD) ta.removeEventListener('keydown', s.onKD, true);
-    if(s.onCS) ta.removeEventListener('compositionstart', s.onCS, true);
-    if(s.onCU) ta.removeEventListener('compositionupdate', s.onCU);
-    if(s.onCE) ta.removeEventListener('compositionend', s.onCE, true);
-    if(s.onBlur) ta.removeEventListener('blur', s.onBlur);
+  }else if(s.onBlur && ta.removeEventListener){
+    ta.removeEventListener('blur', s.onBlur);
   }
 }
 

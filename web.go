@@ -1148,6 +1148,18 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="linkbox">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="lktitle">分享链接</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="linkbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="lkbody"></div>
+  </div>
+</div>
 <div class="modal" id="logbox">
   <div class="sheet">
     <div class="head">
