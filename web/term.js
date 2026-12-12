@@ -178,7 +178,8 @@ async function openTerm(ticket, name, resume){
   try{ fit.fit(); }catch(e){}
   const enc = new TextEncoder();
   const s = termSess = {term, fit, enc, ws: null, name, server: termTarget, token: (resume && resume.token) || '',
-    closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0};
+    closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0,
+    touch: null, fling: null, flingRaf: 0, vvDirty: false, swallow: null};
   // 刷新页面后接回：只试几次
   if(resume && resume.reload) s.tries = TERM_MAX_TRIES - 3;
   if(s.token) termSave(s);
@@ -195,6 +196,8 @@ async function openTerm(ticket, name, resume){
   s.onUp = e => { if(e.pointerType === 'mouse' && e.button === 0 && termSelection(s)) termCopySel(s); };
   const box = $('#termBox');
   if(box && box.addEventListener) box.addEventListener('pointerup', s.onUp);
+  termTouchBind(s, box, true);
+  termImeBind(s, true);
   term.onResize(sz => { if(s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({t: 'resize', cols: sz.cols, rows: sz.rows})); });
   termWatchViewport(true);
   s.tick = setInterval(termWake, 15000);
@@ -321,6 +324,9 @@ function termClose(){
     termWatchViewport(false);
     const box = $('#termBox');
     if(box && box.removeEventListener && s.onUp) box.removeEventListener('pointerup', s.onUp);
+    termTouchBind(s, box, false);
+    termImeBind(s, false);
+    termFlingStop(s);
     try{ s.term.dispose(); }catch(e){}
   }
   termForget();
@@ -380,6 +386,7 @@ function termApplyMod(d, mod){
   if(d.length !== 1) return d;
   if(d === ' ') return '\x00';
   if(d === '?') return '\x7f';
+  if(d === '/') return '\x1f'; // 同 xterm：Ctrl+/ = ^_
   let c = d.charCodeAt(0);
   if(c >= 97 && c <= 122) c -= 32;
   if(c >= 64 && c <= 95) return String.fromCharCode(c & 0x1f);
@@ -398,12 +405,56 @@ function termSend(s, d){
 }
 
 // 键盘 / 软键盘 / 粘贴进来的数据都走这里
+// Ctrl / Alt 锁定只作用于「一个字符」：软键盘提交的一整段词、焦点 / 鼠标上报都不吃掉锁定（v1.7.8）。
+// 输入法那条路（beforeinput）已经替这个字发过控制码时，xterm 随后吐出的同一个字丢掉一次。
+var TERM_SWALLOW_MS = 3000;
 function termInput(s, d){
-  if(s.mod && !termIsReport(d)){
+  const w = s.swallow;
+  if(w && !termIsReport(d)){
+    s.swallow = null;
+    // 组字结束时可能连着后面的字一起交出来（"c" + "ls"）：只去掉打头那个
+    if(Date.now() - w.t < TERM_SWALLOW_MS && typeof d === 'string' && d.charAt(0) === w.d){
+      d = d.slice(1);
+      if(!d) return;
+    }
+  }
+  if(s.mod && termModApplies(d)){
     d = termApplyMod(d, s.mod);
     termSetMod(s, null);
   }
   termSend(s, d);
+}
+
+function termModApplies(d){
+  return typeof d === 'string' && d.length === 1 && !termIsReport(d);
+}
+
+/* 安卓输入法常走 composition / input（keydown 是 229），字可能迟迟不进 onData。
+   锁定 Ctrl / Alt 时在 xterm 的隐藏 textarea 上先看 beforeinput：单个字直接换成控制码发出、
+   消耗锁定、尽量取消这次输入；取消不了（组字中）就记下，xterm 之后再吐这个字时丢掉。 */
+function termImeBeforeInput(s, e){
+  if(!s || !s.mod || !e) return false;
+  const t = e.inputType || '';
+  if(t !== 'insertText' && t !== 'insertCompositionText') return false;
+  const d = e.data;
+  if(!termModApplies(d)) return false;
+  const mod = s.mod;
+  termSetMod(s, null);
+  termSend(s, termApplyMod(d, mod));
+  // 能取消（普通 insertText）：字不进 textarea，xterm 也就不会再发；取消不了（组字）就等着丢掉它
+  if(e.cancelable && e.preventDefault) e.preventDefault();
+  else s.swallow = {d, t: Date.now()};
+  return true;
+}
+
+function termImeBind(s, on){
+  let ta = null;
+  try{ ta = s.term.textarea; }catch(e){}
+  if(!ta || !ta.addEventListener) return;
+  if(on){
+    s.onBI = e => termImeBeforeInput(s, e);
+    ta.addEventListener('beforeinput', s.onBI, true);
+  }else if(s.onBI && ta.removeEventListener) ta.removeEventListener('beforeinput', s.onBI, true);
 }
 
 function termSetMod(s, m){
@@ -423,6 +474,19 @@ function termSyncMods(){
 
 function termAppCursor(term){
   try{ return !!(term.modes && term.modes.applicationCursorKeysMode); }catch(e){ return false; }
+}
+
+// 一次点按只算一次：pointerdown 记下这一下，同一下里多来的 click（触摸 + 兼容鼠标事件）丢掉
+var termBarArm = null;
+function termBarDown(k){ termBarArm = {k, used: false}; }
+function termBarClick(k){
+  const a = termBarArm;
+  if(a && a.k === k){
+    if(a.used) return false;
+    a.used = true;
+  }else termBarArm = null;
+  termPress(k);
+  return true;
 }
 
 function termPress(k){
@@ -602,6 +666,11 @@ function termPasteSend(){
   try{ termSess && termSess.term.focus(); }catch(e){}
 }
 
+function termPasteCancel(){
+  termClosePaste();
+  try{ termSess && termSess.term.focus(); }catch(e){}
+}
+
 function termCloseSheets(){ termCloseCopy(); termClosePaste(); }
 
 /* ---- 软键盘弹出时：终端整体缩到可视区，快捷键栏贴在键盘正上方 ---- */
@@ -619,18 +688,27 @@ function termFitView(){
   return {h, top};
 }
 
+// 行列真的变了才 fit；手指正在滑 / 惯性中先不动，结束后补一次
 function termRefit(s){
   if(!s) return;
   clearTimeout(s.fitT);
   s.fitT = setTimeout(() => {
     s.fitT = 0;
-    if(termSess === s) try{ s.fit.fit(); }catch(e){}
+    if(termSess !== s) return;
+    if(termTouchBusy(s)){ s.vvDirty = true; return; }
+    try{
+      const p = s.fit.proposeDimensions ? s.fit.proposeDimensions() : null;
+      if(p && p.cols === s.term.cols && p.rows === s.term.rows) return;
+      s.fit.fit();
+    }catch(e){}
   }, 120);
 }
 
 function termOnViewport(){
+  const s = termSess;
+  if(s && termTouchBusy(s)){ s.vvDirty = true; return; }
   termFitView();
-  termRefit(termSess);
+  termRefit(s);
 }
 
 function termOnRotate(){
@@ -663,7 +741,7 @@ function initTerm(){
   const keys = $('#termKeys');
   if(keys) keys.innerHTML = termBarHTML();
   [['#tcAll', termCopyAll], ['#tcSel', termCopyPicked], ['#tcClose', termCloseCopy],
-    ['#tpSend', termPasteSend], ['#tpClose', termClosePaste]].forEach(x => { const b = $(x[0]); if(b) b.onclick = x[1]; });
+    ['#tpSend', termPasteSend], ['#tpClose', termPasteCancel]].forEach(x => { const b = $(x[0]); if(b) b.onclick = x[1]; });
   if(!document.__termWake){
     document.__termWake = true;
     document.addEventListener('visibilitychange', termOnVisible);
@@ -676,14 +754,216 @@ function initTerm(){
 }
 
 // 点快捷键别把焦点从终端抢走（手机上会收起键盘）；复制要用的点击手势仍在 click 里
+function termBarTarget(e){
+  return e && e.target && e.target.closest ? e.target.closest('[data-tk]') : null;
+}
+if(typeof document !== 'undefined') document.addEventListener('pointerdown', e => {
+  const t = termBarTarget(e);
+  if(!t) return;
+  if(e.preventDefault) e.preventDefault(); // 不抢焦点，输入法不收
+  termBarDown(t.dataset.tk);
+});
 if(typeof document !== 'undefined') document.addEventListener('mousedown', e => {
-  const t = e.target && e.target.closest ? e.target.closest('[data-tk]') : null;
-  if(t && e.preventDefault) e.preventDefault();
+  if(termBarTarget(e) && e.preventDefault) e.preventDefault();
 });
 
 if(typeof document !== 'undefined') document.addEventListener('click', e => {
   const t = e.target && e.target.closest ? e.target : null;
   if(!t) return;
   const k = t.closest('[data-tk]');
-  if(k){ e.preventDefault && e.preventDefault(); termPress(k.dataset.tk); }
+  if(k){ e.preventDefault && e.preventDefault(); termBarClick(k.dataset.tk); }
 });
+
+/* ---- 手机上滑动终端翻页（v1.7.8）----
+   xterm 自带的触摸滚动把每次 touchmove 的几像素加到 viewport.scrollTop，再按行四舍五入，
+   光标闪烁 / 输出一刷新又被拉回整行，慢慢滑几乎不动，也没有惯性；没被它处理的 touchmove
+   还会让浏览器去拖整页（软键盘弹出时触发 visualViewport scroll → 重排、重 fit）。
+   这里自己接管：手指 1:1 跟随（按真实行高换算、小数留着累加），松手按速度惯性衰减。 */
+var TERM_TAP_SLOP = 10;      // px：超过才算滑动，否则是点按（点按照旧聚焦 / 弹键盘）
+var TERM_VEL_WINDOW = 100;   // ms：松手速度取最后这段
+var TERM_FLING_MIN = 0.3;    // px/ms：低于这个不惯性
+var TERM_FLING_MAX = 8;      // px/ms
+var TERM_FLING_STOP = 0.02;  // px/ms：惯性降到这个就停
+var TERM_FLING_DECAY = 0.95; // 每 16ms 速度剩下的比例
+
+function termCellHeight(term){
+  try{
+    const h = term._core._renderService.dimensions.css.cell.height;
+    if(h > 0) return h;
+  }catch(e){}
+  try{
+    const r = term.element && term.element.querySelector && term.element.querySelector('.xterm-rows');
+    if(r && r.offsetHeight > 0 && term.rows > 0) return r.offsetHeight / term.rows;
+  }catch(e){}
+  const fs = (term && term.options && term.options.fontSize) || 14;
+  return Math.max(1, fs * 1.2);
+}
+
+// 像素 → 整行，余下的小数留给下一次。px > 0 = 手指往上推 = 看更新的内容
+function termTouchLines(acc, px, cellH){
+  const a = (acc || 0) + px;
+  const h = cellH > 0 ? cellH : 1;
+  const n = Math.trunc(a / h);
+  return {lines: n, acc: a - n * h};
+}
+
+// 松手速度（px/ms，正 = 往上推）：只看最后 TERM_VEL_WINDOW 内的样本；停住再松手就是 0
+function termTouchVelocity(samples, now){
+  if(!samples || samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  if(now - last.t > TERM_VEL_WINDOW) return 0;
+  let first = last;
+  for(let i = samples.length - 1; i >= 0; i--){
+    if(last.t - samples[i].t > TERM_VEL_WINDOW) break;
+    first = samples[i];
+  }
+  const dt = last.t - first.t;
+  if(dt <= 0) return 0;
+  const v = (first.y - last.y) / dt;
+  return Math.max(-TERM_FLING_MAX, Math.min(TERM_FLING_MAX, v));
+}
+
+function termFlingDecay(v, dt){ return v * Math.pow(TERM_FLING_DECAY, dt / 16); }
+
+// 鼠标模式（htop / 开了 mouse 的 vim、tmux）→ 发滚轮；备用屏没鼠标 → 不管；其余滚回滚缓冲
+function termScrollMode(term){
+  try{ if(term.modes && term.modes.mouseTrackingMode && term.modes.mouseTrackingMode !== 'none') return 'mouse'; }catch(e){}
+  try{ if(term.buffer.active.type === 'alternate') return 'none'; }catch(e){}
+  return 'buffer';
+}
+
+// 滚 n 行；返回是否真的动了（到顶 / 到底就停惯性）
+function termScrollBy(s, n, pt){
+  if(!n) return true;
+  const term = s.term;
+  const mode = termScrollMode(term);
+  if(mode === 'buffer'){
+    let before = null;
+    try{ before = term.buffer.active.viewportY; }catch(e){}
+    try{ term.scrollLines(n); }catch(e){ return false; }
+    let after = null;
+    try{ after = term.buffer.active.viewportY; }catch(e){}
+    return before === null || after === null || before !== after;
+  }
+  if(mode === 'mouse'){
+    const tgt = (term.element && term.element.querySelector && term.element.querySelector('.xterm-screen')) || term.element;
+    if(!tgt || !tgt.dispatchEvent || typeof WheelEvent === 'undefined') return false;
+    const p = pt || s.touchPt || {x: 0, y: 0};
+    for(let i = 0; i < Math.abs(n); i++){
+      try{
+        tgt.dispatchEvent(new WheelEvent('wheel', {deltaY: n > 0 ? 1 : -1, deltaMode: 1,
+          clientX: p.x, clientY: p.y, bubbles: true, cancelable: true}));
+      }catch(e){ return false; }
+    }
+    return true;
+  }
+  return false;
+}
+
+function termTouchBusy(s){ return !!(s && (s.touch || s.fling)); }
+
+function termTouchFind(list, id){
+  if(!list) return null;
+  for(let i = 0; i < list.length; i++) if(list[i].identifier === id) return list[i];
+  return null;
+}
+
+function termNow(){ return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(); }
+
+function termFlingStop(s){
+  if(!s || !s.fling) return;
+  try{ if(s.flingRaf) cancelAnimationFrame(s.flingRaf); }catch(e){}
+  s.fling = null;
+  s.flingRaf = 0;
+  termTouchIdle(s);
+}
+
+// 手势全部结束：补做期间被推迟的 visualViewport 调整
+function termTouchIdle(s){
+  if(termTouchBusy(s) || !s.vvDirty) return;
+  s.vvDirty = false;
+  if(termSess === s) termOnViewport();
+}
+
+function termTouchStart(s, e){
+  const hadFling = !!s.fling;
+  termFlingStop(s);
+  if(!e.touches || e.touches.length !== 1){ s.touch = null; return; }
+  const t = e.touches[0];
+  const now = termNow();
+  s.touch = {id: t.identifier, y0: t.clientY, x0: t.clientX, y: t.clientY, acc: 0, moved: false,
+    stopped: hadFling, samples: [{y: t.clientY, t: now}], cell: termCellHeight(s.term)};
+  s.touchPt = {x: t.clientX, y: t.clientY};
+  if(e.stopPropagation) e.stopPropagation(); // 不让 xterm 自己的触摸滚动再滚一遍
+}
+
+function termTouchMove(s, e){
+  const g = s.touch;
+  if(!g) return;
+  const t = termTouchFind(e.touches, g.id) || termTouchFind(e.changedTouches, g.id);
+  if(e.stopPropagation) e.stopPropagation();
+  if(e.cancelable && e.preventDefault) e.preventDefault(); // 页面不跟着动
+  if(!t) return;
+  if(!g.moved && Math.abs(t.clientY - g.y0) < TERM_TAP_SLOP && Math.abs(t.clientX - g.x0) < TERM_TAP_SLOP) return;
+  g.moved = true;
+  const now = termNow();
+  const r = termTouchLines(g.acc, g.y - t.clientY, g.cell);
+  g.acc = r.acc;
+  g.y = t.clientY;
+  g.samples.push({y: t.clientY, t: now});
+  if(g.samples.length > 20) g.samples.shift();
+  s.touchPt = {x: t.clientX, y: t.clientY};
+  if(r.lines) termScrollBy(s, r.lines);
+}
+
+function termTouchEnd(s, e){
+  const g = s.touch;
+  if(!g) return;
+  if(e.touches && termTouchFind(e.touches, g.id)) return; // 还有这根手指
+  s.touch = null;
+  // 滑过 / 只是按停惯性：别再合成点击（不弹键盘）
+  if((g.moved || g.stopped) && e.cancelable && e.preventDefault) e.preventDefault();
+  const v = g.moved && e.type !== 'touchcancel' ? termTouchVelocity(g.samples, termNow()) : 0;
+  if(Math.abs(v) >= TERM_FLING_MIN) termFlingStart(s, v, g.acc, g.cell);
+  else termTouchIdle(s);
+}
+
+function termFlingStart(s, v, acc, cell){
+  if(typeof requestAnimationFrame === 'undefined') return termTouchIdle(s);
+  let last = termNow();
+  const st = {v, acc: acc || 0};
+  s.fling = st;
+  const step = () => {
+    s.flingRaf = 0;
+    if(termSess !== s || s.fling !== st) return;
+    const now = termNow();
+    const dt = Math.min(64, Math.max(1, now - last));
+    last = now;
+    const r = termTouchLines(st.acc, st.v * dt, cell);
+    st.acc = r.acc;
+    st.v = termFlingDecay(st.v, dt);
+    const moved = r.lines ? termScrollBy(s, r.lines) : true;
+    if(!moved || Math.abs(st.v) < TERM_FLING_STOP){ s.fling = null; return termTouchIdle(s); }
+    s.flingRaf = requestAnimationFrame(step);
+  };
+  s.flingRaf = requestAnimationFrame(step);
+}
+
+// 只在触摸设备上接管（鼠标 / 触控板滚轮照旧走 xterm）
+function termTouchBind(s, box, on){
+  if(!box || !box.addEventListener) return;
+  if(on){
+    s.onTS = e => termTouchStart(s, e);
+    s.onTM = e => termTouchMove(s, e);
+    s.onTE = e => termTouchEnd(s, e);
+    box.addEventListener('touchstart', s.onTS, {capture: true, passive: true});
+    box.addEventListener('touchmove', s.onTM, {capture: true, passive: false});
+    box.addEventListener('touchend', s.onTE, {capture: true, passive: false});
+    box.addEventListener('touchcancel', s.onTE, {capture: true, passive: false});
+  }else if(s.onTS && box.removeEventListener){
+    box.removeEventListener('touchstart', s.onTS, {capture: true});
+    box.removeEventListener('touchmove', s.onTM, {capture: true});
+    box.removeEventListener('touchend', s.onTE, {capture: true});
+    box.removeEventListener('touchcancel', s.onTE, {capture: true});
+  }
+}

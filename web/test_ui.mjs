@@ -2062,7 +2062,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(ctx.termKeySeq('pgup', false, 'ctrl') === '\x1b[5;5~', 'Ctrl + PgUp');
   assert(ctx.termKeySeq('escape', false, null) === '\x1b' && ctx.termKeySeq('escape', false, 'alt') === '\x1b\x1b' && ctx.termKeySeq('tab', false, null) === '\t', 'Esc / Tab');
   assert(ctx.termApplyMod('c', 'ctrl') === '\x03' && ctx.termApplyMod('D', 'ctrl') === '\x04' && ctx.termApplyMod('[', 'ctrl') === '\x1b', 'Ctrl + 字母');
-  assert(ctx.termApplyMod(' ', 'ctrl') === '\x00' && ctx.termApplyMod('_', 'ctrl') === '\x1f' && ctx.termApplyMod('/', 'ctrl') === '/', 'Ctrl + 空格 / 符号');
+  assert(ctx.termApplyMod(' ', 'ctrl') === '\x00' && ctx.termApplyMod('_', 'ctrl') === '\x1f' && ctx.termApplyMod('/', 'ctrl') === '\x1f' && ctx.termApplyMod('|', 'ctrl') === '|', 'Ctrl + 空格 / 符号（v1.7.8 起 Ctrl+/ = ^_，同 xterm）');
   assert(ctx.termApplyMod('b', 'alt') === '\x1bb', 'Alt 加 ESC 前缀');
   assert(ctx.termIsReport('\x1b[I') && ctx.termIsReport('\x1b[<0;1;1M') && !ctx.termIsReport('\x1b[A'), '识别焦点 / 鼠标上报');
 
@@ -2182,6 +2182,318 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
 
   ctx.termClose();
   assert(el('#termCopy').hidden === true && el('#termPaste').hidden === true, '关终端时收起复制 / 粘贴视图');
+}
+
+// ---- v1.7.8 手机触摸滚动 / 快捷键栏逐键核对 / 软键盘 Ctrl ----
+{
+  const socks = [];
+  class FakeWS {
+    constructor(url, protos) { this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(typeof d === 'string' ? d : new TextDecoder().decode(d)); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+  }
+  const wheels = [];
+  class FakeWheel { constructor(t, o) { this.type = t; Object.assign(this, o); } }
+  class FakeTerm {
+    constructor() {
+      this.cols = 80; this.rows = 24; this.blurred = 0; this.focused = 0; this.pasted = []; this.sel = '';
+      this.modes = {applicationCursorKeysMode: false, mouseTrackingMode: 'none'};
+      this.buffer = {active: {type: 'normal', viewportY: 500, baseY: 500, length: 524, getLine: () => null}};
+      this.scrolled = [];
+      this._core = {_renderService: {dimensions: {css: {cell: {height: 15}}}}};
+      this.taL = {};
+      this.textarea = {value: '', addEventListener: (t, fn) => { this.taL[t] = fn; }, removeEventListener: (t) => { delete this.taL[t]; }};
+      const screen = {dispatchEvent: (ev) => { wheels.push(ev); return true; }};
+      this.element = {querySelector: (q) => q === '.xterm-screen' ? screen : null};
+    }
+    scrollLines(n) {
+      this.scrolled.push(n);
+      const b = this.buffer.active;
+      b.viewportY = Math.max(0, Math.min(b.baseY, b.viewportY + n));
+    }
+    loadAddon() {} open() {} dispose() {} onResize() {} write() {} reset() {}
+    focus() { this.focused++; }
+    blur() { this.blurred++; }
+    onData(fn) { this.dataFn = fn; }
+    attachCustomKeyEventHandler() {}
+    hasSelection() { return !!this.sel; }
+    getSelection() { return this.sel; }
+    clearSelection() { this.sel = ''; }
+    paste(t) { this.pasted.push(t); this.dataFn(t); }
+  }
+  let T = 1000;
+  const rafQ = [];
+  Object.assign(ctx, {WebSocket: FakeWS, Terminal: FakeTerm, TextEncoder, WheelEvent: FakeWheel,
+    performance: {now: () => T},
+    requestAnimationFrame: (fn) => { rafQ.push(fn); return rafQ.length; },
+    cancelAnimationFrame: (id) => { if (rafQ[id - 1]) rafQ[id - 1] = null; }});
+  Object.assign(win, {Terminal: FakeTerm});
+  const runRaf = (max = 500) => { let n = 0; while (n < max) { const i = rafQ.findIndex(f => f); if (i < 0) break; const f = rafQ[i]; rafQ[i] = null; T += 16; f(); n++; } return n; };
+
+  // ---- 纯计算 ----
+  let r = ctx.termTouchLines(0, 7, 15);
+  assert(r.lines === 0 && r.acc === 7, '触摸：不足一行的位移留着');
+  r = ctx.termTouchLines(r.acc, 9, 15);
+  assert(r.lines === 1 && r.acc === 1, '触摸：小数累加够一行就滚一行（7+9=16 → 1 行余 1）');
+  r = ctx.termTouchLines(0, -46, 15);
+  assert(r.lines === -3 && r.acc === -1, '触摸：往下拉是负行数，余数同号');
+  let acc = 0, total = 0;
+  for (let i = 0; i < 30; i++) { const x = ctx.termTouchLines(acc, 3, 15); acc = x.acc; total += x.lines; }
+  assert(total === 6, '触摸：慢慢滑 30×3px = 90px = 6 行，一点不丢（' + total + '）');
+  assert(ctx.termTouchVelocity([{y: 300, t: 0}, {y: 250, t: 50}, {y: 200, t: 100}], 100) === 1, '松手速度：100px / 100ms = 1px/ms（往上推为正）');
+  assert(ctx.termTouchVelocity([{y: 300, t: 0}, {y: 200, t: 100}], 400) === 0, '停住再松手：没有惯性');
+  assert(ctx.termTouchVelocity([{y: 0, t: 0}, {y: 2000, t: 10}], 10) === -8, '速度封顶');
+  assert(Math.abs(ctx.termFlingDecay(1, 16) - 0.95) < 1e-9 && ctx.termFlingDecay(1, 160) < 0.6, '惯性按时间衰减');
+  assert(ctx.termCellHeight({_core: {_renderService: {dimensions: {css: {cell: {height: 17}}}}}}) === 17, '行高取 xterm 实际 cell 高');
+  assert(ctx.termCellHeight({options: {fontSize: 10}}) === 12, '取不到时按字号估');
+
+  await ctx.openTerm('tk8', '东京');
+  await flush(5);
+  const ws = socks[socks.length - 1];
+  ws.open();
+  const s = ctx.termSess, term = s.term;
+  const sent = () => ws.sent.slice();
+  const last = () => ws.sent[ws.sent.length - 1];
+  const tch = (id, x, y) => ({identifier: id, clientX: x, clientY: y});
+  const ev = (type, touches, changed) => {
+    const e = {type, touches, changedTouches: changed || touches, cancelable: true, prevented: false, stopped: false};
+    e.preventDefault = () => { e.prevented = true; };
+    e.stopPropagation = () => { e.stopped = true; };
+    return e;
+  };
+
+  // ---- 点按：不滚、不拦，照旧聚焦 / 弹键盘 ----
+  term.scrolled = [];
+  let e = ev('touchstart', [tch(1, 100, 300)]);
+  ctx.termTouchStart(s, e);
+  assert(e.stopped && !e.prevented, 'touchstart：挡住 xterm 自带滚动，但不 preventDefault（点按仍能聚焦）');
+  e = ev('touchmove', [tch(1, 103, 304)]); ctx.termTouchMove(s, e);
+  assert(e.prevented && term.scrolled.length === 0, '抖动不到 10px：不滚，但页面也不跟着动');
+  e = ev('touchend', [], [tch(1, 103, 304)]); ctx.termTouchEnd(s, e);
+  assert(!e.prevented && term.scrolled.length === 0 && !s.touch && !s.fling, '点按：touchend 不拦（合成点击聚焦终端）、无惯性');
+
+  // ---- 滑动 1:1：往下拉看历史 ----
+  term.buffer.active.viewportY = 500; term.scrolled = [];
+  T = 2000;
+  ctx.termTouchStart(s, ev('touchstart', [tch(1, 100, 100)]));
+  for (let i = 1; i <= 10; i++) { T += 16; ctx.termTouchMove(s, ev('touchmove', [tch(1, 100, 100 + i * 12)])); }
+  const moved = term.scrolled.reduce((a, b) => a + b, 0);
+  assert(moved === -8, '手指下拉 120px = 8 行（15px 行高），1:1 跟手（' + moved + '）');
+  T += 200; // 停住
+  e = ev('touchend', [], [tch(1, 100, 220)]); ctx.termTouchEnd(s, e);
+  assert(e.prevented && !s.fling, '滑过：touchend 拦掉合成点击（不弹键盘）；停住再松手不惯性');
+
+  // ---- 惯性：快速上推，逐帧减速直到停 / 到底 ----
+  term.buffer.active.viewportY = 0; term.scrolled = []; rafQ.length = 0;
+  T = 5000;
+  ctx.termTouchStart(s, ev('touchstart', [tch(2, 100, 600)]));
+  for (let i = 1; i <= 6; i++) { T += 10; ctx.termTouchMove(s, ev('touchmove', [tch(2, 100, 600 - i * 30)])); }
+  const during = term.scrolled.reduce((a, b) => a + b, 0);
+  ctx.termTouchEnd(s, ev('touchend', [], [tch(2, 100, 420)]));
+  assert(!!s.fling, '快速松手：开始惯性');
+  const frames = runRaf();
+  const after = term.scrolled.reduce((a, b) => a + b, 0);
+  assert(after > during && !s.fling && frames > 3 && frames < 500, '惯性继续滚（' + during + ' → ' + after + ' 行，' + frames + ' 帧）并最终停下');
+  // 到底就停
+  term.buffer.active.viewportY = 498; term.scrolled = []; rafQ.length = 0;
+  ctx.termFlingStart(s, 5, 0, 15);
+  const f2 = runRaf();
+  assert(term.buffer.active.viewportY === 500 && !s.fling && f2 < 10, '惯性到底立刻停（' + f2 + ' 帧）');
+  // 新的触摸打断惯性，且这一下不算点按
+  rafQ.length = 0;
+  ctx.termFlingStart(s, 3, 0, 15);
+  term.buffer.active.viewportY = 100;
+  ctx.termTouchStart(s, ev('touchstart', [tch(3, 50, 50)]));
+  assert(!s.fling && rafQ.every(f => !f), '按住屏幕：惯性立刻停');
+  e = ev('touchend', [], [tch(3, 50, 50)]); ctx.termTouchEnd(s, e);
+  assert(e.prevented, '用来停惯性的那一下不弹键盘');
+
+  // ---- 滑动 / 惯性期间 visualViewport 变化：推迟到手势结束再重排 ----
+  const tv = el('#termView');
+  win.visualViewport = {height: 800, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {}};
+  ctx.termVVMax = 0;
+  ctx.termOnViewport();
+  let fits = 0; s.fit = {fit: () => { fits++; }, proposeDimensions: () => ({cols: 80, rows: 30})};
+  ctx.termTouchStart(s, ev('touchstart', [tch(4, 10, 400)]));
+  win.visualViewport.offsetTop = 40; win.visualViewport.height = 500;
+  ctx.termOnViewport();
+  assert(tv.style.top === '0px' && tv.style.height === '800px' && s.vvDirty && fits === 0, '手指按着时 viewport 变化：先不挪、不 fit');
+  ctx.termTouchEnd(s, ev('touchend', [], [tch(4, 10, 400)]));
+  assert(tv.style.top === '40px' && tv.style.height === '500px' && !s.vvDirty && fits === 1, '手势结束：补一次重排 + fit');
+  s.fit.proposeDimensions = () => ({cols: term.cols, rows: term.rows});
+  ctx.termOnViewport();
+  assert(fits === 1, '行列没变：不再 fit（不打断滚动位置）');
+  delete win.visualViewport;
+
+  // ---- 备用屏 / 鼠标模式 ----
+  term.buffer.active.type = 'alternate'; term.scrolled = []; wheels.length = 0;
+  assert(ctx.termScrollMode(term) === 'none' && ctx.termScrollBy(s, 3) === false && term.scrolled.length === 0 && wheels.length === 0, '备用屏（less / vim）没开鼠标：不滚也不发键');
+  term.modes.mouseTrackingMode = 'vt200';
+  assert(ctx.termScrollMode(term) === 'mouse', '开了鼠标上报：走滚轮');
+  ctx.termScrollBy(s, -2, {x: 30, y: 40});
+  assert(wheels.length === 2 && wheels.every(w => w.type === 'wheel' && w.deltaY === -1 && w.deltaMode === 1 && w.clientX === 30 && w.bubbles), '鼠标模式：每行发一次滚轮事件给 xterm（由它编码上报）');
+  term.modes.mouseTrackingMode = 'none'; term.buffer.active.type = 'normal';
+
+  // ---- 快捷键栏逐键：一次点按 = 一次发送（pointerdown + click 去重）----
+  const tap = (k, dup) => { ctx.termBarDown(k); ctx.termBarClick(k); if (dup) ctx.termBarClick(k); };
+  const seqs = {
+    escape: ['\x1b', '\x1b', '\x1b', '\x1b\x1b'],
+    tab: ['\t', '\t', '\t', '\x1b\t'],
+    left: ['\x1b[D', '\x1bOD', '\x1b[1;5D', '\x1b[1;3D'],
+    up: ['\x1b[A', '\x1bOA', '\x1b[1;5A', '\x1b[1;3A'],
+    down: ['\x1b[B', '\x1bOB', '\x1b[1;5B', '\x1b[1;3B'],
+    right: ['\x1b[C', '\x1bOC', '\x1b[1;5C', '\x1b[1;3C'],
+    home: ['\x1b[H', '\x1bOH', '\x1b[1;5H', '\x1b[1;3H'],
+    end: ['\x1b[F', '\x1bOF', '\x1b[1;5F', '\x1b[1;3F'],
+    pgup: ['\x1b[5~', '\x1b[5~', '\x1b[5;5~', '\x1b[5;3~'],
+    pgdn: ['\x1b[6~', '\x1b[6~', '\x1b[6;5~', '\x1b[6;3~'],
+    '/': ['/', '/', '\x1f', '\x1b/'],
+    '-': ['-', '-', '-', '\x1b-'],
+    '_': ['_', '_', '\x1f', '\x1b_'],
+    '|': ['|', '|', '|', '\x1b|'],
+    '~': ['~', '~', '~', '\x1b~'],
+  };
+  const show = (x) => JSON.stringify(x);
+  for (const k of Object.keys(seqs)) {
+    const [plain, app, ctrl, alt] = seqs[k];
+    const b0 = term.blurred, f0 = term.focused;
+    term.modes.applicationCursorKeysMode = false;
+    let n = ws.sent.length; tap(k, true);
+    const ok1 = ws.sent.length === n + 1 && last() === plain;
+    term.modes.applicationCursorKeysMode = true;
+    n = ws.sent.length; tap(k, true);
+    const ok2 = ws.sent.length === n + 1 && last() === app;
+    term.modes.applicationCursorKeysMode = false;
+    tap('ctrl'); n = ws.sent.length; tap(k, true);
+    const ok3 = ws.sent.length === n + 1 && last() === ctrl && s.mod === null;
+    tap('alt'); n = ws.sent.length; tap(k, true);
+    const ok4 = ws.sent.length === n + 1 && last() === alt && s.mod === null;
+    assert(ok1 && ok2 && ok3 && ok4 && term.blurred === b0 && term.focused === f0,
+      '快捷键 ' + k + '：普通 ' + show(plain) + ' / DECCKM ' + show(app) + ' / Ctrl ' + show(ctrl) + ' / Alt ' + show(alt) + '，每次点按只发一次，不动焦点');
+  }
+
+  // Ctrl / Alt：第二下取消；同一下的重复 click 不会把它又关掉
+  tap('ctrl', true);
+  assert(s.mod === 'ctrl' && el('#termKeys').innerHTML.includes('data-tk="ctrl"'), 'Ctrl：点一下锁定（同一下重复 click 不抵消）');
+  tap('ctrl', true);
+  assert(s.mod === null, 'Ctrl：再点一下取消');
+  tap('alt', true);
+  assert(s.mod === 'alt', 'Alt：点一下锁定');
+  tap('alt', true);
+  assert(s.mod === null, 'Alt：再点一下取消');
+  tap('ctrl'); tap('alt');
+  assert(s.mod === 'alt', 'Ctrl 锁着点 Alt：换成 Alt');
+  tap('alt');
+  // 锁定态在按钮上可见
+  const btns = ['ctrl', 'alt'].map(k => { const c = new Set(); const b = {dataset: {tk: k}, classList: {toggle: (x, on) => on ? c.add(x) : c.delete(x)}, attrs: {}, setAttribute(a, v) { this.attrs[a] = v; }, c}; return b; });
+  const realQSA = document.querySelectorAll;
+  document.querySelectorAll = (q) => q === '#termKeys [data-tk]' ? btns : [];
+  tap('ctrl');
+  const vis1 = btns[0].c.has('on') && btns[0].attrs['aria-pressed'] === 'true' && !btns[1].c.has('on');
+  tap('ctrl');
+  const vis2 = !btns[0].c.has('on') && btns[0].attrs['aria-pressed'] === 'false';
+  document.querySelectorAll = realQSA;
+  assert(vis1 && vis2, 'Ctrl 亮起 / 熄灭同步到按钮（class on + aria-pressed）');
+  const css = fs.readFileSync('web/admin.css', 'utf8');
+  assert(/\.termkeys button:hover:not\(:disabled\),\.termkeys button:focus\{border-color:var\(--line\)\}/.test(css), '手机上 hover / focus 粘滞不再像「亮着」');
+
+  // 文档级监听：pointerdown / mousedown 拦默认（不抢焦点、不收键盘），click 去重
+  const fire = (type, k) => {
+    const btn = {dataset: {tk: k}};
+    const e2 = {type, target: {closest: (q) => q === '[data-tk]' ? btn : null}, prevented: false};
+    e2.preventDefault = () => { e2.prevented = true; };
+    docListeners.filter(x => x[0] === type).forEach(x => x[1](e2));
+    return e2;
+  };
+  assert(docListeners.some(x => x[0] === 'pointerdown') && docListeners.some(x => x[0] === 'mousedown'), '监听 pointerdown 和 mousedown');
+  let n0 = ws.sent.length;
+  const pd = fire('pointerdown', 'up'), md = fire('mousedown', 'up');
+  fire('click', 'up'); fire('click', 'up');
+  assert(pd.prevented && md.prevented && ws.sent.length === n0 + 1 && last() === '\x1b[A', '真实事件链：pointerdown/mousedown 被拦（焦点不动），两次 click 只发一次 ↑');
+  fire('pointerdown', 'ctrl'); fire('click', 'ctrl'); fire('click', 'ctrl');
+  assert(s.mod === 'ctrl', '真实事件链：Ctrl 锁定');
+  fire('pointerdown', 'ctrl'); fire('click', 'ctrl');
+  assert(s.mod === null, '真实事件链：再点 Ctrl 取消');
+  n0 = ws.sent.length;
+  fire('click', 'down');
+  assert(ws.sent.length === n0 + 1 && last() === '\x1b[B', '没有 pointerdown 的 click（键盘 / 无障碍）也照常生效');
+
+  // 复制 / 粘贴 / 收起键盘
+  const b1 = term.blurred;
+  el('#termCopy').hidden = true; term.sel = '';
+  tap('copy', true); await flush(2);
+  assert(el('#termCopy').hidden === false && term.blurred === b1 + 1, '复制：没选区打开纯文本视图（先收键盘，好长按选）');
+  ctx.termCloseCopy();
+  const realNav = ctx.navigator;
+  ctx.navigator = {clipboard: {readText: async () => 'df -h'}};
+  tap('ctrl'); tap('paste', true); await flush(3);
+  assert(term.pasted.filter(x => x === 'df -h').length === 1 && last() === 'df -h' && s.mod === null, '粘贴：只粘一次，不被 Ctrl 改写，锁定清掉');
+  ctx.navigator = {};
+  tap('paste'); await flush(3);
+  const f1 = term.focused;
+  ctx.termPasteCancel();
+  assert(el('#termPaste').hidden === true && term.focused === f1 + 1, '粘贴框取消：焦点回终端');
+  ctx.navigator = realNav;
+  const b2 = term.blurred;
+  tap('hide', true);
+  assert(term.blurred === b2 + 1, '收起键盘：只这一个键会让终端失焦');
+
+  // 键盘弹起 / 收起都能用
+  win.visualViewport = {height: 420, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {}};
+  ctx.termVVMax = 800; ctx.termOnViewport();
+  n0 = ws.sent.length; tap('pgup');
+  const upOk = tv.classList.contains('kbd') && last() === '\x1b[5~' && ws.sent.length === n0 + 1;
+  win.visualViewport.height = 800; ctx.termOnViewport();
+  n0 = ws.sent.length; tap('pgdn');
+  assert(upOk && !tv.classList.contains('kbd') && last() === '\x1b[6~' && ws.sent.length === n0 + 1, '键盘弹起 / 收起时快捷键都正常发送');
+  delete win.visualViewport;
+
+  // ---- 软键盘 + Ctrl / Alt：onData 路径 ----
+  tap('ctrl');
+  term.dataFn('c');
+  assert(last() === '\x03' && s.mod === null, 'Ctrl 锁定 + 软键盘 c（onData）→ ^C');
+  term.dataFn('c');
+  assert(last() === 'c', '锁定只用一次：再打 c 就是 c');
+  tap('ctrl'); term.dataFn('C');
+  assert(last() === '\x03', '输入法自动大写 C 也是 ^C');
+  tap('ctrl'); term.dataFn('hello');
+  assert(last() === 'hello' && s.mod === 'ctrl', '输入法一次交出整段词：原样发，不吃掉锁定');
+  term.dataFn('\x1b[I');
+  assert(s.mod === 'ctrl', '焦点上报不吃掉锁定');
+  term.dataFn('d');
+  assert(last() === '\x04' && s.mod === null, '之后的单字照样 Ctrl（^D）');
+  tap('alt'); term.dataFn('b');
+  assert(last() === '\x1bb' && s.mod === null, 'Alt 锁定 + 软键盘 b → ESC b');
+  tap('alt'); term.dataFn('\x7f');
+  assert(last() === '\x1b\x7f', 'Alt + 退格 → ESC DEL（删词）');
+
+  // ---- 软键盘 + Ctrl：beforeinput（安卓 keyCode 229）路径 ----
+  const bi = term.taL.beforeinput;
+  assert(typeof bi === 'function', '挂在 xterm 隐藏 textarea 的 beforeinput 上');
+  const biEv = (type, data, cancelable) => { const x = {inputType: type, data, cancelable, prevented: false}; x.preventDefault = () => { x.prevented = true; }; return x; };
+  n0 = ws.sent.length;
+  let be = biEv('insertText', 'c', true);
+  bi(be);
+  assert(!be.prevented && ws.sent.length === n0, '没锁定：beforeinput 不插手');
+  tap('ctrl');
+  be = biEv('insertText', 'c', true); bi(be);
+  assert(be.prevented && last() === '\x03' && s.mod === null && !s.swallow, 'Ctrl + 输入法 insertText c：直接发 ^C、取消这次输入');
+  tap('ctrl');
+  be = biEv('insertCompositionText', 'c', false); bi(be);
+  assert(last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c', 'Ctrl + 组字中的 c（取消不了）：先发 ^C，记下待丢');
+  n0 = ws.sent.length;
+  term.dataFn('c');
+  assert(ws.sent.length === n0, '组字结束 xterm 吐出的 c 丢掉，不会多打一个 c');
+  term.dataFn('c');
+  assert(last() === 'c', '只丢一次');
+  tap('ctrl');
+  bi(biEv('insertCompositionText', 'c', false));
+  term.dataFn('cls');
+  assert(last() === 'ls', '组字连着后面的字交出：只去掉打头那个 c');
+
+  ctx.termClose();
+  assert(!term.taL.beforeinput, '关终端时解绑 beforeinput');
 }
 
 // ---- v1.7.0 跨 VPS 用户 ----
