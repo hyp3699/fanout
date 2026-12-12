@@ -2118,9 +2118,9 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(socks.length === 2 && socks[1].protos[1] === 'r.R1' && state() === '重连中', '断线自动带令牌续连，显示重连中');
   const term = ctx.termSess.term;
   socks[1].open();
-  assert(term.resets === 1 && state() === '', '续连上：清屏等回放');
+  assert(term.resets === 0 && state() === '重连中', '续连握手成功：先不清屏，等第一帧');
   socks[1].msg(new Uint8Array([104, 105]).buffer);
-  assert(term.out.length === 1, '回放写进终端');
+  assert(term.resets === 1 && state() === '' && term.out.length === 1, '收到回放：清屏后写进终端');
   // 切到后台断了：不连，回前台马上连
   document.hidden = true;
   socks[1].drop();
@@ -2181,6 +2181,39 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   await flush(5);
   const s8 = socks[socks.length - 1];
   assert(s8.protos[1] === 'r.R9' && state() === '重连中' && el('#termView').hidden === false, '刷新后带令牌接回');
+  ctx.termClose();
+
+  // v1.7.13：续连握手成功但一帧没收到就断（子机一时连不上）：不清屏，退避照常加长
+  await ctx.openTerm('tk5', '东京');
+  await flush(5);
+  const s9 = socks[socks.length - 1];
+  s9.open();
+  s9.msg('{"t":"sess","id":"R5"}');
+  s9.msg(new Uint8Array([111, 107]).buffer);
+  const t9 = ctx.termSess.term;
+  s9.drop();
+  let w = s9;
+  for(let i = 0; i < 3; i++){
+    await new Promise(r => setTimeout(r, 2100));
+    w = socks[socks.length - 1];
+    w.open();
+    w.drop();
+  }
+  assert(t9.resets === 0 && ctx.termSess.tries === 4 && state() === '重连中', '握手后立即断：不清屏，重试次数累加');
+  await new Promise(r => setTimeout(r, 4100));
+  w = socks[socks.length - 1];
+  assert(w.protos[1] === 'r.R5' && ctx.termSess.tries === 4, '仍带令牌续连，退避加长');
+  w.open();
+  w.msg('{"t":"hb"}');
+  assert(ctx.termSess.tries === 0 && t9.resets === 1 && state() === '', '收到第一帧才算连上');
+  // 续连回 gone：不清屏，显示已断开
+  w.drop();
+  await new Promise(r => setTimeout(r, 600));
+  const g2 = socks[socks.length - 1];
+  g2.open();
+  g2.msg('{"t":"gone"}');
+  g2.drop();
+  assert(t9.resets === 1 && state() === '已断开', '续连回 gone：不清屏，已断开');
   ctx.termClose();
 }
 

@@ -220,18 +220,25 @@ function termConnect(s, protos, resuming){
   catch(e){ return termRetry(s); }
   ws.binaryType = 'arraybuffer';
   s.ws = ws;
+  // 续连时服务端先升级再找会话 / 连子机：握手成功不算连上，收到第一帧才清零退避、清屏（v1.7.13）
+  let fresh = true;
   ws.onopen = () => {
     if(s.ws !== ws) return;
-    s.tries = 0;
     s.lastRx = Date.now();
-    termState('');
-    // 续连：服务端先回放最近输出，清屏后照着重画
-    if(resuming) try{ s.term.reset(); }catch(e){}
+    if(!resuming){ s.tries = 0; termState(''); }
     try{ s.term.focus(); }catch(e){}
   };
   ws.onmessage = ev => {
     if(s.ws !== ws) return;
     s.lastRx = Date.now();
+    const c0 = typeof ev.data === 'string' ? termCtl(ev.data) : null;
+    if(fresh && !(c0 && termCtlMsg(ev.data))){
+      fresh = false;
+      s.tries = 0;
+      termState('');
+      // 续连：服务端先回放最近输出，清屏后照着重画
+      if(resuming) try{ s.term.reset(); }catch(e){}
+    }
     if(typeof ev.data === 'string'){
       const c = termCtl(ev.data);
       if(c && c.t === 'sess' && c.id){ s.token = c.id; termSave(s); return; }

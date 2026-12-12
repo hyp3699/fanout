@@ -1478,11 +1478,11 @@ func TestV1540SingboxChecksumsOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
-	script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo \"sing-box version v1.14.8\"; exit 0; fi\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo \"sing-box version v9.9.8\"; exit 0; fi\nexit 0\n"
 	tarball := tarballWithBinary(t, "sing-box", []byte(script))
 	sum := sha256.Sum256(tarball)
 	sums := hex.EncodeToString(sum[:]) + "  " + assetName + "\n"
-	rels := []releaseInfo{{TagName: "v1.14.8-xhttp-limiter", Assets: []releaseAsset{
+	rels := []releaseInfo{{TagName: "v9.9.8-xhttp-limiter", Assets: []releaseAsset{
 		{Name: assetName, URL: ""},
 		{Name: "checksums.txt", URL: ""},
 	}}}

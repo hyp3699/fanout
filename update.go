@@ -89,7 +89,8 @@ var errNoChecksum = fmt.Errorf("没有可用的校验和")
 //  2. GitHub API 资产的 digest 字段（仅 sha256）；
 //  3. extra（调用方给的固定哈希/正文哈希，可为空）。
 //
-// 1、2 同时存在时两者都必须对上；任何一个对不上都拒绝。
+// 有几个就核对几个，全都必须对上；任何一个对不上都拒绝（v1.7.13：固定哈希
+// 不再因为有 digest / checksums.txt 而被跳过）。
 // 全都没有返回 errNoChecksum，由调用方拼提示后拒绝安装。
 func verifyReleaseAsset(rel *releaseInfo, assetName, path, extra string) error {
 	sumsURL := releaseChecksumsURL(rel)
@@ -103,19 +104,17 @@ func verifyReleaseAsset(rel *releaseInfo, assetName, path, extra string) error {
 			return err
 		}
 	}
-	if sumsURL != "" && digest == "" {
+	if digest == "" && extra == "" {
 		return nil
 	}
 	got, err := sha256File(path)
 	if err != nil {
 		return err
 	}
-	want := digest
-	if want == "" {
-		want = extra
-	}
-	if !strings.EqualFold(want, got) {
-		return fmt.Errorf("校验和不匹配，包可能损坏或被篡改")
+	for _, want := range []string{digest, extra} {
+		if want != "" && !strings.EqualFold(want, got) {
+			return fmt.Errorf("校验和不匹配，包可能损坏或被篡改")
+		}
 	}
 	return nil
 }
