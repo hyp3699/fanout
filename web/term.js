@@ -165,7 +165,7 @@ async function openTerm(ticket, name, resume){
   try{ await termLoadLib(); }catch(e){ return toast('终端组件加载失败', true); }
   termClose();
   $('#termView').hidden = false;
-  document.body.classList.add('termopen');
+  termLockPage(true);
   termVVMax = 0;
   termFitView();
   $('#tvName').textContent = name;
@@ -333,7 +333,23 @@ function termClose(){
   termCloseSheets();
   const v = $('#termView');
   if(v) v.hidden = true;
-  document.body.classList.remove('termopen');
+  termLockPage(false);
+}
+
+// 终端打开时锁住后面的页面：html / body 都不滚，回到原来的滚动位置
+var termPageY = 0;
+function termLockPage(on){
+  const b = document.body, h = document.documentElement;
+  if(on){
+    if(!b.classList.contains('termopen')) termPageY = (typeof window !== 'undefined' && window.scrollY) || 0;
+    b.classList.add('termopen');
+    if(h && h.classList) h.classList.add('termopen');
+  }else{
+    const was = b.classList.contains('termopen');
+    b.classList.remove('termopen');
+    if(h && h.classList) h.classList.remove('termopen');
+    if(was && termPageY && typeof window !== 'undefined' && window.scrollTo) try{ window.scrollTo(0, termPageY); }catch(e){}
+  }
 }
 
 // 页面被系统回收后重新加载：接回原来的会话
@@ -407,16 +423,17 @@ function termSend(s, d){
 // 键盘 / 软键盘 / 粘贴进来的数据都走这里
 // Ctrl / Alt 锁定只作用于「一个字符」：软键盘提交的一整段词、焦点 / 鼠标上报都不吃掉锁定（v1.7.8）。
 // 输入法那条路（beforeinput）已经替这个字发过控制码时，xterm 随后吐出的同一个字丢掉一次。
-var TERM_SWALLOW_MS = 3000;
+// v1.7.9：不管这次输入取消没取消，都记下待丢；这个字可能从 compositionend / input / textarea 比对
+// 任何一条路晚到，中间夹着别的数据（焦点上报、xterm 自己的应答）也不作废，直到丢掉一次或超时。
+var TERM_SWALLOW_MS = 1500;
 function termInput(s, d){
   const w = s.swallow;
-  if(w && !termIsReport(d)){
+  if(w && Date.now() - w.t >= TERM_SWALLOW_MS) s.swallow = null;
+  else if(w && !termIsReport(d) && typeof d === 'string' && d.charAt(0) === w.d){
     s.swallow = null;
     // 组字结束时可能连着后面的字一起交出来（"c" + "ls"）：只去掉打头那个
-    if(Date.now() - w.t < TERM_SWALLOW_MS && typeof d === 'string' && d.charAt(0) === w.d){
-      d = d.slice(1);
-      if(!d) return;
-    }
+    d = d.slice(1);
+    if(!d) return;
   }
   if(s.mod && termModApplies(d)){
     d = termApplyMod(d, s.mod);
@@ -441,10 +458,23 @@ function termImeBeforeInput(s, e){
   const mod = s.mod;
   termSetMod(s, null);
   termSend(s, termApplyMod(d, mod));
-  // 能取消（普通 insertText）：字不进 textarea，xterm 也就不会再发；取消不了（组字）就等着丢掉它
+  // 能取消（普通 insertText）就取消；但有的输入法 / 浏览器取消了照样从别的路把字交给 xterm，
+  // 所以一律记下待丢（v1.7.9），并在 xterm 本轮读完 textarea 后清空它，免得这个字留在里面被再发一遍
   if(e.cancelable && e.preventDefault) e.preventDefault();
-  else s.swallow = {d, t: Date.now()};
+  s.swallow = {d, t: Date.now()};
+  termImeClear(s);
   return true;
+}
+
+// xterm 在 keydown(229) 时记下 textarea 旧值、setTimeout(0) 后比对发差值；要等它那轮跑完再清，
+// 否则旧值比新值长会被当成退格发出去。之后的按键会以空值为基准。
+function termImeClear(s){
+  setTimeout(() => {
+    if(termSess !== s) return;
+    let ta = null;
+    try{ ta = s.term.textarea; }catch(e){}
+    if(ta && ta.value) try{ ta.value = ''; }catch(e){}
+  }, 0);
 }
 
 function termImeBind(s, on){
@@ -454,7 +484,13 @@ function termImeBind(s, on){
   if(on){
     s.onBI = e => termImeBeforeInput(s, e);
     ta.addEventListener('beforeinput', s.onBI, true);
-  }else if(s.onBI && ta.removeEventListener) ta.removeEventListener('beforeinput', s.onBI, true);
+    // 收起键盘（textarea 失焦）后系统可能先缩 / 后放 visualViewport：稍后再量一次
+    s.onBlur = () => termViewportLater();
+    ta.addEventListener('blur', s.onBlur);
+  }else if(s.onBI && ta.removeEventListener){
+    ta.removeEventListener('beforeinput', s.onBI, true);
+    if(s.onBlur) ta.removeEventListener('blur', s.onBlur);
+  }
 }
 
 function termSetMod(s, m){
@@ -674,18 +710,37 @@ function termPasteCancel(){
 function termCloseSheets(){ termCloseCopy(); termClosePaste(); }
 
 /* ---- 软键盘弹出时：终端整体缩到可视区，快捷键栏贴在键盘正上方 ---- */
+/* v1.7.9：没键盘时不写死像素高度，清掉内联样式交给 CSS（position:fixed; inset:0; 100dvh）铺满整屏；
+   只有键盘弹出（可视区比全高矮 120px 以上）才按 visualViewport 缩高、跟随 offsetTop。
+   以前一直写像素，收键盘的事件被推迟 / 漏掉时就卡在键盘高度，下面露出面板页面。 */
 var termVVMax = 0;
+var TERM_KBD_MIN = 120;
 function termFitView(){
   const v = $('#termView');
   if(!v || v.hidden || !v.style) return null;
   const vv = typeof window !== 'undefined' ? window.visualViewport : null;
-  const h = Math.max(1, Math.round(vv ? vv.height : (window.innerHeight || 0)));
+  const ih = Math.round((typeof window !== 'undefined' && window.innerHeight) || 0);
+  const h = Math.max(1, Math.round(vv ? vv.height : ih));
   const top = Math.max(0, Math.round(vv ? (vv.offsetTop || 0) : 0));
   if(!termVVMax || h > termVVMax) termVVMax = h;
-  v.style.height = h + 'px';
-  v.style.top = top + 'px';
-  v.classList.toggle('kbd', termVVMax - h >= 120);
-  return {h, top};
+  const full = Math.max(termVVMax, ih);
+  const kbd = !!vv && full - h >= TERM_KBD_MIN;
+  if(kbd){
+    v.style.height = h + 'px';
+    v.style.top = top + 'px';
+    v.style.bottom = 'auto';
+  }else{
+    v.style.height = '';
+    v.style.top = '';
+    v.style.bottom = '';
+  }
+  v.classList.toggle('kbd', kbd);
+  return {h, top, kbd};
+}
+
+// 收键盘时安卓常先发 resize、过一会儿 visualViewport 才稳定：补量两次
+function termViewportLater(){
+  [80, 400].forEach(ms => setTimeout(() => { if(termSess) termOnViewport(); }, ms));
 }
 
 // 行列真的变了才 fit；手指正在滑 / 惯性中先不动，结束后补一次
@@ -711,6 +766,11 @@ function termOnViewport(){
   termRefit(s);
 }
 
+function termOnWinResize(){
+  termOnViewport();
+  termViewportLater();
+}
+
 function termOnRotate(){
   termVVMax = 0;
   termOnViewport();
@@ -719,7 +779,7 @@ function termOnRotate(){
 function termWatchViewport(on){
   if(typeof window === 'undefined' || !window.addEventListener) return;
   const f = on ? 'addEventListener' : 'removeEventListener';
-  window[f]('resize', termOnViewport);
+  window[f]('resize', termOnWinResize);
   window[f]('orientationchange', termOnRotate);
   const vv = window.visualViewport;
   if(vv && vv[f]){
@@ -860,7 +920,18 @@ function termScrollBy(s, n, pt){
   return false;
 }
 
-function termTouchBusy(s){ return !!(s && (s.touch || s.fling)); }
+// 手指按着 / 惯性中算忙；但一个手势 3 秒没任何触摸事件（touchend 丢了）就当已结束，别永远卡住重排
+var TERM_TOUCH_STALE = 3000;
+function termTouchBusy(s){
+  if(!s) return false;
+  if(s.touch && termNow() - (s.touch.last || 0) > TERM_TOUCH_STALE) termTouchDrop(s);
+  return !!(s.touch || s.fling);
+}
+
+function termTouchDrop(s){
+  termTouchUntarget(s);
+  s.touch = null;
+}
 
 function termTouchFind(list, id){
   if(!list) return null;
@@ -888,18 +959,52 @@ function termTouchIdle(s){
 function termTouchStart(s, e){
   const hadFling = !!s.fling;
   termFlingStop(s);
-  if(!e.touches || e.touches.length !== 1){ s.touch = null; return; }
+  if(!e.touches || e.touches.length !== 1){ termTouchDrop(s); return; }
   const t = e.touches[0];
   const now = termNow();
+  termTouchUntarget(s);
   s.touch = {id: t.identifier, y0: t.clientY, x0: t.clientX, y: t.clientY, acc: 0, moved: false,
-    stopped: hadFling, samples: [{y: t.clientY, t: now}], cell: termCellHeight(s.term)};
+    stopped: hadFling, samples: [{y: t.clientY, t: now}], cell: termCellHeight(s.term), last: now};
   s.touchPt = {x: t.clientX, y: t.clientY};
   if(e.stopPropagation) e.stopPropagation(); // 不让 xterm 自己的触摸滚动再滚一遍
+  termTouchTarget(s, e.target);
+}
+
+/* v1.7.9 关键修复：手指按在有字的地方，触摸目标是 .xterm-rows 里的 <span>。xterm 的 DOM 渲染器
+   每滚一行 / 光标一闪就 row.replaceChildren() 换掉这些 span，按住的那个 span 脱离文档后，
+   后续 touchmove / touchend 只派发给这个游离节点，再也到不了 #termBox（捕获阶段也到不了），
+   于是只滚第一下；touchend 丢了 s.touch 还一直挂着，visualViewport 调整被永远推迟（键盘收起后
+   终端停在键盘高度）。所以 touchstart 时把 move / end 也直接挂到触摸目标本身上。 */
+function termTouchTarget(s, el){
+  if(!el || !el.addEventListener || el === s.touchBox) return;
+  s.touchEl = el;
+  el.addEventListener('touchmove', s.onTM, {passive: false});
+  el.addEventListener('touchend', s.onTE, {passive: false});
+  el.addEventListener('touchcancel', s.onTE, {passive: false});
+}
+
+function termTouchUntarget(s){
+  const el = s.touchEl;
+  s.touchEl = null;
+  if(!el || !el.removeEventListener) return;
+  el.removeEventListener('touchmove', s.onTM);
+  el.removeEventListener('touchend', s.onTE);
+  el.removeEventListener('touchcancel', s.onTE);
+}
+
+// 同一个事件经 #termBox 捕获和目标本身各来一次时只算一次
+function termTouchSeen(s, e){
+  if(!e || typeof e !== 'object') return false;
+  if(s.lastTouchEv === e) return true;
+  s.lastTouchEv = e;
+  return false;
 }
 
 function termTouchMove(s, e){
   const g = s.touch;
   if(!g) return;
+  if(termTouchSeen(s, e)) return;
+  g.last = termNow();
   const t = termTouchFind(e.touches, g.id) || termTouchFind(e.changedTouches, g.id);
   if(e.stopPropagation) e.stopPropagation();
   if(e.cancelable && e.preventDefault) e.preventDefault(); // 页面不跟着动
@@ -919,7 +1024,10 @@ function termTouchMove(s, e){
 function termTouchEnd(s, e){
   const g = s.touch;
   if(!g) return;
-  if(e.touches && termTouchFind(e.touches, g.id)) return; // 还有这根手指
+  if(termTouchSeen(s, e)) return;
+  if(e.stopPropagation) e.stopPropagation();
+  if(e.touches && termTouchFind(e.touches, g.id)){ g.last = termNow(); return; } // 还有这根手指
+  termTouchUntarget(s);
   s.touch = null;
   // 滑过 / 只是按停惯性：别再合成点击（不弹键盘）
   if((g.moved || g.stopped) && e.cancelable && e.preventDefault) e.preventDefault();
@@ -953,6 +1061,7 @@ function termFlingStart(s, v, acc, cell){
 function termTouchBind(s, box, on){
   if(!box || !box.addEventListener) return;
   if(on){
+    s.touchBox = box;
     s.onTS = e => termTouchStart(s, e);
     s.onTM = e => termTouchMove(s, e);
     s.onTE = e => termTouchEnd(s, e);
@@ -965,5 +1074,7 @@ function termTouchBind(s, box, on){
     box.removeEventListener('touchmove', s.onTM, {capture: true});
     box.removeEventListener('touchend', s.onTE, {capture: true});
     box.removeEventListener('touchcancel', s.onTE, {capture: true});
+    termTouchUntarget(s);
+    s.touch = null;
   }
 }

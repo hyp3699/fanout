@@ -193,11 +193,14 @@ details.cfonce[open] summary{margin-bottom:10px}
 }
 
 /* v1.7.0 网页终端 */
-.termview{position:fixed;top:0;left:0;right:0;height:100vh;height:100dvh;z-index:45;background:#0b0e12;display:flex;flex-direction:column;overflow:hidden}
+.termview{position:fixed;top:0;left:0;right:0;bottom:0;width:100%;height:100vh;height:100dvh;z-index:45;background:#0b0e12;display:flex;flex-direction:column;overflow:hidden;contain:layout paint}
 .termview[hidden]{display:none}
 .termbar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .termbar .dim{font-size:11px}
 .termbox{flex:1;min-height:0;padding:4px 6px;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+/* v1.7.9：有字的行也不交给浏览器 / xterm 自己滚；行里的 span 会被重绘换掉，不让它们当触摸目标 */
+.termbox .xterm,.termbox .xterm-screen,.termbox .xterm-viewport,.termbox .xterm-rows,.termbox .xterm-rows *,.termbox canvas,.termbox .xterm-helper-textarea{touch-action:none}
+.termbox .xterm-rows{pointer-events:none}
 .termview{overscroll-behavior:contain}
 .termkeys{flex:0 0 auto;display:flex;gap:5px;padding:4px 6px calc(4px + env(safe-area-inset-bottom));overflow-x:auto;overflow-y:hidden;
   overscroll-behavior-x:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line);background:#12151a}
@@ -213,7 +216,7 @@ details.cfonce[open] summary{margin-bottom:10px}
 .termsheet textarea{flex:1;min-height:0;width:100%;resize:none;border:0;border-radius:0;margin:0;padding:8px 10px;background:#0b0e12;color:#e6e6e6;
   font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;-webkit-user-select:text;user-select:text}
 .termsheet #tpText{font-size:16px;white-space:pre-wrap}
-body.termopen{overflow:hidden;overscroll-behavior:none}
+html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 
 /* v1.7.0 跨 VPS 用户：表单里按 VPS 分组 */
 .checklist .xgrp{font-size:12px;margin-top:6px;padding-bottom:2px;border-bottom:1px solid var(--line)}

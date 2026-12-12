@@ -2168,13 +2168,13 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   win.visualViewport = {height: 800, offsetTop: 0, addEventListener: (t, fn) => vvl.push(t), removeEventListener: () => {}};
   ctx.termVVMax = 0;
   ctx.termFitView();
-  assert(tv.style.height === '800px' && tv.style.top === '0px' && !tv.classList.contains('kbd'), '没键盘：全高');
+  assert(tv.style.height === '' && tv.style.top === '' && !tv.classList.contains('kbd'), '没键盘：不写死高度，交给 CSS 铺满整屏（v1.7.9）');
   win.visualViewport.height = 450; win.visualViewport.offsetTop = 60;
   ctx.termOnViewport();
-  assert(tv.style.height === '450px' && tv.style.top === '60px' && tv.classList.contains('kbd'), '键盘弹出：高度 = 可视区，顶部跟随 offsetTop');
+  assert(tv.style.height === '450px' && tv.style.top === '60px' && tv.style.bottom === 'auto' && tv.classList.contains('kbd'), '键盘弹出：高度 = 可视区，顶部跟随 offsetTop');
   win.visualViewport.height = 800; win.visualViewport.offsetTop = 0;
   ctx.termOnViewport();
-  assert(tv.style.height === '800px' && !tv.classList.contains('kbd'), '键盘收起：恢复');
+  assert(tv.style.height === '' && tv.style.top === '' && tv.style.bottom === '' && !tv.classList.contains('kbd'), '键盘收起：清掉内联高度，恢复全屏');
   ctx.termWatchViewport(true);
   assert(vvl.includes('resize') && vvl.includes('scroll'), '监听 visualViewport resize / scroll');
   ctx.termWatchViewport(false);
@@ -2318,7 +2318,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   ctx.termTouchStart(s, ev('touchstart', [tch(4, 10, 400)]));
   win.visualViewport.offsetTop = 40; win.visualViewport.height = 500;
   ctx.termOnViewport();
-  assert(tv.style.top === '0px' && tv.style.height === '800px' && s.vvDirty && fits === 0, '手指按着时 viewport 变化：先不挪、不 fit');
+  assert(tv.style.top === '' && tv.style.height === '' && s.vvDirty && fits === 0, '手指按着时 viewport 变化：先不挪、不 fit');
   ctx.termTouchEnd(s, ev('touchend', [], [tch(4, 10, 400)]));
   assert(tv.style.top === '40px' && tv.style.height === '500px' && !s.vvDirty && fits === 1, '手势结束：补一次重排 + fit');
   s.fit.proposeDimensions = () => ({cols: term.cols, rows: term.rows});
@@ -2478,7 +2478,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(!be.prevented && ws.sent.length === n0, '没锁定：beforeinput 不插手');
   tap('ctrl');
   be = biEv('insertText', 'c', true); bi(be);
-  assert(be.prevented && last() === '\x03' && s.mod === null && !s.swallow, 'Ctrl + 输入法 insertText c：直接发 ^C、取消这次输入');
+  assert(be.prevented && last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c', 'Ctrl + 输入法 insertText c：直接发 ^C、取消这次输入，仍记下待丢（v1.7.9）');
   tap('ctrl');
   be = biEv('insertCompositionText', 'c', false); bi(be);
   assert(last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c', 'Ctrl + 组字中的 c（取消不了）：先发 ^C，记下待丢');
@@ -2491,6 +2491,98 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   bi(biEv('insertCompositionText', 'c', false));
   term.dataFn('cls');
   assert(last() === 'ls', '组字连着后面的字交出：只去掉打头那个 c');
+
+  // ==== v1.7.9 ====
+  // ---- 触摸从有字的行开始：span 被 xterm 重绘换掉后，事件只派发给游离的 span ----
+  const mkNode = () => { const L = {}; return {L, addEventListener: (t, fn, o) => { (L[t] = L[t] || []).push({fn, o}); },
+    removeEventListener: (t, fn) => { if (L[t]) L[t] = L[t].filter(x => x.fn !== fn); },
+    fire(t, e) { (L[t] || []).slice().forEach(x => x.fn(e)); }}; };
+  const box9 = mkNode();
+  ctx.termTouchBind(s, box9, false);
+  ctx.termTouchBind(s, box9, true);
+  const opt = (t) => (box9.L[t] || [])[0] && box9.L[t][0].o;
+  assert(opt('touchstart').capture && opt('touchmove').capture && opt('touchmove').passive === false && opt('touchend').capture && opt('touchcancel').capture,
+    '触摸监听挂在 #termBox 捕获阶段，touchmove 非 passive（v1.7.9）');
+  const span = mkNode();
+  const evT = (type, touches, changed) => { const x = ev(type, touches, changed); x.target = span; return x; };
+  term.buffer.active.viewportY = 500; term.scrolled = []; rafQ.length = 0;
+  T = 9000;
+  box9.fire('touchstart', evT('touchstart', [tch(7, 100, 100)]));
+  assert(s.touch && span.L.touchmove && span.L.touchmove.length === 1 && span.L.touchend.length === 1, '按在字上：touchmove / touchend 也挂到这个 span 本身');
+  // 第一下经过 #termBox（span 还在文档里）
+  let mv = evT('touchmove', [tch(7, 100, 130)]); T += 16;
+  box9.fire('touchmove', mv); span.fire('touchmove', mv);
+  assert(term.scrolled.reduce((a, b) => a + b, 0) === -2, '同一个事件经 #termBox 和 span 各到一次：只算一次（30px = 2 行）');
+  // 之后 span 被 replaceChildren 换掉：事件只到 span，到不了 #termBox
+  for (let i = 2; i <= 10; i++) { T += 16; const m = evT('touchmove', [tch(7, 100, 100 + i * 30)]); span.fire('touchmove', m);
+    assert(m.prevented && m.stopped, '游离 span 上的 touchmove 也拦住页面'); }
+  assert(term.scrolled.reduce((a, b) => a + b, 0) === -20, '有字的地方一直跟手滚（300px = 20 行），不是只动一下（' + term.scrolled.reduce((a, b) => a + b, 0) + '）');
+  T += 200;
+  span.fire('touchend', evT('touchend', [], [tch(7, 100, 400)]));
+  assert(!s.touch && !(span.L.touchmove || []).length && !(span.L.touchend || []).length, 'touchend 从游离 span 回来：手势结束、解绑 span');
+  // 从空白处（目标就是容器本身）不额外挂
+  const bx = ev('touchstart', [tch(8, 10, 10)]); bx.target = box9; s.touchBox = box9;
+  box9.fire('touchstart', bx);
+  assert(!s.touchEl, '空白处按下：不在容器上重复挂');
+  box9.fire('touchend', ev('touchend', [], [tch(8, 10, 10)]));
+  ctx.termTouchBind(s, box9, false);
+  assert(!(box9.L.touchstart || []).length && !(box9.L.touchmove || []).length, '解绑 #termBox 上的触摸监听');
+
+  // ---- touchend 丢了也不会永远卡住视口调整；收键盘后恢复全屏 ----
+  win.visualViewport = {height: 800, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {}};
+  ctx.termVVMax = 0; ctx.termOnViewport();
+  win.visualViewport.height = 450; win.visualViewport.offsetTop = 0; ctx.termOnViewport();
+  assert(tv.style.height === '450px' && tv.classList.contains('kbd'), '键盘弹出：缩到可视区');
+  T = 20000;
+  ctx.termTouchStart(s, ev('touchstart', [tch(9, 10, 300)])); // 之后再没有 touchend
+  win.visualViewport.height = 800; ctx.termOnWinResize();
+  assert(tv.style.height === '450px' && s.vvDirty, '手指刚按下时收键盘：先推迟');
+  T += 4000;
+  ctx.termOnWinResize();
+  assert(tv.style.height === '' && tv.style.top === '' && !tv.classList.contains('kbd') && !s.touch, '手势 3 秒没动静当已结束：键盘收起后终端铺满全屏，不露出面板页面');
+  win.visualViewport.height = 450; ctx.termOnViewport();
+  win.visualViewport.height = 800;
+  term.taL.blur();
+  assert(tv.style.height === '' && !tv.classList.contains('kbd'), '终端输入框失焦（收键盘）：再量一次视口，恢复全屏');
+  delete win.visualViewport;
+  document.documentElement = new El('html');
+  ctx.termLockPage(true);
+  assert(document.body.classList.contains('termopen') && document.documentElement.classList.contains('termopen'), '终端打开时 html / body 都锁住，后面的页面不滚');
+  ctx.termLockPage(false);
+  assert(!document.body.classList.contains('termopen') && !document.documentElement.classList.contains('termopen'), '关掉解锁');
+  ctx.termLockPage(true);
+  delete document.documentElement;
+
+  // ---- Ctrl + 软键盘：多余的字不管从哪条路晚到都丢掉，且不会多发 ^C ----
+  const ctrlCount = () => ws.sent.filter(x => x === '\x03').length;
+  let c0 = ctrlCount();
+  tap('ctrl');
+  term.textarea.value = 'c';
+  be = biEv('insertText', 'c', true); bi(be);
+  assert(be.prevented && ctrlCount() === c0 + 1 && term.textarea.value === '', '取消掉的 insertText：发 ^C，清空隐藏 textarea');
+  n0 = ws.sent.length;
+  term.dataFn('\x1b[I');
+  term.dataFn('c');
+  assert(ws.sent.length === n0 + 1 && ws.sent[ws.sent.length - 1] === '\x1b[I' && ctrlCount() === c0 + 1, '取消了还从 input / compositionend 交出来的 c：中间夹着焦点上报也照样丢掉，不多发 ^C');
+  term.dataFn('c');
+  assert(last() === 'c', '丢一次后正常打字');
+  tap('ctrl');
+  bi(biEv('insertCompositionText', 'c', false));
+  bi(biEv('insertCompositionText', 'c', false)); // 组字更新再来一次：锁定已用完，不再发 ^C
+  assert(ctrlCount() === c0 + 2, '组字更新重复的 beforeinput 不会多发 ^C');
+  n0 = ws.sent.length;
+  term.dataFn('c');
+  assert(ws.sent.length === n0, '组字结束交出的 c 丢掉');
+  tap('ctrl');
+  bi(biEv('insertText', 'c', true));
+  s.swallow.t = Date.now() - 2000;
+  term.dataFn('c');
+  assert(last() === 'c' && !s.swallow, '超过 1.5 秒：不再丢，真打的 c 照常发');
+  tap('ctrl');
+  bi(biEv('insertText', 'x', true));
+  term.dataFn('c');
+  assert(last() === 'c' && s.swallow && s.swallow.d === 'x', '不同的字不丢');
+  s.swallow = null;
 
   ctx.termClose();
   assert(!term.taL.beforeinput, '关终端时解绑 beforeinput');
