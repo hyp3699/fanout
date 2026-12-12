@@ -24,7 +24,7 @@ type nodeKindOption struct {
 var nodeKindLabels = map[string]struct{ label, note string }{
 	"vless-reality": {"VLESS Reality", "最常用，抗封锁，默认伪装 www.iij.ad.jp"},
 	"hysteria2":     {"Hysteria2", "UDP，弱网快；支持端口跳跃与 Salamander / Gecko 混淆"},
-	"tuic":          {"TUIC v5", "UDP，拥塞控制 bbr"},
+	"tuic":          {"TUIC v5", "UDP，拥塞控制可选（默认 bbr）"},
 	"http-reality":  {"HTTP Reality", "Reality + HTTP 传输"},
 	"grpc-reality":  {"gRPC Reality", "Reality + gRPC"},
 	"anytls":        {"AnyTLS", "TLS 填充，抗主动探测"},
@@ -57,7 +57,7 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 	"vmess-xhttp":            {"VMess XHTTP", "可加 CDN / 固定隧道"},
 	"trojan-tcp":             {"Trojan TCP", "明文 TCP"},
 	"trojan-tcp-tls":         {"Trojan TCP TLS", "需要域名证书"},
-	"trojan-reality":         {"Trojan Reality", "Reality 仅支持 TCP"},
+	"trojan-reality":         {"Trojan Reality", "Reality + TCP"},
 	"trojan-ws":              {"Trojan WS", "可加 CDN / 固定隧道"},
 	"trojan-http":            {"Trojan HTTP", "明文 HTTP"},
 	"trojan-http-tls":        {"Trojan HTTP TLS", "需要域名证书"},
@@ -69,6 +69,12 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 	"trojan-xhttp":           {"Trojan XHTTP", "可加 CDN / 固定隧道"},
 	"shadowsocks":            {"Shadowsocks", "选加密方法，无传输与安全选择"},
 	"shadowtls":              {"ShadowTLS", "选版本与握手域名"},
+	// v1.7.11 补齐的类型
+	"http-proxy":           {"HTTP 代理", "用户名密码认证，可选 TLS（域名证书）"},
+	"mixed":                {"Mixed", "同端口 SOCKS5 + HTTP 代理，可选 TLS（域名证书）"},
+	"trojan-http-reality":  {"Trojan HTTP Reality", "Reality + HTTP 传输"},
+	"trojan-grpc-reality":  {"Trojan gRPC Reality", "Reality + gRPC"},
+	"trojan-xhttp-reality": {"Trojan XHTTP Reality", "Reality + XHTTP"},
 }
 
 func nodeKindOptions() []nodeKindOption {
@@ -326,6 +332,30 @@ func handleNodeHy2(w http.ResponseWriter, r *http.Request) {
 		resp["password"] = password
 	}
 	c.ok(resp)
+}
+
+// handleNodeOptions 改协议可选参数（v1.7.11）：TUIC 拥塞控制、Hysteria2
+// 伪装站点 / bbr_profile / 带宽、VLESS TCP+TLS flow、Trojan fallback。
+// 字段都是指针：没传的字段不动，传了才改（清空类操作靠传空值 / 0）。
+func handleNodeOptions(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var body struct {
+		File string `json:"file"`
+		nodeOptions
+	}
+	if !c.decode(&body) {
+		return
+	}
+	n, err := setNodeOptions(body.File, body.nodeOptions)
+	recordOp("修改入站参数", body.File, err)
+	if err != nil {
+		c.failNode(err)
+		return
+	}
+	c.ok(map[string]any{"node": n})
 }
 
 // handleNodeCDN 开 / 关 CDN。

@@ -59,6 +59,16 @@ type node struct {
 	Psk       string `json:"psk,omitempty"`        // Snell：顶层共享密钥（没有 users 数组）
 	SnellMode string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
 
+	// 协议可选参数（v1.7.11 放开编辑；没设时为零值，界面按默认值显示）
+	Congestion     string `json:"congestion,omitempty"`       // TUIC：cubic / new_reno / bbr
+	Masquerade     string `json:"masquerade,omitempty"`       // Hysteria2 伪装站点 URL
+	BBRProfile     string `json:"bbr_profile,omitempty"`      // Hysteria2：standard / aggressive / conservative
+	UpMbps         int    `json:"up_mbps,omitempty"`          // Hysteria2 上行带宽（0 = 不限）
+	DownMbps       int    `json:"down_mbps,omitempty"`        // Hysteria2 下行带宽（0 = 不限）
+	IgnoreClientBW bool   `json:"ignore_client_bw,omitempty"` // Hysteria2 忽略客户端带宽
+	FallbackServer string `json:"fallback_server,omitempty"`  // Trojan fallback 地址
+	FallbackPort   int    `json:"fallback_port,omitempty"`    // Trojan fallback 端口
+
 	// 证书绑定（节点入站管理“添加证书”用，见 nodes_cert.go）
 	CertDomain   string `json:"cert_domain"`   // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
 	CertKind     string `json:"cert_kind"`     // self / domain / ip；无证书时 ""
@@ -99,6 +109,9 @@ var nodeKinds = []string{
 	"trojan-http", "trojan-http-tls", "trojan-grpc", "trojan-grpc-tls",
 	"trojan-quic-tls", "trojan-httpupgrade", "trojan-httpupgrade-tls", "trojan-xhttp",
 	"shadowsocks", "shadowtls", "snell",
+	// v1.7.11 补齐的类型
+	"http-proxy", "mixed",
+	"trojan-http-reality", "trojan-grpc-reality", "trojan-xhttp-reality",
 }
 
 // nodeKindInfo 描述一种入站：文件前缀、tag 前缀、协议、默认自签证书。
@@ -161,6 +174,12 @@ var nodeKindInfos = map[string]nodeKindInfo{
 	"shadowtls":              {"shadowtls", "shadowtls", "shadowtls-user", "shadowtls", "tcp", "none"},
 	// Snell 只做 v6：没有 users 数组，psk 是顶层共享密钥。
 	"snell": {"snell", "snell", "snell-user", "snell", "tcp", "none"},
+	// v1.7.11 补齐：HTTP 代理 / Mixed 可选 TLS（域名证书）；Trojan Reality 三传输。
+	"http-proxy":           {"http-proxy", "http", "http-user", "http", "tcp", "optional"},
+	"mixed":                {"mixed", "mixed", "mixed-user", "mixed", "tcp", "optional"},
+	"trojan-http-reality":  {"trojan-http-reality", "trojan-http-reality", "trojan-http-reality-user", "trojan", "tcp", "reality"},
+	"trojan-grpc-reality":  {"trojan-grpc-reality", "trojan-grpc-reality", "trojan-grpc-reality-user", "trojan", "tcp", "reality"},
+	"trojan-xhttp-reality": {"trojan-xhttp-reality", "trojan-xhttp-reality", "trojan-xhttp-reality-user", "trojan", "tcp", "reality"},
 }
 
 // knownNodeFile 判断文件名是不是脚本会建的入站文件（config.json 等不算）。
@@ -302,6 +321,26 @@ func describeNode(file string, doc map[string]any) *node {
 		if n.Psk != "" {
 			n.Users = []nodeUser{{Name: fmt.Sprintf("%s%d", nodeKindInfos["snell"].UserBase, number), Password: n.Psk}}
 		}
+	}
+	// SS 单用户方法（none / 2022-chacha）没有 users 数组：合成一个用户
+	// （名字按 UserBase+编号，凭据为顶层 password），与 Snell 同款。
+	if n.Protocol == "shadowsocks" && ssSingleUserMethod(n.Method) && len(n.Users) == 0 {
+		if pw := str(ib["password"]); pw != "" {
+			n.Users = []nodeUser{{Name: fmt.Sprintf("%s%d", nodeKindInfos["shadowsocks"].UserBase, number), Password: pw}}
+		}
+	}
+	// 协议可选参数（v1.7.11）：界面编辑与链接生成都要读当前值。
+	n.Congestion = str(ib["congestion_control"])
+	if ms, ok := ib["masquerade"].(string); ok {
+		n.Masquerade = ms
+	}
+	n.BBRProfile = str(ib["bbr_profile"])
+	n.UpMbps = num(ib["up_mbps"])
+	n.DownMbps = num(ib["down_mbps"])
+	n.IgnoreClientBW = ib["ignore_client_bandwidth"] == true
+	if fb := obj(ib["fallback"]); fb != nil {
+		n.FallbackServer = str(fb["server"])
+		n.FallbackPort = num(fb["server_port"])
 	}
 	if tr := obj(ib["transport"]); tr != nil {
 		n.Transport = str(tr["type"])
@@ -720,6 +759,17 @@ type nodeCreateSpec struct {
 	HopMin     int    `json:"hop_min"`     // Hysteria2 端口跳跃区间（两个都填才开）
 	HopMax     int    `json:"hop_max"`
 	Obfs       string `json:"obfs"` // Hysteria2 混淆：salamander / gecko，空 = 不开
+
+	// v1.7.11 放开的协议可选参数（空/零 = 用默认值，与存量行为一致）
+	Congestion     string `json:"congestion"`       // TUIC：cubic / new_reno / bbr，空 = bbr
+	Masquerade     string `json:"masquerade"`       // Hysteria2 伪装站点，空 = https://bing.com
+	BBRProfile     string `json:"bbr_profile"`      // Hysteria2：standard / aggressive / conservative，空 = standard
+	UpMbps         int    `json:"up_mbps"`          // Hysteria2 上行带宽 Mbps，0 = 不限
+	DownMbps       int    `json:"down_mbps"`        // Hysteria2 下行带宽 Mbps，0 = 不限
+	IgnoreClientBW bool   `json:"ignore_client_bw"` // Hysteria2 忽略客户端带宽
+	Flow           string `json:"flow"`             // VLESS TCP+TLS：xtls-rprx-vision，空 = 无
+	FallbackServer string `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
+	FallbackPort   int    `json:"fallback_port"`    // Trojan fallback 端口
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -757,8 +807,18 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if !ok {
 		return nil, nodeUser{}, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
 	}
-	if spec.Kind != "hysteria2" && (spec.Obfs != "" || spec.HopMin != 0 || spec.HopMax != 0) {
-		return nil, nodeUser{}, fmt.Errorf("只有 Hysteria2 能开端口跳跃 / 混淆")
+	if spec.Kind != "hysteria2" && (spec.Obfs != "" || spec.HopMin != 0 || spec.HopMax != 0 ||
+		spec.Masquerade != "" || spec.BBRProfile != "" || spec.UpMbps != 0 || spec.DownMbps != 0 || spec.IgnoreClientBW) {
+		return nil, nodeUser{}, fmt.Errorf("只有 Hysteria2 能开端口跳跃 / 混淆 / 伪装站点等参数")
+	}
+	if spec.Congestion != "" && spec.Kind != "tuic" {
+		return nil, nodeUser{}, fmt.Errorf("只有 TUIC 能选拥塞控制")
+	}
+	if spec.Flow != "" && spec.Kind != "vless-tcp-tls" {
+		return nil, nodeUser{}, fmt.Errorf("flow 只对 VLESS TCP+TLS 开放（Reality+TCP 自动带 vision）")
+	}
+	if (spec.FallbackServer != "" || spec.FallbackPort != 0) && info.Proto != "trojan" {
+		return nil, nodeUser{}, fmt.Errorf("只有 Trojan 能设 fallback")
 	}
 	uuid := newUUID()
 	password := randomAPIKey(24)
@@ -878,9 +938,33 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			ib["transport"] = map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
 		}
 	case "hysteria2":
-		ib["bbr_profile"] = "standard"
-		ib["ignore_client_bandwidth"] = false
-		ib["masquerade"] = "https://bing.com"
+		// v1.7.11：伪装站点 / bbr_profile / 带宽 / 忽略客户端带宽可填，
+		// 不填与旧版写死值一致（standard / false / https://bing.com / 不限速）。
+		bbrProfile := strings.TrimSpace(spec.BBRProfile)
+		if bbrProfile == "" {
+			bbrProfile = "standard"
+		}
+		switch bbrProfile {
+		case "standard", "aggressive", "conservative":
+		default:
+			return nil, user, fmt.Errorf("不支持的 bbr_profile %q", bbrProfile)
+		}
+		masquerade := strings.TrimSpace(spec.Masquerade)
+		if masquerade == "" {
+			masquerade = "https://bing.com"
+		}
+		if spec.UpMbps < 0 || spec.DownMbps < 0 {
+			return nil, user, fmt.Errorf("带宽不能为负数")
+		}
+		ib["bbr_profile"] = bbrProfile
+		ib["ignore_client_bandwidth"] = spec.IgnoreClientBW
+		ib["masquerade"] = masquerade
+		if spec.UpMbps > 0 {
+			ib["up_mbps"] = spec.UpMbps
+		}
+		if spec.DownMbps > 0 {
+			ib["down_mbps"] = spec.DownMbps
+		}
 		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
 		tlsHy2 := map[string]any{
 			"enabled": true, "alpn": []any{"h3"},
@@ -901,7 +985,17 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 	case "tuic":
 		ib["users"] = []any{map[string]any{"name": user.Name, "uuid": uuid, "password": password}}
-		ib["congestion_control"] = "bbr"
+		// v1.7.11：拥塞控制可选，不选保持 bbr（与旧版一致）。
+		congestion := strings.TrimSpace(spec.Congestion)
+		if congestion == "" {
+			congestion = "bbr"
+		}
+		switch congestion {
+		case "cubic", "new_reno", "bbr":
+		default:
+			return nil, user, fmt.Errorf("不支持的拥塞控制 %q", congestion)
+		}
+		ib["congestion_control"] = congestion
 		tlsTuic := map[string]any{
 			"enabled": true, "alpn": []any{"h3"},
 			"certificate_path": certPath, "key_path": keyPath,
@@ -928,6 +1022,19 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		// v1.5.23：socks 用户结构只有 username + password，没有 name 字段，
 		// 写了会被 sing-box check 以 unknown field "name" 拒绝，入站建不出来。
 		ib["users"] = []any{map[string]any{"username": su, "password": password}}
+	case "http-proxy", "mixed":
+		// v1.7.11：HTTP 代理 / Mixed（同端口 SOCKS5+HTTP），照 socks5 模板：
+		// 用户只有 username + password。可选 TLS 走域名证书（客户端校验证书，
+		// 自签不给）；info.TLS=optional，useTLS 由组合的 security 决定。
+		su := randomAPIKey(15)
+		user = nodeUser{Name: userName, Username: su, Password: password}
+		ib["users"] = []any{map[string]any{"username": su, "password": password}}
+		if useTLS {
+			ib["tls"] = map[string]any{
+				"enabled": true, "server_name": sni,
+				"certificate_path": certPath, "key_path": keyPath,
+			}
+		}
 	case "vless-xhttp":
 		path := "/" + randomHex(6) + "-xhttp"
 		ib["users"] = []any{userMap(user)}
@@ -947,6 +1054,13 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 		ib["transport"] = map[string]any{"type": "xhttp", "path": path}
 	case "vless-tcp-tls":
+		// v1.7.11：TCP+TLS 可选 xtls-rprx-vision（Reality+TCP 仍自动带）。
+		if flow := strings.TrimSpace(spec.Flow); flow != "" {
+			if flow != "xtls-rprx-vision" {
+				return nil, user, fmt.Errorf("不支持的 flow %q", flow)
+			}
+			user.Flow = flow
+		}
 		ib["users"] = []any{userMap(user)}
 		ib["tls"] = map[string]any{
 			"enabled": true, "server_name": sni,
@@ -972,8 +1086,10 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 				"certificate_path": certPath, "key_path": keyPath,
 			}
 		}
-	case "trojan-reality":
-		// Trojan + Reality（只给 TCP）：与 vless-reality 同款 reality 节，没有 flow。
+	case "trojan-reality", "trojan-http-reality", "trojan-grpc-reality", "trojan-xhttp-reality":
+		// Trojan + Reality：与 vless-reality 同款 reality 节，没有 flow。
+		// v1.7.11 补 http / grpc / xhttp 三档传输（v1.14.9 带补丁构建实测连通，
+		// 与 VLESS 对应组合同款 transport / multiplex 写法）。
 		priv, _, err := newRealityKeyPair()
 		if err != nil {
 			return nil, user, err
@@ -993,6 +1109,22 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 				"short_id":    []any{shortID},
 			},
 		}
+		switch spec.Kind {
+		case "trojan-http-reality":
+			ib["transport"] = map[string]any{"type": "http"}
+			ib["multiplex"] = map[string]any{
+				"enabled": true, "padding": true,
+				"brutal": map[string]any{"enabled": true, "up_mbps": 1000, "down_mbps": 1000},
+			}
+		case "trojan-grpc-reality":
+			ib["transport"] = map[string]any{"type": "grpc", "service_name": "grpc"}
+			ib["multiplex"] = map[string]any{
+				"enabled": true, "padding": true,
+				"brutal": map[string]any{"enabled": true, "up_mbps": 200, "down_mbps": 200},
+			}
+		case "trojan-xhttp-reality":
+			ib["transport"] = map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
+		}
 	case "shadowsocks":
 		// 顶层 method + password 与 users[] 各一份、口令相同（实测 check 通过；
 		// users[] 让面板的用户模型能正常加人；占位用户不给 ss 加，见 addPlaceholderUser）。
@@ -1007,7 +1139,11 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		user = nodeUser{Name: userName, Password: pw}
 		ib["method"] = method
 		ib["password"] = pw
-		ib["users"] = []any{map[string]any{"name": userName, "password": pw}}
+		// none / 2022-chacha 只能单用户：带 users[] 会被 sing-box check
+		// 拒绝，只留顶层 password，界面合成用户显示（见 ssSingleUserMethod）。
+		if !ssSingleUserMethod(method) {
+			ib["users"] = []any{map[string]any{"name": userName, "password": pw}}
+		}
 	case "shadowtls":
 		ver := 0
 		switch strings.TrimSpace(spec.Security) {
@@ -1071,6 +1207,14 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 	default:
 		return nil, user, fmt.Errorf("这个入站类型网页暂不支持：%s", spec.Kind)
+	}
+	// v1.7.11：Trojan fallback（认证失败时转发到指定地址，常见是本机网站）。
+	if info.Proto == "trojan" && (spec.FallbackServer != "" || spec.FallbackPort != 0) {
+		fbServer := strings.TrimSpace(spec.FallbackServer)
+		if fbServer == "" || !validPort(spec.FallbackPort) {
+			return nil, user, fmt.Errorf("Trojan fallback 要同时填地址和端口（1-65535）")
+		}
+		ib["fallback"] = map[string]any{"server": fbServer, "server_port": spec.FallbackPort}
 	}
 	addPlaceholderUser(ib)
 	// v1.5.19：新建 VLESS 入站时勾选“开启 VLESS 加密”，直接写 decryption；
@@ -1152,6 +1296,8 @@ func addPlaceholderUser(ib map[string]any) {
 	// 与 shadowsocks 同款处理；naive 空 users 起不来（missing users），
 	// 仍要占位用户，但 naive 的用户结构没有 name 字段，占位用户只写
 	// username "tttttt" + password，不写 name。
+	// v1.7.11：http / mixed 空 users 能起但等于无认证开放代理，必须留占位
+	// 用户兜底；用户结构同为 username + password，占位写法与 naive 一致。
 	if ib == nil || str(ib["type"]) == "shadowsocks" || str(ib["type"]) == "socks" {
 		return
 	}
@@ -1168,8 +1314,11 @@ func addPlaceholderUser(ib map[string]any) {
 	if first == nil {
 		return
 	}
+	// username + password 结构、没有 name 字段的协议（naive / http / mixed）：
+	// 占位用户只写 username "tttttt"。
+	noNameUser := str(ib["type"]) == "naive" || str(ib["type"]) == "http" || str(ib["type"]) == "mixed"
 	p := map[string]any{}
-	if str(ib["type"]) == "naive" {
+	if noNameUser {
 		p["username"] = placeholderUser
 	} else {
 		p["name"] = placeholderUser
@@ -1177,14 +1326,14 @@ func addPlaceholderUser(ib map[string]any) {
 	for k, v := range first {
 		switch k {
 		case "name":
-			// 占位用户的 name 已在上面定好（naive 没有 name 字段，不复制）。
+			// 占位用户的 name 已在上面定好（无 name 字段的协议不复制）。
 		case "uuid":
 			p[k] = newUUID()
 		case "password":
 			p[k] = randomAPIKey(24)
 		case "username":
-			// naive 占位用户的 username 就是 "tttttt"，不随机；其余协议随机。
-			if str(ib["type"]) != "naive" {
+			// 无 name 字段的协议占位 username 就是 "tttttt"，不随机；其余协议随机。
+			if !noNameUser {
 				p[k] = "t" + randomHex(6)
 			}
 		default:
@@ -1470,7 +1619,7 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	eq := urlEscape(remark)
 
 	switch n.Kind {
-	case "trojan-reality":
+	case "trojan-reality", "trojan-http-reality", "trojan-grpc-reality", "trojan-xhttp-reality":
 		priv := realityPrivateKeyOf(n)
 		pub, _ := realityPublicKey(priv)
 		sid := realityShortIDOf(n)
@@ -1481,7 +1630,17 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 				sni = defaultRealitySNI()
 			}
 		}
-		q := "security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp"
+		q := "security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
+		switch n.Kind {
+		case "trojan-reality":
+			q += "&type=tcp"
+		case "trojan-http-reality":
+			q += "&type=http"
+		case "trojan-grpc-reality":
+			q += "&type=grpc&serviceName=grpc"
+		case "trojan-xhttp-reality":
+			q += "&type=xhttp&path=" + path + "&mode=auto"
+		}
 		return []string{fmt.Sprintf("trojan://%s@%s:%d?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	case "vless-reality", "http-reality", "grpc-reality", "xhttp-reality":
 		priv := realityPrivateKeyOf(n)
@@ -1512,6 +1671,9 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 			sni = host
 		}
 		q := fmt.Sprintf("%s&security=tls&sni=%s&type=tcp", vlessEncParam(n), sni)
+		if user.Flow != "" {
+			q = fmt.Sprintf("%s&flow=%s&security=tls&sni=%s&type=tcp", vlessEncParam(n), user.Flow, sni)
+		}
 		return []string{fmt.Sprintf("vless://%s@%s:%d?%s#%s", user.UUID, bracketIPv6(host), port, q, eq)}
 	case "hysteria2":
 		q := "alpn=h3"
@@ -1522,11 +1684,15 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		}
 		return []string{fmt.Sprintf("hysteria2://%s@%s:%d/?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	case "tuic":
-		q := "congestion_control=bbr&udp_relay_mode=native&alpn=h3"
+		congestion := n.Congestion
+		if congestion == "" {
+			congestion = "bbr"
+		}
+		q := "congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		if insecure {
-			q = "insecure=1&sni=" + selfSNI + "&congestion_control=bbr&udp_relay_mode=native&alpn=h3"
+			q = "insecure=1&sni=" + selfSNI + "&congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		} else if n.SNI != "" {
-			q = "sni=" + n.SNI + "&congestion_control=bbr&udp_relay_mode=native&alpn=h3"
+			q = "sni=" + n.SNI + "&congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		}
 		return []string{fmt.Sprintf("tuic://%s:%s@%s:%d/?%s#%s", user.UUID, user.Password, bracketIPv6(host), port, q, eq)}
 	case "anytls":
@@ -1539,6 +1705,30 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		return []string{fmt.Sprintf("anytls://%s@%s:%d?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	case "socks5":
 		return []string{fmt.Sprintf("socks://%s:%s@%s:%d#%s", user.Username, user.Password, bracketIPv6(host), port, eq)}
+	case "http-proxy":
+		// TLS 时链接走 https，主机写证书域名（客户端按域名校验证书）。
+		if n.TLS {
+			sni := n.SNI
+			if sni == "" {
+				sni = host
+			}
+			return []string{fmt.Sprintf("https://%s:%s@%s:%d#%s", user.Username, user.Password, sni, port, eq)}
+		}
+		return []string{fmt.Sprintf("http://%s:%s@%s:%d#%s", user.Username, user.Password, bracketIPv6(host), port, eq)}
+	case "mixed":
+		// 无 TLS 时同端口两种用法各一条链接：SOCKS5 与 HTTP 代理。
+		// 带 TLS 时只给 HTTPS 代理链接：SOCKS 出站没有 TLS 字段（sing-box
+		// 客户端 check 直接报 unknown field "tls"），明文 socks:// 链接连不上，
+		// 给出去只会误导；HTTP 代理走 TLS 是实测可用的那条路。
+		if n.TLS {
+			sni := n.SNI
+			if sni == "" {
+				sni = host
+			}
+			return []string{fmt.Sprintf("https://%s:%s@%s:%d#%s", user.Username, user.Password, sni, port, eq)}
+		}
+		socks := fmt.Sprintf("socks://%s:%s@%s:%d#%s", user.Username, user.Password, bracketIPv6(host), port, eq)
+		return []string{socks, fmt.Sprintf("http://%s:%s@%s:%d#%s", user.Username, user.Password, bracketIPv6(host), port, eq)}
 	case "naiveproxy":
 		sni := n.SNI
 		if sni == "" {
@@ -1828,6 +2018,19 @@ func nodeLinkRemark(n *node) string {
 		return emoji + "shadowtls"
 	case "snell":
 		return emoji + "snell"
+	case "http-proxy":
+		if n.TLS {
+			return emoji + "https_proxy"
+		}
+		return emoji + "http_proxy"
+	case "mixed":
+		return emoji + "mixed"
+	case "trojan-http-reality":
+		return emoji + "trojan_http_reality"
+	case "trojan-grpc-reality":
+		return emoji + "trojan_grpc_reality"
+	case "trojan-xhttp-reality":
+		return emoji + "trojan_xhttp_reality"
 	}
 	return emoji + n.Kind
 }

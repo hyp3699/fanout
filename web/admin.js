@@ -637,13 +637,16 @@ async function quickDiag(file){
 }
 
 function nodeSheetHTML(n, config){
+  // SS none / 2022-chacha 是单用户方法（没有 users 数组，合成用户显示），
+  // 限速按 auth_user 匹配不到，不给限速入口免得设了不生效。
+  const ssSingle = n.kind === 'shadowsocks' && ['none', '2022-blake3-chacha20-poly1305'].includes(n.method);
   const users = (n.users || []).map((u, i) => {
     const cred = u.uuid || u.username || u.password || '';
-    const lim = u.name ? userLimitText(u.name) : '';
+    const lim = (u.name && !ssSingle) ? userLimitText(u.name) : '';
     return '<div class="drow"><span class="grow"><b>' + esc(u.name || ('用户' + (i + 1))) + '</b>'
       + '<div class="dim mono">' + esc(cred) + '</div>'
       + (lim ? '<div class="ulim">' + esc(lim) + '</div>' : '') + '</span>'
-      + (u.name ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
+      + ((u.name && !ssSingle) ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
       + '<button data-uuid-rotate="' + esc(u.name) + '">换 UUID</button></div>';
   }).join('') + nodeOffUsers(n).map(name => {
     const lim = userLimitText(name);
@@ -654,6 +657,10 @@ function nodeSheetHTML(n, config){
   const tcp = n.port_ok && n.port_ok.tcp, udp = n.port_ok && n.port_ok.udp;
   const isReality = n.reality;
   const isHy2 = n.kind === 'hysteria2';
+  const isTuic = n.kind === 'tuic';
+  const isVlessTcpTLS = n.kind === 'vless-tcp-tls';
+  const isTrojan = n.protocol === 'trojan';
+  const curFlow = ((n.users || []).find(u => u.flow) || {}).flow || '';
   // cf隧道专用入站只显示隧道相关；普通节点不出现 cf隧道
   const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls', 'vmess-xhttp', 'trojan-xhttp'].includes(n.kind);
   const canTunnel = canCDN;
@@ -704,7 +711,33 @@ function nodeSheetHTML(n, config){
       + '<div class="rowbtn" style="margin-top:8px"><select id="nObfsType" style="flex:1;min-width:130px">'
       + ['salamander', 'gecko'].map(t => '<option value="' + t + '"' + ((n.obfs_type || 'salamander') === t ? ' selected' : '') + '>' + hy2ObfsName(t) + '</option>').join('')
       + '</select><button id="nObfsOn">' + (n.obfs_on ? '切换 / 换密码' : '开启') + '</button>'
-      + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div></div>') : '')
+      + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div>'
+      + '<h3 style="margin-top:14px">参数</h3>'
+      + '<label class="field"><span>伪装站点（masquerade，清空恢复 https://bing.com）</span><input id="nMasquerade" type="text" spellcheck="false" autocapitalize="off" placeholder="https://bing.com" value="' + esc(n.masquerade || '') + '"></label>'
+      + '<label class="field"><span>bbr_profile</span><select id="nBBRProfile">'
+      + ['standard', 'aggressive', 'conservative'].map(t => '<option value="' + t + '"' + ((n.bbr_profile || 'standard') === t ? ' selected' : '') + '>' + t + '</option>').join('')
+      + '</select></label>'
+      + '<div class="row2"><label class="field"><span>上行带宽 Mbps（0 不限）</span><input id="nUpMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.up_mbps || '') + '"></label>'
+      + '<label class="field"><span>下行带宽 Mbps（0 不限）</span><input id="nDownMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.down_mbps || '') + '"></label></div>'
+      + '<label class="chk"><input type="checkbox" id="nIgnoreClientBW"' + (n.ignore_client_bw ? ' checked' : '') + '> 忽略客户端带宽（ignore_client_bandwidth）</label>'
+      + '<div class="rowbtn" style="margin-top:8px"><button class="primary" id="nHy2ParamsSave">保存参数</button></div></div>') : '')
+
+    + (isTuic ? ('<div class="sec"><h3>TUIC 拥塞控制</h3>'
+      + '<div class="rowbtn"><select id="nCongestion" style="flex:1;min-width:150px">'
+      + ['bbr', 'cubic', 'new_reno'].map(t => '<option value="' + t + '"' + ((n.congestion || 'bbr') === t ? ' selected' : '') + '>' + t + '</option>').join('')
+      + '</select><button class="primary" id="nCongestionSave">保存</button></div></div>') : '')
+
+    + (isVlessTcpTLS ? ('<div class="sec"><h3>VLESS flow</h3>'
+      + '<div class="rowbtn"><select id="nFlow" style="flex:1;min-width:180px">'
+      + '<option value=""' + (!curFlow ? ' selected' : '') + '>无</option>'
+      + '<option value="xtls-rprx-vision"' + (curFlow === 'xtls-rprx-vision' ? ' selected' : '') + '>xtls-rprx-vision</option>'
+      + '</select><button class="primary" id="nFlowSave">保存</button></div></div>') : '')
+
+    + (isTrojan ? ('<div class="sec"><h3>Trojan fallback</h3>'
+      + '<div class="hintline">认证失败的连接转发到这个地址（常见是本机网站）；地址和端口都清空就是关闭。</div>'
+      + '<div class="row2" style="margin-top:8px"><label class="field"><span>fallback 地址</span><input id="nFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1" value="' + esc(n.fallback_server || '') + '"></label>'
+      + '<label class="field"><span>fallback 端口</span><input id="nFallbackPort" type="text" inputmode="numeric" placeholder="80" value="' + esc(n.fallback_port || '') + '"></label></div>'
+      + '<div class="rowbtn"><button class="primary" id="nFallbackSave">保存</button></div></div>') : '')
 
     + ((canCDN || canTunnel || canEnc) ? ('<div class="sec"><h3>扩展</h3><div class="rowbtn">'
       + (canCDN ? '<button class="primary" id="nCDNOpen">开启 CDN</button>' : '')
@@ -804,6 +837,23 @@ function bindNodeSheet(n){
   if($('#nObfsOff')) $('#nObfsOff').onclick = async () => {
     if(!(await confirmBox('关闭混淆？'))) return;
     run('/api/nodes/hy2', {file, action: 'obfs_off'}, '混淆已关闭');
+  };
+  if($('#nHy2ParamsSave')) $('#nHy2ParamsSave').onclick = () => {
+    const up = Number($('#nUpMbps').value) || 0, down = Number($('#nDownMbps').value) || 0;
+    if(up < 0 || down < 0) return toast('带宽不能为负数', true);
+    run('/api/nodes/options', {file, masquerade: $('#nMasquerade').value.trim(),
+      bbr_profile: $('#nBBRProfile').value, up_mbps: up, down_mbps: down,
+      ignore_client_bw: !!$('#nIgnoreClientBW').checked}, 'Hysteria2 参数已保存');
+  };
+  if($('#nCongestionSave')) $('#nCongestionSave').onclick = () =>
+    run('/api/nodes/options', {file, congestion: $('#nCongestion').value}, '拥塞控制已保存');
+  if($('#nFlowSave')) $('#nFlowSave').onclick = () =>
+    run('/api/nodes/options', {file, flow: $('#nFlow').value}, 'flow 已保存');
+  if($('#nFallbackSave')) $('#nFallbackSave').onclick = () => {
+    const server = $('#nFallbackServer').value.trim(), port = Number($('#nFallbackPort').value) || 0;
+    if(!!server !== !!port) return toast('fallback 地址和端口要同时填（或都清空关闭）', true);
+    run('/api/nodes/options', {file, fallback_server: server, fallback_port: port},
+      server ? 'fallback 已保存' : 'fallback 已关闭');
   };
   document.querySelectorAll('#nodebody [data-ulimit]').forEach(b => {
     b.onclick = e => { e.stopPropagation(); openUser(b.dataset.ulimit, () => openNodeSheet(file)); };
@@ -1852,6 +1902,10 @@ function openNodeCreate(){
   $('#ncPort').value = '';
   $('#ncHop').checked = false; $('#ncHopRange').hidden = true;
   $('#ncHopMin').value = ''; $('#ncHopMax').value = ''; $('#ncObfs').value = '';
+  $('#ncMasquerade').value = ''; $('#ncBBRProfile').value = 'standard';
+  $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
+  $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = '';
+  $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
   fillCertSelect('#ncDomain');
   ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
   updateComboProto();
@@ -1871,6 +1925,8 @@ function updateComboProto(){
   // v1.5.19：只有 VLESS 协议下面才有“开启 VLESS 加密”复选框。
   $('#ncEncWrap').hidden = proto !== 'vless';
   $('#ncHy2Wrap').hidden = proto !== 'hysteria2';
+  $('#ncTuicWrap').hidden = proto !== 'tuic';
+  $('#ncFallbackWrap').hidden = proto !== 'trojan';
   updateComboTransport();
 }
 
@@ -1900,6 +1956,8 @@ function updateComboFields(){
   }
   $('#ncDomainWrap').hidden = !(certKind === 'domain' || certKind === 'self');
   $('#ncDomainLabel').textContent = certKind === 'self' ? '证书' : '证书域名';
+  // flow 只对 VLESS + TCP + TLS 显示（Reality+TCP 自动带 vision，不用选）。
+  $('#ncFlowWrap').hidden = !($('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp' && $('#ncSecurity').value === 'tls');
   syncNcSelfDomain();
 }
 
@@ -1942,10 +2000,13 @@ async function openSubAdd(){
   const nodes = (nodesState.nodes || []);
   // v1.5.23：Snell 只有一个共享密钥、加不了用户，默认不勾选且禁用
   //（后端 dry-run 也会整体拒绝，但前端先拦住，免得用户白填一通）。
+  // v1.7.11：SS none / 2022-chacha 同为单用户方法，一样禁用。
+  const noAddUser = n => n.kind === 'snell' ||
+    (n.kind === 'shadowsocks' && ['none', '2022-blake3-chacha20-poly1305'].includes(n.method));
   $('#saFiles').innerHTML = nodes.length
-    ? nodes.map(n => n.kind === 'snell'
+    ? nodes.map(n => noAddUser(n)
       ? '<label class="dim"><input type="checkbox" value="' + esc(n.file) + '" disabled> '
-        + esc(n.tag) + ' <span class="dim">:' + n.port + '（Snell 不支持加用户）</span></label>'
+        + esc(n.tag) + ' <span class="dim">:' + n.port + '（' + (n.kind === 'snell' ? 'Snell' : 'Shadowsocks ' + esc(n.method)) + ' 不支持加用户）</span></label>'
       : '<label><input type="checkbox" value="' + esc(n.file) + '" checked> '
         + esc(n.tag) + ' <span class="dim">:' + n.port + '</span></label>').join('')
     : '<div class="hintline">还没有入站，先添加一个</div>';
@@ -3327,8 +3388,21 @@ function initAdmin(){
       // （只在选了自签证书时传，空着就用共享自签证书）。
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
       self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
+    if($('#ncProto').value === 'tuic') body.congestion = $('#ncCongestion').value;
+    if($('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp' && $('#ncSecurity').value === 'tls' && $('#ncFlow').value) body.flow = $('#ncFlow').value;
+    if($('#ncProto').value === 'trojan'){
+      const fbServer = $('#ncFallbackServer').value.trim(), fbPort = Number($('#ncFallbackPort').value) || 0;
+      if(!!fbServer !== !!fbPort) return toast('Trojan fallback 地址和端口要同时填（或都不填）', true);
+      if(fbServer){ body.fallback_server = fbServer; body.fallback_port = fbPort; }
+    }
     if($('#ncProto').value === 'hysteria2'){
       body.obfs = $('#ncObfs').value;
+      body.masquerade = $('#ncMasquerade').value.trim();
+      body.bbr_profile = $('#ncBBRProfile').value;
+      const up = Number($('#ncUpMbps').value) || 0, down = Number($('#ncDownMbps').value) || 0;
+      if(up < 0 || down < 0) return toast('带宽不能为负数', true);
+      body.up_mbps = up; body.down_mbps = down;
+      body.ignore_client_bw = !!$('#ncIgnoreClientBW').checked;
       if($('#ncHop').checked){
         const min = Number($('#ncHopMin').value), max = Number($('#ncHopMax').value || (min ? min + 100 : 0));
         if(!min || !max) return toast('填跳跃起始端口', true);

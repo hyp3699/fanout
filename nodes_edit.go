@@ -190,6 +190,25 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 		_ = applySingboxReload()
 		return newVal, nil
 	}
+	// SS 单用户方法（none / 2022-chacha）没有 users 数组：轮换顶层 password，
+	// 链接全文重建（与普通 SS 轮换同款）。
+	if str(ib["type"]) == "shadowsocks" && ssSingleUserMethod(str(ib["method"])) {
+		newVal := strings.TrimSpace(value)
+		if newVal == "" {
+			newVal = ssPasswordForMethod(str(ib["method"]))
+		}
+		if len(newVal) < 4 || len(newVal) > 128 {
+			return "", fmt.Errorf("新值长度要在 4-128 之间")
+		}
+		ib["password"] = newVal
+		if err := saveNodeDoc(file, doc); err != nil {
+			return "", err
+		}
+		if _, err := rebuildNodeLinkFile(n, file); err != nil {
+			return "", err
+		}
+		return newVal, nil
+	}
 	users := inboundUserMaps(ib)
 	if len(users) == 0 {
 		return "", fmt.Errorf("这个入站还没有用户")
@@ -292,6 +311,8 @@ func rewriteCredInText(text, old, newVal string, user map[string]any) string {
 			line = strings.Replace(line, "://"+old+":", "://"+newVal+":", 1)
 		} else if username != "" &&
 			(strings.HasPrefix(line, "socks://"+username+":"+old+"@") ||
+				strings.HasPrefix(line, "http://"+username+":"+old+"@") ||
+				strings.HasPrefix(line, "https://"+username+":"+old+"@") ||
 				strings.HasPrefix(line, "naive+https://"+username+":"+old+"@") ||
 				strings.HasPrefix(line, "naive+quic://"+username+":"+old+"@")) {
 			line = strings.Replace(line, username+":"+old+"@", username+":"+newVal+"@", 1)
@@ -911,4 +932,169 @@ func userUsedBy(nodes []*node, name string) bool {
 		}
 	}
 	return false
+}
+
+// ---- 协议可选参数（v1.7.11）----
+//
+// TUIC 拥塞控制、Hysteria2 伪装站点 / bbr_profile / 带宽 / 忽略客户端带宽、
+// VLESS TCP+TLS flow、Trojan fallback。字段用指针区分“没传”（不动）与
+// “传了空值 / 0”（恢复默认或关闭）。默认值与旧版写死值一致，存量节点
+// 不打开编辑就不会被改动。
+
+type nodeOptions struct {
+	Congestion     *string `json:"congestion"`
+	Masquerade     *string `json:"masquerade"`
+	BBRProfile     *string `json:"bbr_profile"`
+	UpMbps         *int    `json:"up_mbps"`
+	DownMbps       *int    `json:"down_mbps"`
+	IgnoreClientBW *bool   `json:"ignore_client_bw"`
+	Flow           *string `json:"flow"`
+	FallbackServer *string `json:"fallback_server"`
+	FallbackPort   *int    `json:"fallback_port"`
+}
+
+// setNodeOptions 按指针字段改一个入站的可选参数：改配置 → sing-box check
+// （不过回滚）→ 链接受影响时重建链接文件 → 重建订阅 → reload。
+func setNodeOptions(file string, opts nodeOptions) (*node, error) {
+	n, doc, err := loadNode(file)
+	if err != nil {
+		return nil, err
+	}
+	ib := firstInbound(doc)
+	if ib == nil {
+		return nil, fmt.Errorf("入站配置为空")
+	}
+	linkChanged := false
+
+	if opts.Congestion != nil {
+		if n.Kind != "tuic" {
+			return nil, fmt.Errorf("只有 TUIC 能选拥塞控制")
+		}
+		congestion := strings.TrimSpace(*opts.Congestion)
+		switch congestion {
+		case "cubic", "new_reno", "bbr":
+		default:
+			return nil, fmt.Errorf("不支持的拥塞控制 %q", congestion)
+		}
+		ib["congestion_control"] = congestion
+		linkChanged = true // TUIC 链接带 congestion_control 参数
+	}
+
+	hy2Touched := opts.Masquerade != nil || opts.BBRProfile != nil ||
+		opts.UpMbps != nil || opts.DownMbps != nil || opts.IgnoreClientBW != nil
+	if hy2Touched && n.Kind != "hysteria2" {
+		return nil, fmt.Errorf("只有 Hysteria2 能改伪装站点 / bbr_profile / 带宽等参数")
+	}
+	if opts.Masquerade != nil {
+		masquerade := strings.TrimSpace(*opts.Masquerade)
+		if masquerade == "" {
+			// 清空恢复默认；但现有 masquerade 是对象形式（proxy/string/file，
+			// 面板建站只写字符串 URL）时界面读不出原值、传来的空值不代表
+			// 要清掉它，保留原样免得保存别的参数时被顺手覆盖。
+			if _, isString := ib["masquerade"].(string); isString || ib["masquerade"] == nil {
+				ib["masquerade"] = "https://bing.com"
+			}
+		} else {
+			ib["masquerade"] = masquerade
+		}
+	}
+	if opts.BBRProfile != nil {
+		profile := strings.TrimSpace(*opts.BBRProfile)
+		switch profile {
+		case "standard", "aggressive", "conservative":
+		default:
+			return nil, fmt.Errorf("不支持的 bbr_profile %q", profile)
+		}
+		ib["bbr_profile"] = profile
+	}
+	if opts.UpMbps != nil {
+		if *opts.UpMbps < 0 {
+			return nil, fmt.Errorf("带宽不能为负数")
+		}
+		if *opts.UpMbps == 0 {
+			delete(ib, "up_mbps") // 0 = 不限速，不写字段
+		} else {
+			ib["up_mbps"] = *opts.UpMbps
+		}
+	}
+	if opts.DownMbps != nil {
+		if *opts.DownMbps < 0 {
+			return nil, fmt.Errorf("带宽不能为负数")
+		}
+		if *opts.DownMbps == 0 {
+			delete(ib, "down_mbps")
+		} else {
+			ib["down_mbps"] = *opts.DownMbps
+		}
+	}
+	if opts.IgnoreClientBW != nil {
+		ib["ignore_client_bandwidth"] = *opts.IgnoreClientBW
+	}
+
+	if opts.Flow != nil {
+		if n.Kind != "vless-tcp-tls" {
+			return nil, fmt.Errorf("flow 只对 VLESS TCP+TLS 开放（Reality+TCP 自动带 vision）")
+		}
+		flow := strings.TrimSpace(*opts.Flow)
+		if flow != "" && flow != "xtls-rprx-vision" {
+			return nil, fmt.Errorf("不支持的 flow %q", flow)
+		}
+		users, _ := ib["users"].([]any)
+		if len(users) == 0 {
+			return nil, fmt.Errorf("这个入站还没有用户")
+		}
+		// 全部用户（含占位用户）一起改，保持一致；链接带 flow 参数要重建。
+		for _, u := range users {
+			m := obj(u)
+			if m == nil {
+				continue
+			}
+			if flow == "" {
+				delete(m, "flow")
+			} else {
+				m["flow"] = flow
+			}
+		}
+		linkChanged = true
+	}
+
+	if opts.FallbackServer != nil || opts.FallbackPort != nil {
+		if n.Protocol != "trojan" {
+			return nil, fmt.Errorf("只有 Trojan 能设 fallback")
+		}
+		server, port := n.FallbackServer, n.FallbackPort
+		if opts.FallbackServer != nil {
+			server = strings.TrimSpace(*opts.FallbackServer)
+		}
+		if opts.FallbackPort != nil {
+			port = *opts.FallbackPort
+		}
+		if server == "" && port == 0 {
+			delete(ib, "fallback") // 两项都清空 = 关闭 fallback
+		} else {
+			if server == "" || !validPort(port) {
+				return nil, fmt.Errorf("Trojan fallback 要同时填地址和端口（1-65535）")
+			}
+			ib["fallback"] = map[string]any{"server": server, "server_port": port}
+		}
+	}
+
+	if err := saveNodeDoc(file, doc); err != nil {
+		return nil, err
+	}
+	if linkChanged {
+		// 重建直连链接（CDN / 隧道行保留），内部连订阅与 reload 一起做。
+		return rebuildNodeLinkFile(n, file)
+	}
+	_ = rebuildSubFile()
+	_ = refreshUserSubs()
+	reloadErr := applySingboxReload()
+	out, _, err := loadNode(file)
+	if err != nil {
+		return nil, err
+	}
+	if reloadErr != nil {
+		out.Remark = reloadErr.Error()
+	}
+	return out, nil
 }

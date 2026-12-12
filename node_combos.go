@@ -26,6 +26,11 @@ import (
 //     Snell 入站没有 users 数组，psk 是顶层字段（见 buildInboundDoc）。
 //   - XHTTP 是我们自己编译的 vendored xhttp 库才有的传输；xhttp-udp 是
 //     XHTTP over UDP（alpn h3，TCP/UDP 端口都放行），只有 VLESS + TLS 这一档。
+//   - v1.7.11 补齐：HTTP 代理、Mixed（同端口 SOCKS5+HTTP）两种原生入站，
+//     安全 none / tls 两档（TLS 走域名证书，客户端会校验证书，自签不给）；
+//     SS 方法补 none / aes-192-gcm / 2022-blake3-chacha20-poly1305（后者在
+//     v1.14.9 上复测 check + 联通通过，v1.14.7 的 invalid argument 不再复现）；
+//     Trojan + Reality 补 http / grpc / xhttp 三档（v1.14.9 带补丁构建实测连通）。
 
 // comboEntry 是矩阵里的一行：三项选择 → 入站类型。
 type comboEntry struct {
@@ -40,13 +45,14 @@ type comboEntry struct {
 
 var comboProtocolOrder = []string{
 	"vless", "vmess", "trojan", "shadowsocks", "hysteria2",
-	"tuic", "anytls", "naive", "socks5", "shadowtls", "snell",
+	"tuic", "anytls", "naive", "socks5", "http", "mixed", "shadowtls", "snell",
 }
 
 var comboProtocolLabels = map[string]string{
 	"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan",
 	"shadowsocks": "Shadowsocks", "hysteria2": "Hysteria2", "tuic": "TUIC",
 	"anytls": "AnyTLS", "naive": "NaiveProxy", "socks5": "SOCKS5",
+	"http": "HTTP 代理", "mixed": "Mixed",
 	"shadowtls": "ShadowTLS", "snell": "Snell",
 }
 
@@ -105,6 +111,9 @@ var comboTable = []comboEntry{
 	{Protocol: "trojan", Transport: "tcp", Security: "none", Kind: "trojan-tcp", Cert: "none"},
 	{Protocol: "trojan", Transport: "tcp", Security: "tls", Kind: "trojan-tcp-tls", Cert: "domain"},
 	{Protocol: "trojan", Transport: "tcp", Security: "reality", Kind: "trojan-reality", Cert: "none", NeedsSNI: true},
+	{Protocol: "trojan", Transport: "http", Security: "reality", Kind: "trojan-http-reality", Cert: "none", NeedsSNI: true},
+	{Protocol: "trojan", Transport: "grpc", Security: "reality", Kind: "trojan-grpc-reality", Cert: "none", NeedsSNI: true},
+	{Protocol: "trojan", Transport: "xhttp", Security: "reality", Kind: "trojan-xhttp-reality", Cert: "none", NeedsSNI: true},
 	{Protocol: "trojan", Transport: "ws", Security: "none", Kind: "trojan-ws", Cert: "none"},
 	{Protocol: "trojan", Transport: "ws", Security: "tls", Kind: "trojan-ws", Cert: "domain"},
 	{Protocol: "trojan", Transport: "http", Security: "none", Kind: "trojan-http", Cert: "none"},
@@ -118,17 +127,25 @@ var comboTable = []comboEntry{
 	{Protocol: "trojan", Transport: "xhttp", Security: "tls", Kind: "trojan-xhttp", Cert: "domain"},
 	// ---- Shadowsocks：Security 一栏是加密方法 ----
 	{Protocol: "shadowsocks", Transport: "native", Security: "aes-128-gcm", Kind: "shadowsocks", Cert: "none"},
+	{Protocol: "shadowsocks", Transport: "native", Security: "aes-192-gcm", Kind: "shadowsocks", Cert: "none"},
 	{Protocol: "shadowsocks", Transport: "native", Security: "aes-256-gcm", Kind: "shadowsocks", Cert: "none"},
 	{Protocol: "shadowsocks", Transport: "native", Security: "chacha20-ietf-poly1305", Kind: "shadowsocks", Cert: "none"},
 	{Protocol: "shadowsocks", Transport: "native", Security: "xchacha20-ietf-poly1305", Kind: "shadowsocks", Cert: "none"},
 	{Protocol: "shadowsocks", Transport: "native", Security: "2022-blake3-aes-128-gcm", Kind: "shadowsocks", Cert: "none"},
 	{Protocol: "shadowsocks", Transport: "native", Security: "2022-blake3-aes-256-gcm", Kind: "shadowsocks", Cert: "none"},
+	{Protocol: "shadowsocks", Transport: "native", Security: "2022-blake3-chacha20-poly1305", Kind: "shadowsocks", Cert: "none"},
+	{Protocol: "shadowsocks", Transport: "native", Security: "none", Kind: "shadowsocks", Cert: "none"},
 	// ---- 原生传输的协议：没有传输选择 ----
 	{Protocol: "hysteria2", Transport: "native", Security: "tls", Kind: "hysteria2", Cert: "self"},
 	{Protocol: "tuic", Transport: "native", Security: "tls", Kind: "tuic", Cert: "self"},
 	{Protocol: "anytls", Transport: "native", Security: "tls", Kind: "anytls", Cert: "self"},
 	{Protocol: "naive", Transport: "native", Security: "tls", Kind: "naiveproxy", Cert: "domain"},
 	{Protocol: "socks5", Transport: "native", Security: "none", Kind: "socks5", Cert: "none"},
+	// HTTP 代理 / Mixed：可选 TLS，TLS 走域名证书（客户端校验证书，自签不给）
+	{Protocol: "http", Transport: "native", Security: "none", Kind: "http-proxy", Cert: "none"},
+	{Protocol: "http", Transport: "native", Security: "tls", Kind: "http-proxy", Cert: "domain"},
+	{Protocol: "mixed", Transport: "native", Security: "none", Kind: "mixed", Cert: "none"},
+	{Protocol: "mixed", Transport: "native", Security: "tls", Kind: "mixed", Cert: "domain"},
 	// ---- ShadowTLS：Security 一栏是版本号 ----
 	{Protocol: "shadowtls", Transport: "native", Security: "v1", Kind: "shadowtls", Cert: "none", NeedsHS: true},
 	{Protocol: "shadowtls", Transport: "native", Security: "v2", Kind: "shadowtls", Cert: "none", NeedsHS: true},
@@ -199,12 +216,14 @@ func comboOptions() map[string]any {
 	}
 }
 
-// ssMethods 是创建 Shadowsocks 入站时能选的方法。
-// 2022-blake3-chacha20-poly1305 不在内：实测 sing-box v1.14.7 带补丁构建
-// 用合法 32 字节密钥也会报 invalid argument（initialize 失败）。
+// ssMethods 是创建 Shadowsocks 入站时能选的方法，与官方入站文档的 9 种一致。
+// 2022-blake3-chacha20-poly1305 在 v1.14.7 带补丁构建上用合法 32 字节密钥
+// 报 invalid argument，v1.7.11 在 v1.14.9 上复测 check + 联通通过后补回。
 var ssMethods = []string{
-	"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+	"aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+	"chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
 	"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+	"2022-blake3-chacha20-poly1305", "none",
 }
 
 // ss2022KeyLen 返回 2022 方法需要的密钥字节数；非 2022 方法返回 0（任意口令都行）。
@@ -212,10 +231,20 @@ func ss2022KeyLen(method string) int {
 	switch method {
 	case "2022-blake3-aes-128-gcm":
 		return 16
-	case "2022-blake3-aes-256-gcm":
+	case "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
 		return 32
 	}
 	return 0
+}
+
+// ssSingleUserMethod 判断方法是不是只能单用户：none 与
+// 2022-blake3-chacha20-poly1305 带 users[] 时 sing-box v1.14.9 check 直接
+// 报错（none: unsupported method: none；2022-chacha: invalid argument），
+// 只有顶层 method + password 的单用户形态能过（实测 check + 联通）。
+// 这两种入站不写 users 数组，面板合成一个用户显示（与 Snell 同款），
+// 不能再加订阅用户。
+func ssSingleUserMethod(method string) bool {
+	return method == "none" || method == "2022-blake3-chacha20-poly1305"
 }
 
 // ssPasswordForMethod 给方法生成一个合法口令：2022 方法是 base64 密钥，

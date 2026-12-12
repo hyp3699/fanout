@@ -26,6 +26,8 @@ var selfCertKinds = map[string]bool{"hysteria2": true, "tuic": true, "anytls": t
 var optionalTLSKinds = map[string]bool{
 	"vless-ws": true, "vmess-ws": true, "vless-xhttp": true,
 	"trojan-ws": true, "vmess-xhttp": true, "trojan-xhttp": true,
+	// v1.7.11：HTTP 代理 / Mixed 可选 TLS（域名证书；自签不给，客户端校验证书）
+	"http-proxy": true, "mixed": true,
 }
 
 // fillNodeCertFields 补上节点的证书信息：当前绑的证书域名/类型与能不能换证书。
@@ -282,8 +284,8 @@ func setNodeCert(file, domain string) (*node, error) {
 
 // unbindNodeCert 给一个入站解绑证书：
 //   - hysteria2 / TUIC / AnyTLS → 恢复成共享自签证书；
-//   - vless-ws / vmess-ws / vless-xhttp / trojan-ws / vmess-xhttp / trojan-xhttp
-//     → 整个删掉 tls 节（回到明文）；
+//   - vless-ws / vmess-ws / vless-xhttp / trojan-ws / vmess-xhttp / trojan-xhttp /
+//     http-proxy / mixed → 整个删掉 tls 节（回到明文）；
 //   - vless-tcp-tls / xhttp-udp-tls / naiveproxy 等必须用受信任证书的入站 → 报错。
 func unbindNodeCert(file string) (*node, error) {
 	n, doc, err := loadNode(file)
@@ -316,7 +318,7 @@ func unbindNodeCert(file string) (*node, error) {
 		tls["certificate_path"] = c
 		tls["key_path"] = k
 		delete(tls, "server_name")
-	case "vless-ws", "vmess-ws", "vless-xhttp", "trojan-ws", "vmess-xhttp", "trojan-xhttp":
+	case "vless-ws", "vmess-ws", "vless-xhttp", "trojan-ws", "vmess-xhttp", "trojan-xhttp", "http-proxy", "mixed":
 		if !n.TLS {
 			return nil, fmt.Errorf("该入站当前没有绑定证书")
 		}

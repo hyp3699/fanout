@@ -166,6 +166,29 @@ const hy2Off = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], { ho
 assert(hy2Off.includes('未开启') && !hy2Off.includes('nHopOff') && !hy2Off.includes('nObfsOff') && hy2Off.includes('>开启<'), 'hy2 未开时只有开启按钮');
 assert(hy2Off.includes('value="salamander" selected'), 'hy2 未开混淆时默认选 Salamander');
 assert(!hy2Sheet.includes('固定隧道'), 'hysteria2 没有固定隧道区块');
+// v1.7.11：HY2 参数区 / TUIC 拥塞 / VLESS flow / Trojan fallback 编辑区
+const hy2ParamsSheet = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], {
+  masquerade: 'https://example.org', bbr_profile: 'aggressive', up_mbps: 50, down_mbps: 100, ignore_client_bw: true,
+}), '{}');
+assert(hy2ParamsSheet.includes('id="nMasquerade"') && hy2ParamsSheet.includes('value="https://example.org"'), 'hy2 面板回显 masquerade');
+assert(hy2ParamsSheet.includes('value="aggressive" selected') && hy2ParamsSheet.includes('id="nHy2ParamsSave"'), 'hy2 面板回显 bbr_profile 并有保存按钮');
+assert(hy2ParamsSheet.includes('value="50"') && hy2ParamsSheet.includes('value="100"') && hy2ParamsSheet.includes('id="nIgnoreClientBW" checked'), 'hy2 面板回显带宽与忽略客户端带宽');
+const tuicNode = { file: 'tuic-1.json', kind: 'tuic', number: 1, tag: 'tuic-1', protocol: 'tuic', port: 23460,
+  users: [{ name: 'tuic-user1', uuid: 'u' }], port_ok: { tcp: false, udp: true }, cdn_domains: [], links: [], congestion: 'cubic' };
+const tuicSheet = ctx.nodeSheetHTML(tuicNode, '{}');
+assert(tuicSheet.includes('TUIC 拥塞控制') && tuicSheet.includes('value="cubic" selected') && tuicSheet.includes('id="nCongestionSave"'), 'TUIC 面板回显当前拥塞控制');
+assert(ctx.nodeSheetHTML(Object.assign({}, tuicNode, { congestion: '' }), '{}').includes('value="bbr" selected'), 'TUIC 存量节点默认显示 bbr');
+const flowNode = { file: 'vless-tcp-tls-1.json', kind: 'vless-tcp-tls', number: 1, tag: 'vless-tcp-tls-1', protocol: 'vless', port: 23461,
+  users: [{ name: 'u1', uuid: 'x', flow: 'xtls-rprx-vision' }], port_ok: { tcp: true, udp: false }, cdn_domains: [], links: [], tls: true };
+const flowSheet = ctx.nodeSheetHTML(flowNode, '{}');
+assert(flowSheet.includes('VLESS flow') && flowSheet.includes('value="xtls-rprx-vision" selected') && flowSheet.includes('id="nFlowSave"'), 'VLESS TCP+TLS 面板回显 flow');
+assert(!ctx.nodeSheetHTML(Object.assign({}, flowNode, { kind: 'vless-ws' }), '{}').includes('id="nFlow"'), 'VLESS WS 面板没有 flow 区');
+const trojanNode = { file: 'trojan-tcp-tls-1.json', kind: 'trojan-tcp-tls', number: 1, tag: 'trojan-tcp-tls-1', protocol: 'trojan', port: 23462,
+  users: [{ name: 'u1', password: 'p' }], port_ok: { tcp: true, udp: false }, cdn_domains: [], links: [], tls: true,
+  fallback_server: '127.0.0.1', fallback_port: 8080 };
+const trojanSheet = ctx.nodeSheetHTML(trojanNode, '{}');
+assert(trojanSheet.includes('Trojan fallback') && trojanSheet.includes('value="127.0.0.1"') && trojanSheet.includes('value="8080"') && trojanSheet.includes('id="nFallbackSave"'), 'Trojan 面板回显 fallback');
+assert(!flowSheet.includes('Trojan fallback'), '非 Trojan 面板没有 fallback 区');
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
 const wsNode = {
@@ -399,13 +422,20 @@ comboRow('vmess', 'tcp', 'tls', 'vmess-tcp-tls', 'domain');
 comboRow('trojan', 'tcp', 'none', 'trojan-tcp', 'none');
 comboRow('trojan', 'tcp', 'tls', 'trojan-tcp-tls', 'domain');
 comboRow('trojan', 'tcp', 'reality', 'trojan-reality', 'none', { sni: true });
+comboRow('trojan', 'http', 'reality', 'trojan-http-reality', 'none', { sni: true });
+comboRow('trojan', 'grpc', 'reality', 'trojan-grpc-reality', 'none', { sni: true });
+comboRow('trojan', 'xhttp', 'reality', 'trojan-xhttp-reality', 'none', { sni: true });
 comboRow('trojan', 'ws', 'tls', 'trojan-ws', 'domain');
 comboRow('hysteria2', 'native', 'tls', 'hysteria2', 'self');
 comboRow('tuic', 'native', 'tls', 'tuic', 'self');
 comboRow('anytls', 'native', 'tls', 'anytls', 'self');
 comboRow('naive', 'native', 'tls', 'naiveproxy', 'domain');
 comboRow('socks5', 'native', 'none', 'socks5', 'none');
-for (const m of ['aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm']) comboRow('shadowsocks', 'native', m, 'shadowsocks', 'none');
+comboRow('http', 'native', 'none', 'http-proxy', 'none');
+comboRow('http', 'native', 'tls', 'http-proxy', 'domain');
+comboRow('mixed', 'native', 'none', 'mixed', 'none');
+comboRow('mixed', 'native', 'tls', 'mixed', 'domain');
+for (const m of ['aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305', 'none']) comboRow('shadowsocks', 'native', m, 'shadowsocks', 'none');
 for (const v of ['v1', 'v2', 'v3']) comboRow('shadowtls', 'native', v, 'shadowtls', 'none', { hs: true });
 for (const m of ['default', 'unshaped', 'unsafe-raw']) comboRow('snell', 'native', m, 'snell', 'none');
 ctx.nodesState.combos = {
@@ -413,6 +443,7 @@ ctx.nodesState.combos = {
     { id: 'vless', label: 'VLESS' }, { id: 'vmess', label: 'VMess' }, { id: 'trojan', label: 'Trojan' },
     { id: 'shadowsocks', label: 'Shadowsocks' }, { id: 'hysteria2', label: 'Hysteria2' }, { id: 'tuic', label: 'TUIC' },
     { id: 'anytls', label: 'AnyTLS' }, { id: 'naive', label: 'NaiveProxy' }, { id: 'socks5', label: 'SOCKS5' },
+    { id: 'http', label: 'HTTP 代理' }, { id: 'mixed', label: 'Mixed' },
     { id: 'shadowtls', label: 'ShadowTLS' }, { id: 'snell', label: 'Snell' },
   ],
   combos: comboRows,
@@ -587,6 +618,124 @@ el('#ncObfs').value = '';
 el('#ncProto').value = 'vless';
 ctx.updateComboProto();
 assert(el('#ncHy2Wrap').hidden === true, '非 Hysteria2 不显示跳跃 / 混淆');
+// v1.7.11：HTTP / Mixed 协议可选，安全 none/TLS 两档，无传输选择
+for (const proto of ['http', 'mixed']) {
+  el('#ncProto').value = proto;
+  ctx.updateComboProto();
+  assert(el('#ncTransportSec').hidden, proto + ' 没有传输选择');
+  el('#ncTransport').value = 'native';
+  ctx.updateComboTransport();
+  assert(el('#ncSecurity').innerHTML.includes('>无<') && el('#ncSecurity').innerHTML.includes('TLS') && !el('#ncSecurity').innerHTML.includes('Reality'), proto + ' 安全只有无 / TLS');
+  assert(el('#ncTuicWrap').hidden && el('#ncFallbackWrap').hidden && el('#ncFlowWrap').hidden, proto + ' 不显示 TUIC/Trojan/VLESS 专属区');
+}
+el('#ncProto').value = 'http';
+ctx.updateComboProto();
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(!el('#ncDomainWrap').hidden && !el('#ncDomain').innerHTML.includes('自签'), 'HTTP 代理选 TLS 时只给域名证书、没有自签');
+// Trojan + Reality 三传输可选 + fallback 进提交体
+el('#ncProto').value = 'trojan';
+ctx.updateComboProto();
+assert(el('#ncFallbackWrap').hidden === false, '选 Trojan 时显示 fallback 区');
+for (const tr of ['http', 'grpc', 'xhttp']) {
+  el('#ncTransport').value = tr;
+  ctx.updateComboTransport();
+  assert(el('#ncSecurity').innerHTML.includes('Reality'), 'Trojan + ' + tr + ' 有 Reality');
+}
+el('#ncTransport').value = 'http';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'reality';
+ctx.updateComboFields();
+el('#ncFallbackServer').value = '127.0.0.1';
+el('#ncFallbackPort').value = '8080';
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.protocol === 'trojan' && lastCreateBody.transport === 'http' && lastCreateBody.security === 'reality', 'Trojan HTTP Reality 组合进提交体');
+assert(lastCreateBody.fallback_server === '127.0.0.1' && lastCreateBody.fallback_port === 8080, 'Trojan fallback 进提交体');
+el('#ncFallbackPort').value = '';
+lastCreateBody = null;
+await el('#ncGo').onclick();
+assert(lastCreateBody === null, 'Trojan fallback 只填一半时不提交');
+el('#ncFallbackServer').value = '';
+// SS 新方法可选
+el('#ncProto').value = 'shadowsocks';
+ctx.updateComboProto();
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+assert(el('#ncSecurity').innerHTML.includes('aes-192-gcm') && el('#ncSecurity').innerHTML.includes('2022-blake3-chacha20-poly1305') && el('#ncSecurity').innerHTML.includes('value="none"'), 'Shadowsocks 方法含 none / aes-192-gcm / 2022-chacha');
+// TUIC 拥塞进提交体
+el('#ncProto').value = 'tuic';
+ctx.updateComboProto();
+assert(el('#ncTuicWrap').hidden === false, '选 TUIC 时显示拥塞控制');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+el('#ncDomain').value = '';
+el('#ncCongestion').value = 'cubic';
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.congestion === 'cubic', 'TUIC 拥塞控制进提交体');
+// HY2 新参数进提交体
+el('#ncProto').value = 'hysteria2';
+ctx.updateComboProto();
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+el('#ncDomain').value = '';
+el('#ncMasquerade').value = 'https://example.org';
+el('#ncBBRProfile').value = 'aggressive';
+el('#ncUpMbps').value = '50';
+el('#ncDownMbps').value = '100';
+el('#ncIgnoreClientBW').checked = true;
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.masquerade === 'https://example.org' && lastCreateBody.bbr_profile === 'aggressive' &&
+  lastCreateBody.up_mbps === 50 && lastCreateBody.down_mbps === 100 && lastCreateBody.ignore_client_bw === true, 'HY2 新参数进提交体');
+el('#ncIgnoreClientBW').checked = false;
+// VLESS flow 只在 TCP+TLS 显示并进提交体
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+el('#ncTransport').value = 'tcp';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(el('#ncFlowWrap').hidden === false, 'VLESS TCP+TLS 显示 flow');
+el('#ncDomain').value = 'node.example.com';
+el('#ncFlow').value = 'xtls-rprx-vision';
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.flow === 'xtls-rprx-vision', 'VLESS flow 进提交体');
+el('#ncTransport').value = 'ws';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(el('#ncFlowWrap').hidden === true, 'VLESS WS 不显示 flow');
+el('#ncFlow').value = '';
+// 管理弹窗保存走 /api/nodes/options
+const savedNodesState = ctx.nodesState;
+let lastOptionsBody = null;
+const realFetchOpts = ctx.fetch;
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/nodes/options' && opts && opts.body) {
+    lastOptionsBody = JSON.parse(opts.body);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  }
+  if (String(url).startsWith('api/nodes/detail')) {
+    return { ok: true, status: 200, json: async () => ({ node: tuicNode, config: '{}' }) };
+  }
+  if (url === 'api/nodes') {
+    return { ok: true, status: 200, json: async () => ({ nodes: [tuicNode], kinds: [], reality_sites: [], cert_domains: [], quick: [], combos: savedNodesState.combos }) };
+  }
+  return { ok: true, status: 200, json: async () => ({}) };
+};
+ctx.nodeCur = tuicNode;
+ctx.bindNodeSheet(tuicNode);
+el('#nCongestion').value = 'new_reno';
+await el('#nCongestionSave').onclick();
+assert(lastOptionsBody && lastOptionsBody.file === 'tuic-1.json' && lastOptionsBody.congestion === 'new_reno', 'TUIC 拥塞保存请求发到 /api/nodes/options');
+await new Promise(r => setTimeout(r, 0));
+ctx.fetch = realFetchOpts;
+ctx.nodesState = savedNodesState;
 ctx.fetch = realFetch4;
 
 // ---- v1.5.19：深色下拉 ----

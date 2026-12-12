@@ -531,6 +531,21 @@ const indexTemplate = `<!DOCTYPE html>
         <div class="row2" id="ncHopRange" hidden><label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
         <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div>
         <label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label>
+        <label class="field"><span>伪装站点（masquerade，留空用 https://bing.com）</span><input id="ncMasquerade" type="text" spellcheck="false" autocapitalize="off" placeholder="https://bing.com"></label>
+        <label class="field"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label>
+        <div class="row2"><label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
+        <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label></div>
+        <label class="chk"><input type="checkbox" id="ncIgnoreClientBW"> 忽略客户端带宽（ignore_client_bandwidth）</label>
+      </div>
+      <div class="sec" id="ncTuicWrap" hidden><h3>TUIC</h3>
+        <label class="field"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label>
+      </div>
+      <div class="sec" id="ncFlowWrap" hidden><h3>VLESS</h3>
+        <label class="field"><span>flow</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label>
+      </div>
+      <div class="sec" id="ncFallbackWrap" hidden><h3>Trojan fallback（可选）</h3>
+        <div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
+        <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label></div>
       </div>
     </div>
     <div class="foot">

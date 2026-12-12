@@ -22,10 +22,12 @@ import (
 //   - trojan 加用户不带 uuid；Shadowsocks 2022 方法加用户用合法密钥。
 //
 // 真实 sing-box 校验：只在 FANOUT_SINGBOX_BIN 指向 sing-box 二进制时运行，
-// 并且要用带 XHTTP 补丁的构建（~/workspace/sb-check/sing-box），
+// 并且要用带 XHTTP 补丁的构建（v1.14.9 本地试验产物在
+// ~/workspace/go127-check/sing-box/dist/sing-box；旧的 ~/workspace/sb-check/
+// 是 v1.14.7，2022-blake3-chacha20-poly1305 在那版上会报 invalid argument），
 // 否则 xhttp 类入站会在 stock sing-box 上 check 失败：
 //
-//	FANOUT_SINGBOX_BIN=$HOME/workspace/sb-check/sing-box go test -run 'TestBuildStream|TestBuildShadow' -v .
+//	FANOUT_SINGBOX_BIN=$HOME/workspace/go127-check/sing-box/dist/sing-box go test -run 'TestBuildStream|TestBuildShadow' -v .
 
 // checkInboundWithRealBin 把单个入站写进临时配置目录，用真实 sing-box 跑 check。
 // 没设 FANOUT_SINGBOX_BIN 时跳过。
@@ -123,6 +125,9 @@ var legalCombos = []struct {
 	{"trojan", "tcp", "none", "trojan-tcp"},
 	{"trojan", "tcp", "tls", "trojan-tcp-tls"},
 	{"trojan", "tcp", "reality", "trojan-reality"},
+	{"trojan", "http", "reality", "trojan-http-reality"},
+	{"trojan", "grpc", "reality", "trojan-grpc-reality"},
+	{"trojan", "xhttp", "reality", "trojan-xhttp-reality"},
 	{"trojan", "ws", "none", "trojan-ws"},
 	{"trojan", "ws", "tls", "trojan-ws"},
 	{"trojan", "http", "none", "trojan-http"},
@@ -140,12 +145,19 @@ var legalCombos = []struct {
 	{"anytls", "native", "tls", "anytls"},
 	{"naive", "native", "tls", "naiveproxy"},
 	{"socks5", "native", "none", "socks5"},
+	{"http", "native", "none", "http-proxy"},
+	{"http", "native", "tls", "http-proxy"},
+	{"mixed", "native", "none", "mixed"},
+	{"mixed", "native", "tls", "mixed"},
 	{"shadowsocks", "native", "aes-128-gcm", "shadowsocks"},
+	{"shadowsocks", "native", "aes-192-gcm", "shadowsocks"},
 	{"shadowsocks", "native", "aes-256-gcm", "shadowsocks"},
 	{"shadowsocks", "native", "chacha20-ietf-poly1305", "shadowsocks"},
 	{"shadowsocks", "native", "xchacha20-ietf-poly1305", "shadowsocks"},
 	{"shadowsocks", "native", "2022-blake3-aes-128-gcm", "shadowsocks"},
 	{"shadowsocks", "native", "2022-blake3-aes-256-gcm", "shadowsocks"},
+	{"shadowsocks", "native", "2022-blake3-chacha20-poly1305", "shadowsocks"},
+	{"shadowsocks", "native", "none", "shadowsocks"},
 	{"shadowtls", "native", "v1", "shadowtls"},
 	{"shadowtls", "native", "v2", "shadowtls"},
 	{"shadowtls", "native", "v3", "shadowtls"},
@@ -160,8 +172,11 @@ var illegalCombos = []struct{ proto, transport, security string }{
 	{"vless", "quic", "reality"},         // QUIC 只有 TLS 一档
 	{"vless", "ws", "reality"},           // Reality 只给 TCP/HTTP/gRPC/XHTTP
 	{"vmess", "tcp", "reality"},          // Reality 不给 VMess
-	{"trojan", "ws", "reality"},          // Reality 只给 TCP
-	{"trojan", "http", "reality"},        // Reality 只给 TCP
+	{"trojan", "ws", "reality"},          // Reality 只给 TCP/HTTP/gRPC/XHTTP
+	{"trojan", "quic", "reality"},        // QUIC 只有 TLS 一档
+	{"trojan", "httpupgrade", "reality"}, // Reality 只给 TCP/HTTP/gRPC/XHTTP
+	{"http", "tcp", "none"},              // HTTP 代理无传输选择
+	{"mixed", "native", "reality"},       // Mixed 不能选 Reality
 	{"hysteria2", "ws", "tls"},           // 原生传输，无传输选择
 	{"hysteria2", "native", "none"},      // HY2 强制 TLS
 	{"hysteria2", "native", "reality"},   // HY2 不能选 Reality
@@ -195,10 +210,11 @@ func TestResolveComboLegal(t *testing.T) {
 			t.Errorf("resolveCombo(%q,%q,%q) = %q，想要 %q", c.proto, c.transport, c.security, kind, c.kind)
 		}
 		// addTLS 只在“可选 TLS”的类型上为真（vless-ws / vmess-ws /
-		// vless-xhttp / trojan-ws / vmess-xhttp / trojan-xhttp 选了 tls），
-		// 其它类型的 TLS 是模板自带的，不用 spec.AddTLS。
+		// vless-xhttp / trojan-ws / vmess-xhttp / trojan-xhttp / http-proxy /
+		// mixed 选了 tls），其它类型的 TLS 是模板自带的，不用 spec.AddTLS。
 		wantTLS := c.security == "tls" && (c.kind == "vless-ws" || c.kind == "vmess-ws" || c.kind == "vless-xhttp" ||
-			c.kind == "trojan-ws" || c.kind == "vmess-xhttp" || c.kind == "trojan-xhttp")
+			c.kind == "trojan-ws" || c.kind == "vmess-xhttp" || c.kind == "trojan-xhttp" ||
+			c.kind == "http-proxy" || c.kind == "mixed")
 		if addTLS != wantTLS {
 			t.Errorf("resolveCombo(%q,%q,%q) addTLS=%v，想要 %v", c.proto, c.transport, c.security, addTLS, wantTLS)
 		}
@@ -232,7 +248,8 @@ func TestComboForKindRoundTrip(t *testing.T) {
 			t.Errorf("comboForKind(%q) = %+v，想要 %s/%s", c.kind, got, c.proto, c.transport)
 			continue
 		}
-		if c.kind != "shadowsocks" && c.kind != "shadowtls" && c.kind != "snell" && got.Security != c.security {
+		if c.kind != "shadowsocks" && c.kind != "shadowtls" && c.kind != "snell" &&
+			c.kind != "http-proxy" && c.kind != "mixed" && got.Security != c.security {
 			t.Errorf("comboForKind(%q) = %+v，想要 %s/%s/%s", c.kind, got, c.proto, c.transport, c.security)
 		}
 	}
@@ -316,7 +333,7 @@ func TestBuildShadowsocksAndShadowTLS(t *testing.T) {
 		ib   map[string]any
 	}
 	// SS：经典方法 + 2022 方法。
-	for _, m := range []string{"aes-256-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-aes-128-gcm"} {
+	for _, m := range ssMethods {
 		doc, _, err := buildInboundDoc(nodeCreateSpec{Kind: "shadowsocks", Port: 20002, Security: m}, 1, 20002)
 		if err != nil {
 			t.Errorf("buildInboundDoc(shadowsocks %s) 报错：%v", m, err)
@@ -325,6 +342,20 @@ func TestBuildShadowsocksAndShadowTLS(t *testing.T) {
 		ib := firstInbound(doc)
 		if str(ib["method"]) != m {
 			t.Errorf("ss method = %q，想要 %q", str(ib["method"]), m)
+		}
+		// none / 2022-chacha 只能单用户（带 users[] check 不过），不写 users。
+		if ssSingleUserMethod(m) {
+			if _, ok := ib["users"]; ok {
+				t.Errorf("ss %s 不该有 users 数组", m)
+			}
+			if str(ib["password"]) == "" {
+				t.Errorf("ss %s 顶层 password 为空", m)
+			}
+			ibs = append(ibs, struct {
+				name string
+				ib   map[string]any
+			}{"shadowsocks-" + m, ib})
+			continue
 		}
 		users, _ := ib["users"].([]any)
 		if len(users) != 1 {
@@ -387,6 +418,7 @@ func TestTrojanAddUserNoUUID(t *testing.T) {
 }
 
 func TestSS2022AddUserKey(t *testing.T) {
+	// 2022-chacha 是单用户方法、加不了用户（见 TestV1711SSMethods），不在此列。
 	for _, m := range []string{"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm"} {
 		ib := map[string]any{
 			"type":   "shadowsocks",

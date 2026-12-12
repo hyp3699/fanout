@@ -138,6 +138,10 @@ func exactKey(sl *parsedShareLink) string {
 }
 
 // looseKey 忽略端口、sni 和 encryption：换了端口、加了 CDN、开关 VLESS 加密都能对上。
+// v1.7.11：flow / congestion_control 是可编辑选项，改了不能让用户订阅里的
+// 旧链接对不上新链接被刷掉，一并忽略；HTTP 代理绑/解绑证书时 scheme 在
+// http/https 之间变、主机从 IP 变证书域名、备注 http_proxy/https_proxy 互变，
+// 这三处也归一化，否则订阅链接会被刷掉。
 func looseKey(sl *parsedShareLink) string {
 	if sl == nil {
 		return ""
@@ -146,8 +150,13 @@ func looseKey(sl *parsedShareLink) string {
 		return strings.Join([]string{"vmess", str(sl.Vmess["add"]), str(sl.Vmess["net"]),
 			str(sl.Vmess["path"]), str(sl.Vmess["host"]), str(sl.Vmess["tls"]), str(sl.Vmess["ps"])}, "\x00")
 	}
-	return strings.Join([]string{sl.Scheme, sl.Host, sl.Path,
-		quoteKV(sl.Query, "sni", "encryption"), sl.Fragment}, "\x00")
+	scheme, host, fragment := sl.Scheme, sl.Host, sl.Fragment
+	if scheme == "http" || scheme == "https" {
+		scheme, host = "http-proxy", ""
+		fragment = strings.Replace(fragment, "https_proxy", "http_proxy", 1)
+	}
+	return strings.Join([]string{scheme, host, sl.Path,
+		quoteKV(sl.Query, "sni", "encryption", "flow", "congestion_control"), fragment}, "\x00")
 }
 
 // quickTunnelKey 按备注认临时隧道链接：域名每次都变，只能按备注对。
@@ -202,7 +211,7 @@ func applyUserCred(src, userLine, uuid string) string {
 		return replaceUserinfo(src, "tuic", uuid+":"+pass)
 	case "vless", "trojan", "hysteria2", "hy2", "anytls":
 		return replaceUserinfo(src, sp.Scheme, uuid)
-	case "socks", "socks5", "naive+https", "naive+quic", "https":
+	case "socks", "socks5", "naive+https", "naive+quic", "http", "https":
 		return replaceUserinfo(src, sp.Scheme, up.Userinfo)
 	case "ss":
 		// ss 链接的 userinfo 是 base64(method:密码)：解出来换上新密码再编回去；

@@ -375,6 +375,11 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 	if proto == "snell" {
 		return fmt.Errorf("Snell 只有一个共享密钥，不支持再加用户")
 	}
+	// SS none / 2022-chacha 只能单用户（带 users[] sing-box check 不过），
+	// 同样加不了订阅用户。
+	if proto == "shadowsocks" && ssSingleUserMethod(str(ib["method"])) {
+		return fmt.Errorf("Shadowsocks %s 是单用户方法，不支持再加用户", str(ib["method"]))
+	}
 	users, _ := ib["users"].([]any)
 	if users == nil {
 		return fmt.Errorf("入站没有 users 数组")
@@ -402,8 +407,9 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 		}
 	}
 	// v1.5.23：socks / naive 的用户结构没有 name 字段，写了会被 sing-box
-	// check 拒绝；显示名就是 username，不写 name。
-	if proto != "socks" && proto != "naive" {
+	// check 拒绝；显示名就是 username，不写 name。v1.7.11 的 http / mixed
+	// 同样没有 name 字段（实测 check 报 unknown field "name"）。
+	if proto != "socks" && proto != "naive" && proto != "http" && proto != "mixed" {
 		newUser["name"] = name
 	}
 	if _, ok := newUser["username"]; ok {
@@ -449,6 +455,13 @@ func userLineFor(doc map[string]any, name, uuid string) string {
 	if ib == nil {
 		return ""
 	}
+	// SS 单用户方法没有 users 数组：凭据就是顶层 password。
+	if str(ib["type"]) == "shadowsocks" && ssSingleUserMethod(str(ib["method"])) {
+		if pw := str(ib["password"]); pw != "" {
+			return "hysteria2://" + pw + "@0.0.0.0:1"
+		}
+		return ""
+	}
 	for _, u := range inboundUserMaps(ib) {
 		if userDisplayName(u) != name {
 			continue
@@ -456,7 +469,7 @@ func userLineFor(doc map[string]any, name, uuid string) string {
 		switch str(ib["type"]) {
 		case "tuic":
 			return "tuic://" + uuid + ":" + str(u["password"]) + "@0.0.0.0:1"
-		case "socks", "naive":
+		case "socks", "naive", "http", "mixed":
 			return "socks://" + str(u["username"]) + ":" + str(u["password"]) + "@0.0.0.0:1"
 		case "vless":
 			return "vless://" + uuid + "@0.0.0.0:1"

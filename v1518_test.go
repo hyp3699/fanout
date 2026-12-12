@@ -52,20 +52,21 @@ func TestV1518ResolveCombo(t *testing.T) {
 	}
 	// 仍不合法的组合：照样拒绝
 	for _, c := range []struct{ p, tr, s string }{
-		{"vless", "quic", "reality"},  // QUIC 只有 TLS
-		{"snell", "tcp", "default"},   // Snell 没有传输选择
-		{"snell", "native", "v3"},     // Snell 第三栏是模式，不是版本
-		{"trojan", "http", "reality"}, // Trojan + Reality 只给 TCP
-		{"vmess", "ws", "reality"},    // VMess 不给 Reality
-		{"snell", "native", "v6"},     // 模式不是版本号
+		{"vless", "quic", "reality"}, // QUIC 只有 TLS
+		{"snell", "tcp", "default"},  // Snell 没有传输选择
+		{"snell", "native", "v3"},    // Snell 第三栏是模式，不是版本
+		{"trojan", "ws", "reality"},  // Trojan + Reality 只给 TCP/HTTP/gRPC/XHTTP（v1.7.11 起）
+		{"vmess", "ws", "reality"},   // VMess 不给 Reality
+		{"snell", "native", "v6"},    // 模式不是版本号
 	} {
 		if _, _, err := resolveCombo(c.p, c.tr, c.s); err == nil {
 			t.Errorf("resolveCombo(%s/%s/%s) 应该拒绝", c.p, c.tr, c.s)
 		}
 	}
-	// 矩阵总数：v1.5.17 的 56 条 + 3 条 Reality + 3 条 Snell = 62 条
-	if len(comboTable) != 62 {
-		t.Errorf("组合表应为 62 条，实际 %d 条", len(comboTable))
+	// 矩阵总数：v1.5.18 时 62 条；v1.7.11 补 HTTP/Mixed 4 条 + SS 方法 3 条 +
+	// Trojan Reality 三传输 3 条 = 72 条。
+	if len(comboTable) != 72 {
+		t.Errorf("组合表应为 72 条，实际 %d 条", len(comboTable))
 	}
 }
 
