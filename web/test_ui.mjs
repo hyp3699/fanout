@@ -81,6 +81,9 @@ const ctx = vm.createContext({
   console,
   URL,
   URLSearchParams,
+  atob,
+  btoa,
+  Uint8Array,
   fetch,
   setTimeout: win.setTimeout,
   clearTimeout: win.clearTimeout,
@@ -94,6 +97,7 @@ function load(path) {
   vm.runInContext(code, ctx, { filename: path });
 }
 
+load('web/passkey.js');
 load('web/app.js');
 load('web/servers.js');
 load('web/term.js');
@@ -2359,4 +2363,114 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   // 跨 VPS 用户：有 JSON 订阅就显示并可复制
   const xc = ctx.xUserCardHTML({name: 'a', sub_url: 'https://s/x', sub_json_url: 'https://s/x-json', used: 0, servers: [], links: []});
   assert(xc.includes('https://s/x-json') && xc.includes('data-xact="copyjson"'), '跨 VPS 用户显示 JSON 订阅');
+}
+
+// ---- v1.7.7 通行密钥 ----
+{
+  const authGo = fs.readFileSync('auth.go', 'utf8');
+  const webGo7 = fs.readFileSync('web.go', 'utf8');
+  const pkSrc = fs.readFileSync('web/passkey.js', 'utf8');
+  assert(authGo.includes('通行密钥登录') && authGo.includes('{{PKJS}}') && !/\son(click|submit)=/i.test(authGo), '登录页有通行密钥按钮，脚本内联带 nonce，无内联事件属性');
+  assert(webGo7.includes('{{JS6}}') && webGo7.includes('id="pkList"') && webGo7.includes('id="pkAdd"') && webGo7.includes('id="taPk"'), '主页面嵌入通行密钥脚本、设置区和终端按钮');
+  assert(!/\son(click|submit|change)=/i.test(webGo7.slice(webGo7.indexOf('通行密钥'), webGo7.indexOf('登录会话'))), '设置的通行密钥区无内联事件属性');
+  assert(!pkSrc.includes('</script') && !pkSrc.includes('{{'), 'passkey.js 能安全内联');
+  // IP 判断
+  assert(ctx.pkIsIPHost('1.2.3.4') && ctx.pkIsIPHost('[2001:db8::1]') && ctx.pkIsIPHost('::1') && !ctx.pkIsIPHost('panel.example.com') && !ctx.pkIsIPHost('a1.b2'), 'IP 主机识别');
+  // base64url 来回
+  const buf = ctx.pkB64ToBuf('AQID_-8');
+  const bytes = Array.from(new Uint8Array(buf));
+  assert(bytes.join(',') === '1,2,3,255,239' && ctx.pkBufToB64(buf) === 'AQID_-8', 'base64url 互转（无填充、- _）');
+  // 状态
+  ctx.window.PublicKeyCredential = function(){};
+  ctx.navigator.credentials = {};
+  ctx.location.protocol = 'https:'; ctx.location.hostname = '203.0.113.5';
+  assert(ctx.pkState() === '需用域名访问', 'IP 访问：需用域名访问');
+  ctx.location.hostname = 'panel.example.com';
+  ctx.navigator.credentials = {get: () => null, create: () => null};
+  assert(ctx.pkState() === '', '域名 + https：可用');
+  // 参数转换
+  const co = ctx.pkCreateOpts({publicKey: {challenge: 'AQID', user: {id: 'BAUG', name: 'fanout'}, excludeCredentials: [{type: 'public-key', id: 'BwgJ'}], rp: {id: 'panel.example.com'}}});
+  assert(co.publicKey.challenge instanceof ArrayBuffer || Object.prototype.toString.call(co.publicKey.challenge) === '[object ArrayBuffer]', '创建参数：challenge 转 ArrayBuffer');
+  assert(new Uint8Array(co.publicKey.user.id)[0] === 4 && new Uint8Array(co.publicKey.excludeCredentials[0].id)[2] === 9 && co.publicKey.rp.id === 'panel.example.com', '创建参数：user.id / excludeCredentials 转换，其余原样');
+  const go = ctx.pkGetOpts({publicKey: {challenge: 'AQID', allowCredentials: [{type: 'public-key', id: 'BwgJ'}], userVerification: 'required'}});
+  assert(new Uint8Array(go.publicKey.allowCredentials[0].id)[0] === 7 && go.publicKey.userVerification === 'required', '验证参数转换');
+  const u8 = a => new Uint8Array(a).buffer;
+  const att = ctx.pkCredJSON({id: 'Cg', rawId: u8([10]), type: 'public-key', authenticatorAttachment: 'platform', getClientExtensionResults: () => ({}),
+    response: {clientDataJSON: u8([1]), attestationObject: u8([2]), getTransports: () => ['internal']}});
+  assert(att.rawId === 'Cg' && att.response.attestationObject === 'Ag' && att.response.transports[0] === 'internal' && att.authenticatorAttachment === 'platform', '注册结果转 JSON');
+  const asr = ctx.pkCredJSON({id: 'Cg', rawId: u8([10]), type: 'public-key',
+    response: {clientDataJSON: u8([1]), authenticatorData: u8([3]), signature: u8([4]), userHandle: u8([5])}});
+  assert(asr.response.authenticatorData === 'Aw' && asr.response.signature === 'BA' && asr.response.userHandle === 'BQ' && !asr.response.attestationObject, '断言结果转 JSON');
+  assert(ctx.pkErrMsg({name: 'NotAllowedError'}) === '已取消' && ctx.pkErrMsg({name: 'InvalidStateError'}) === '已添加过', '错误提示简短');
+
+  // 设置：列表 / IP 置灰
+  ctx.renderPasskeys({ok: true, host: 'panel.example.com', keys: [
+    {id: 'aWQx', name: '手机<b>', rp_id: 'panel.example.com', created: 1765500000, last_used: 0},
+    {id: 'aWQy', name: '电脑', rp_id: 'old.example.com', created: 1765500000, last_used: 1765510000}]});
+  const lh = el('#pkList').innerHTML;
+  assert(lh.includes('手机&lt;b&gt;') && lh.includes('data-pkdel="aWQx"') && lh.includes('未使用') && lh.includes('最后使用') && lh.includes('old.example.com'), '列表：名称转义、删除按钮、最后使用、别的域名标出');
+  assert(el('#pkAdd').disabled === false && el('#pkState').textContent === '2 个', '域名访问可添加');
+  ctx.location.hostname = '203.0.113.5';
+  ctx.renderPasskeys({ok: false, error: '需用域名访问', host: '', keys: []});
+  assert(el('#pkAdd').disabled === true && el('#pkState').textContent === '需用域名访问', 'IP 访问：添加置灰，显示需用域名访问');
+  ctx.location.hostname = 'panel.example.com';
+  // 添加：先再确认（口令或验证码），再调设备
+  ctx.renderPasskeys({ok: true, host: 'panel.example.com', keys: []});
+  ctx.pkTOTP = true;
+  el('#pkAdd').onclick();
+  assert(el('#pkConfirmRow').hidden === false, '点添加出现再确认');
+  const realFetch = ctx.fetch;
+  let calls = [];
+  ctx.fetch = async (url, opts) => {
+    calls.push({url, body: opts && opts.body ? JSON.parse(opts.body) : null});
+    if (url === 'api/settings/passkeys/begin') return {ok: true, status: 200, json: async () => ({publicKey: {challenge: 'AQID', user: {id: 'BAUG'}, rp: {id: 'panel.example.com'}}})};
+    if (url === 'api/settings/passkeys/finish') return {ok: true, status: 200, json: async () => ({ok: true, name: 'n'})};
+    return {ok: true, status: 200, json: async () => ({ok: true, host: 'panel.example.com', keys: []})};
+  };
+  let created = null;
+  ctx.navigator.credentials = {get: () => null, create: async o => { created = o; return {id: 'Cg', rawId: u8([10]), type: 'public-key',
+    response: {clientDataJSON: u8([1]), attestationObject: u8([2])}}; }};
+  el('#pkPw').value = ''; el('#pkCode').value = '';
+  clearToast();
+  await ctx.pkAddGo();
+  assert(!calls.length && el('#toast').textContent === '填口令或验证码', '没再确认不发请求');
+  el('#pkName').value = '手机'; el('#pkPw').value = 'secretpw1';
+  await ctx.pkAddGo(); await flush(10);
+  assert(calls[0].url === 'api/settings/passkeys/begin' && calls[0].body.name === '手机' && calls[0].body.password === 'secretpw1', '添加开始带名称和口令');
+  assert(created && created.publicKey.user.id instanceof Object && calls[1].url === 'api/settings/passkeys/finish' && calls[1].body.response.attestationObject === 'Ag', '设备创建后提交结果');
+  assert(el('#pkPw').value === '' && el('#pkGo').disabled === false, '提交后清空口令、按钮恢复');
+
+  // 终端：本域名有通行密钥才亮；IP 置灰
+  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'api/settings/passkeys'
+    ? {ok: true, host: 'panel.example.com', keys: [{id: 'aWQx', name: '手机', rp_id: 'panel.example.com'}]} : {})});
+  el('#taPk').hidden = true;
+  await ctx.termPkInit();
+  assert(el('#taPk').hidden === false && el('#taPk').disabled === false && el('#taPkState').hidden === true, '终端弹窗：有通行密钥就亮按钮');
+  ctx.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: true, host: 'panel.example.com', keys: []})});
+  el('#taPk').hidden = true;
+  await ctx.termPkInit();
+  assert(el('#taPk').hidden === true, '终端弹窗：没有通行密钥不显示按钮');
+  ctx.location.hostname = '203.0.113.5';
+  ctx.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: false, error: '需用域名访问', host: '', keys: [{id: 'x', rp_id: 'panel.example.com'}]})});
+  await ctx.termPkInit();
+  assert(el('#taPk').hidden === false && el('#taPk').disabled === true && el('#taPkState').textContent === '需用域名访问', '终端弹窗：IP 访问置灰并写需用域名访问');
+  ctx.location.hostname = 'panel.example.com';
+  // 终端：断言随票据请求发给主面板
+  let posted = [];
+  ctx.fetch = async (url, opts) => {
+    posted.push({url, opts});
+    if (url === 'api/term/passkey') return {ok: true, status: 200, json: async () => ({publicKey: {challenge: 'AQID', allowCredentials: [{type: 'public-key', id: 'Cg'}]}})};
+    return {ok: false, status: 403, json: async () => ({error: '通行密钥验证失败'})};
+  };
+  ctx.navigator.credentials = {get: async () => ({id: 'Cg', rawId: u8([10]), type: 'public-key',
+    response: {clientDataJSON: u8([1]), authenticatorData: u8([3]), signature: u8([4]), userHandle: u8([5])}}), create: () => null};
+  ctx.termTarget = 'ab12';
+  el('#taPk').disabled = false;
+  clearToast();
+  await ctx.termPasskeyGo(); await flush(10);
+  const tb = JSON.parse(posted[1].opts.body);
+  assert(posted[0].url === 'api/term/passkey' && posted[1].url === 'api/term/ticket' && !(posted[1].opts.headers || {})['X-Fanout-Server'], '终端：先取挑战，再把断言发给主面板换票据');
+  assert(tb.server === 'ab12' && tb.passkey.response.signature === 'BA' && !tb.password, '票据请求带断言、不带口令');
+  assert(el('#toast').textContent === '通行密钥验证失败' && el('#taPk').disabled === false, '失败提示、按钮恢复');
+  ctx.fetch = realFetch;
 }

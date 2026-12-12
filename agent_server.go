@@ -151,7 +151,7 @@ func agentLogDenied(msg string) {
 // panelOnlyPath 只属于主面板的接口：子机一律拒绝，主面板收到时也不转发。
 func panelOnlyPath(p string) bool {
 	switch {
-	case p == "/login", p == "/logout",
+	case p == "/login", strings.HasPrefix(p, "/login/"), p == "/logout",
 		p == "/api/settings", strings.HasPrefix(p, "/api/settings/"),
 		p == "/api/servers", strings.HasPrefix(p, "/api/servers/"),
 		p == "/api/xusers", strings.HasPrefix(p, "/api/xusers/"),

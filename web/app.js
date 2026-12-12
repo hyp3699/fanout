@@ -884,6 +884,71 @@ $('#totpOff').onclick = async () => {
     renderTOTP(false); toast('两步验证已关闭');
   }catch(err){ toast(err.message, true); }
 };
+// ---- 通行密钥：列表 / 添加（口令或验证码再确认）/ 删除 ----
+var pkTOTP = false;
+function pkDay(ts, withTime){
+  if(!ts) return '';
+  const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0');
+  const day = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  return withTime ? day + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) : day;
+}
+function pkRowHTML(k, host){
+  const other = host && k.rp_id && k.rp_id !== host;
+  return '<div class="urow pkrow" style="margin-bottom:6px">'
+    + '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>' + esc(k.name) + '</b>'
+    + (other ? ' <span class="dim">' + esc(k.rp_id) + '</span>' : '') + '<br>'
+    + '<span class="dim" style="font-size:11px">添加 ' + esc(pkDay(k.created)) + ' · '
+    + (k.last_used ? '最后使用 ' + esc(pkDay(k.last_used, true)) : '未使用') + '</span></span>'
+    + '<button class="danger" data-pkdel="' + esc(k.id) + '" data-pkname="' + esc(k.name) + '">删除</button></div>';
+}
+function renderPasskeys(d){
+  const keys = (d && d.keys) || [];
+  const st = pkState() || (d && d.ok === false ? (d.error || '需用域名访问') : '');
+  $('#pkList').innerHTML = keys.map(k => pkRowHTML(k, d.host)).join('');
+  $('#pkState').textContent = st || (keys.length ? keys.length + ' 个' : '');
+  $('#pkAdd').disabled = !!st;
+  $('#pkName').disabled = !!st;
+  $('#pkConfirmRow').hidden = true;
+  $('#pkPw').value = ''; $('#pkCode').value = '';
+}
+async function loadPasskeys(){
+  try{ renderPasskeys(await api('/api/settings/passkeys')); }
+  catch(err){ $('#pkState').textContent = err.message; }
+}
+$('#pkAdd').onclick = () => {
+  if(pkState()) return toast(pkState(), true);
+  $('#pkConfirmRow').hidden = false;
+  $('#pkCode').hidden = !pkTOTP;
+  try{ $('#pkPw').focus(); }catch(e){}
+};
+async function pkAddGo(){
+  const go = $('#pkGo');
+  if(go.disabled) return;
+  const pw = $('#pkPw').value, code = $('#pkCode').value.trim();
+  if(!pw && !code) return toast(pkTOTP ? '填口令或验证码' : '填口令', true);
+  go.disabled = true;
+  try{
+    await pkRegister($('#pkName').value.trim(), pw, code);
+    $('#pkName').value = '';
+    toast('已添加');
+    await loadPasskeys();
+  }catch(e){ toast(pkErrMsg(e), true); }
+  finally{
+    go.disabled = false;
+    $('#pkPw').value = ''; $('#pkCode').value = '';
+  }
+}
+$('#pkGo').onclick = pkAddGo;
+$('#pkList').onclick = async e => {
+  const b = e.target && e.target.closest ? e.target.closest('[data-pkdel]') : null;
+  if(!b) return;
+  if(!(await confirmBox('删除通行密钥「' + (b.dataset.pkname || '') + '」？'))) return;
+  try{
+    renderPasskeys(await api('/api/settings/passkeys', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'delete', id: b.dataset.pkdel})}));
+    toast('已删除');
+  }catch(err){ toast(err.message, true); }
+};
 $('#sessKick').onclick = async () => {
   try{
     const d = await api('/api/settings/sessions', {method:'POST'});
@@ -903,12 +968,14 @@ $('#settingsBtn').onclick = async () => {
   $('#setPathHint').textContent = '读取中…';
   openModal('settings');
   loadBackendModes();
+  loadPasskeys();
   try{
     const s = await api('/api/settings');
     curSettings = s;
     $('#setPath').value = (s.base_path || '').replace(/^\//, '');
     $('#setUser').value = s.username || '';
     renderTOTP(!!s.totp);
+    pkTOTP = !!s.totp;
     $('#sessCount').textContent = '当前 ' + (s.sessions || 1) + ' 个';
     $('#setPort').value = s.port || '';
     $('#setResi').checked = s.residential_only !== false;

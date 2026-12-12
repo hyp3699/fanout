@@ -32,6 +32,11 @@ var termJS string
 //go:embed web/xusers.js
 var xusersJS string
 
+// 通行密钥的前端（主页面和登录页共用）
+//
+//go:embed web/passkey.js
+var passkeyJS string
+
 // indexHTML 是拼好的页面。{{CSS}} / {{JS}} 在启动时换掉。
 var indexHTML = strings.NewReplacer(
 	"{{CSS}}", appCSS,
@@ -41,6 +46,7 @@ var indexHTML = strings.NewReplacer(
 	"{{JS3}}", serversJS,
 	"{{JS4}}", termJS,
 	"{{JS5}}", xusersJS,
+	"{{JS6}}", passkeyJS,
 ).Replace(indexTemplate)
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +440,20 @@ const indexTemplate = `<!DOCTYPE html>
           <button id="totpBegin">开启两步验证</button>
           <button class="primary" id="totpConfirm" hidden>确认开启</button>
           <button class="danger" id="totpOff" hidden>关闭两步验证</button>
+        </div>
+      </div>
+
+      <div class="usec" style="margin-top:16px">
+        <h3>通行密钥 <span class="dim" id="pkState"></span></h3>
+        <div id="pkList"></div>
+        <div class="urow" id="pkAddRow" style="margin-top:8px">
+          <input id="pkName" type="text" maxlength="32" placeholder="名称" spellcheck="false" autocomplete="off">
+          <button id="pkAdd">添加</button>
+        </div>
+        <div class="urow" id="pkConfirmRow" style="margin-top:8px" hidden>
+          <input id="pkPw" type="password" placeholder="口令" autocomplete="current-password">
+          <input id="pkCode" type="text" inputmode="numeric" maxlength="6" placeholder="或验证码" autocomplete="one-time-code" hidden>
+          <button class="primary" id="pkGo">确认</button>
         </div>
       </div>
 
@@ -1185,6 +1205,8 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field" id="taCodeRow" hidden><span>两步验证码</span><input id="taCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
     </div>
     <div class="foot">
+      <button id="taPk" hidden>通行密钥</button>
+      <span class="dim" id="taPkState" hidden></span>
       <span class="spacer"></span>
       <button data-close="termauth">取消</button>
       <button class="primary" id="taGo">打开</button>
@@ -1215,6 +1237,7 @@ const indexTemplate = `<!DOCTYPE html>
 
 <div class="toast" id="toast"></div>
 
+<script nonce="{{NONCE}}">{{JS6}}</script>
 <script nonce="{{NONCE}}">{{JS}}</script>
 <script nonce="{{NONCE}}">{{JS3}}</script>
 <script nonce="{{NONCE}}">{{JS4}}</script>

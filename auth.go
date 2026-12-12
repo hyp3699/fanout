@@ -47,6 +47,9 @@ type Auth struct {
 	fails map[string]*loginFails
 	// usedTOTP 记下已用过的验证码（密钥 SHA256 + 时间步），防窗口内重放（L1-4）
 	usedTOTP map[string]time.Time
+	// 通行密钥（passkey.go）：存储与一次性挑战
+	pk     *passkeyStore
+	pkPend pkPendingMap
 }
 
 // loginFails 跟踪单个来源 IP 的连续失败。
@@ -118,6 +121,7 @@ func NewAuth(dir string) (*Auth, bool, error) {
 		proxyKey:   pk,
 		sessions:   map[string]time.Time{},
 		fails:      map[string]*loginFails{},
+		pk:         newPasskeyStore(dir),
 	}, created, nil
 }
 
@@ -554,6 +558,10 @@ func (a *Auth) Wrap(next http.Handler) http.Handler {
 			a.handleLogin(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/login/passkey/") {
+			a.handlePasskeyLogin(w, r)
+			return
+		}
 		if r.URL.Path == "/logout" {
 			a.handleLogout(w, r)
 			return
@@ -728,8 +736,11 @@ func sessionFrom(r *http.Request) string {
 
 // loginHTMLFor 按本次请求的 CSP nonce 渲染登录页（L1-15：内联 style/script 带 nonce）。
 func loginHTMLFor(r *http.Request) string {
-	return strings.ReplaceAll(loginTemplate, "{{NONCE}}", cspNonce(r))
+	return strings.ReplaceAll(loginPage, "{{NONCE}}", cspNonce(r))
 }
+
+// loginPage 登录页，通行密钥脚本（web/passkey.js）在启动时嵌进去。
+var loginPage = strings.Replace(loginTemplate, "{{PKJS}}", passkeyJS, 1)
 
 const loginTemplate = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -753,6 +764,10 @@ button{width:100%;margin-top:14px;background:#4a9eda;border:0;color:#0b0e12;
   font:inherit;font-weight:600;border-radius:4px;padding:8px;cursor:pointer}
 [hidden]{display:none}
 .err{color:#c25450;font-size:11px;margin-top:10px;min-height:14px}
+button.alt{margin-top:8px;background:transparent;border:1px solid #262c36;color:#dde3ec;font-weight:400}
+button:disabled{opacity:.5;cursor:default}
+.pkst{color:#8b95a5;font-size:11px;text-align:center;margin-top:6px}
+@media (max-width:360px){form{width:calc(100vw - 32px);padding:18px 16px}}
 </style>
 </head>
 <body>
@@ -766,8 +781,11 @@ button{width:100%;margin-top:14px;background:#4a9eda;border:0;color:#0b0e12;
   <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
   </div>
   <button type="submit">进入</button>
+  <button type="button" class="alt" id="pk">通行密钥登录</button>
+  <div class="pkst" id="pkst" hidden></div>
   <div class="err" id="err"></div>
 </form>
+<script nonce="{{NONCE}}">{{PKJS}}</script>
 <script nonce="{{NONCE}}">
 fetch('login?q=totp').then(r => r.json()).then(d => {
   if(d.totp) document.getElementById('codewrap').hidden = false;
@@ -784,6 +802,23 @@ document.getElementById('f').onsubmit = async e => {
   const d = await r.json().catch(()=>({}));
   document.getElementById('err').textContent = d.error || '登录失败';
 };
+(function(){
+  const b = document.getElementById('pk'), st = pkState();
+  if(st){
+    b.disabled = true;
+    const t = document.getElementById('pkst');
+    t.textContent = st; t.hidden = false;
+    return;
+  }
+  b.onclick = async () => {
+    if(b.disabled) return;
+    b.disabled = true;
+    document.getElementById('err').textContent = '';
+    try{ await pkLogin(); location.reload(); return; }
+    catch(e){ document.getElementById('err').textContent = pkErrMsg(e); }
+    b.disabled = false;
+  };
+})();
 </script>
 </body>
 </html>`

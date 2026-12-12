@@ -231,6 +231,7 @@ func termSession(r *http.Request) (string, bool) {
 func registerTermRoutes(mux *http.ServeMux, h *termHub) {
 	mux.HandleFunc("/api/term/local", h.handleLocal)
 	mux.HandleFunc("/api/term/ticket", h.handleTicket)
+	mux.HandleFunc("/api/term/passkey", h.handlePasskeyBegin)
 	mux.HandleFunc("/api/term/ws", h.handleWS)
 }
 
@@ -276,9 +277,10 @@ func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Server   string `json:"server"`
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Server   string          `json:"server"`
+		Password string          `json:"password"`
+		Code     string          `json:"code"`
+		Passkey  json.RawMessage `json:"passkey"` // 通行密钥断言：代替口令 + 验证码
 	}
 	if !c.decode(&b) {
 		return
@@ -289,13 +291,24 @@ func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusTooManyRequests, "尝试过多，稍后再试")
 		return
 	}
-	if !h.auth.reauth(b.Password, b.Code) {
+	okAuth := false
+	if len(b.Passkey) > 0 && string(b.Passkey) != "null" {
+		_, err := h.auth.passkeyFinishLogin(w, r, "term", sess, b.Passkey)
+		okAuth = err == nil
+	} else {
+		okAuth = h.auth.reauth(b.Password, b.Code)
+	}
+	if !okAuth {
 		h.lim.fail(ip)
 		h.auth.recordFail(ip)
-		recordOp("终端验证失败", ip, errors.New("口令或验证码不对"))
+		msg := "口令或验证码不对"
+		if len(b.Passkey) > 0 && string(b.Passkey) != "null" {
+			msg = errPasskeyFail.Error()
+		}
+		recordOp("终端验证失败", ip, errors.New(msg))
 		log.Printf("终端验证失败，来自 %s", ip)
 		time.Sleep(termFailDelay)
-		c.fail(http.StatusForbidden, "口令或验证码不对")
+		c.fail(http.StatusForbidden, "%s", msg)
 		return
 	}
 	h.lim.clear(ip)
@@ -318,6 +331,30 @@ func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.ok(map[string]any{"ticket": tok, "ttl": int(termTicketTTL.Seconds()), "name": name})
+}
+
+// handlePasskeyBegin 开终端前用通行密钥再验证：发断言参数（挑战绑定当前会话）。
+func (h *termHub) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	sess, ok := termSession(r)
+	if !ok {
+		c.fail(http.StatusForbidden, "只能在网页上开终端")
+		return
+	}
+	ip := h.auth.clientIP(r)
+	if !h.lim.allowed(ip) || h.auth.blocked(ip) {
+		c.fail(http.StatusTooManyRequests, "尝试过多，稍后再试")
+		return
+	}
+	opts, err := h.auth.passkeyBeginLogin(w, r, "term", sess)
+	if err != nil {
+		c.fail(http.StatusBadRequest, "%s", passkeyErrText(err))
+		return
+	}
+	c.ok(opts)
 }
 
 func termSize(q url.Values) (uint16, uint16) {

@@ -24,6 +24,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(agentMain(os.Args[2:]))
 	}
+	// fanout passkey list|clear：本机清通行密钥（忘了口令、丢了设备时用），见 passkey.go
+	if len(os.Args) > 1 && os.Args[1] == "passkey" {
+		os.Exit(passkeyMain(os.Args[2:]))
+	}
 	var (
 		webPort  = flag.Int("web", 8899, "Web 管理端口")
 		maxSlots = flag.Int("max", 20, "最多同时运行的隧道数")
@@ -275,6 +279,8 @@ func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
 	mux.HandleFunc("/api/settings", apiSettings(auth, srv))
 	mux.HandleFunc("/api/settings/totp", apiTOTP(auth))
 	mux.HandleFunc("/api/settings/sessions", apiSessions(auth))
+	mux.HandleFunc("/api/settings/passkeys", apiPasskeys(auth))
+	mux.HandleFunc("/api/settings/passkeys/", apiPasskeys(auth))
 	registerUpdateRoutes(mux)
 }
 
