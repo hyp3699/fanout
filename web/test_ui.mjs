@@ -12,6 +12,7 @@ class El {
     this.hidden = false;
     this.disabled = false;
     this.dataset = {};
+    this.style = {};
     this.children = [];
     this._classes = new Set();
     this.classList = {
@@ -2012,6 +2013,171 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const s8 = socks[socks.length - 1];
   assert(s8.protos[1] === 'r.R9' && state() === '重连中' && el('#termView').hidden === false, '刷新后带令牌接回');
   ctx.termClose();
+}
+
+// ---- v1.7.6 终端快捷键栏 / 复制 / 粘贴 / 软键盘 ----
+{
+  const socks = [];
+  class FakeWS {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(typeof d === 'string' ? d : new TextDecoder().decode(d)); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+  }
+  class FakeTerm {
+    constructor() { this.cols = 80; this.rows = 24; this.modes = {applicationCursorKeysMode: false}; this.sel = ''; this.pasted = []; this.blurred = 0;
+      const lines = ['root@vps:~# ls', 'a'.repeat(80), 'bcd', 'end', '', ''];
+      this.buffer = {active: {length: lines.length, getLine: (i) => ({isWrapped: i === 2, translateToString: (trim) => trim ? lines[i].trimEnd() : lines[i]})}};
+    }
+    loadAddon() {} open() {} focus() {} dispose() {} onResize() {} write() {} reset() {}
+    blur() { this.blurred++; }
+    onData(fn) { this.dataFn = fn; }
+    attachCustomKeyEventHandler(fn) { this.keyFn = fn; }
+    hasSelection() { return !!this.sel; }
+    getSelection() { return this.sel; }
+    clearSelection() { this.sel = ''; }
+    paste(t) { this.pasted.push(t); this.dataFn(t); }
+  }
+  Object.assign(ctx, {WebSocket: FakeWS, Terminal: FakeTerm, TextEncoder});
+  Object.assign(win, {Terminal: FakeTerm});
+
+  // 栏的内容与顺序（对齐 CloudSSH 默认）
+  const bar = ctx.termBarHTML();
+  const labels = [...bar.matchAll(/>([^<]*)<\/button>/g)].map(m => m[1]);
+  assert(labels.join(' ') === 'Esc Tab Ctrl Alt 复制 粘贴 收起键盘 ← ↑ ↓ → Home End PgUp PgDn / - _ | ~', '快捷键栏按 CloudSSH 默认顺序：' + labels.join(' '));
+  assert(!bar.includes('onclick') && !bar.includes('style='), '快捷键栏没有内联事件 / 样式（CSP）');
+  const webGo = fs.readFileSync('web.go', 'utf8');
+  assert(webGo.includes('id="termKeys"') && webGo.includes('id="termCopy"') && webGo.includes('id="tcText" readonly') && webGo.includes('id="termPaste"'), '终端页有快捷键栏、复制视图、粘贴框');
+  assert(webGo.includes('interactive-widget=resizes-content'), 'viewport 让软键盘压缩页面');
+
+  // 序列
+  assert(ctx.termKeySeq('up', false, null) === '\x1b[A' && ctx.termKeySeq('up', true, null) === '\x1bOA', '方向键随 application cursor mode');
+  assert(ctx.termKeySeq('home', true, null) === '\x1bOH' && ctx.termKeySeq('end', false, null) === '\x1b[F', 'Home / End');
+  assert(ctx.termKeySeq('pgup', false, null) === '\x1b[5~' && ctx.termKeySeq('pgdn', true, null) === '\x1b[6~', 'PgUp / PgDn');
+  assert(ctx.termKeySeq('left', true, 'ctrl') === '\x1b[1;5D' && ctx.termKeySeq('right', false, 'alt') === '\x1b[1;3C', 'Ctrl / Alt + 方向');
+  assert(ctx.termKeySeq('pgup', false, 'ctrl') === '\x1b[5;5~', 'Ctrl + PgUp');
+  assert(ctx.termKeySeq('escape', false, null) === '\x1b' && ctx.termKeySeq('escape', false, 'alt') === '\x1b\x1b' && ctx.termKeySeq('tab', false, null) === '\t', 'Esc / Tab');
+  assert(ctx.termApplyMod('c', 'ctrl') === '\x03' && ctx.termApplyMod('D', 'ctrl') === '\x04' && ctx.termApplyMod('[', 'ctrl') === '\x1b', 'Ctrl + 字母');
+  assert(ctx.termApplyMod(' ', 'ctrl') === '\x00' && ctx.termApplyMod('_', 'ctrl') === '\x1f' && ctx.termApplyMod('/', 'ctrl') === '/', 'Ctrl + 空格 / 符号');
+  assert(ctx.termApplyMod('b', 'alt') === '\x1bb', 'Alt 加 ESC 前缀');
+  assert(ctx.termIsReport('\x1b[I') && ctx.termIsReport('\x1b[<0;1;1M') && !ctx.termIsReport('\x1b[A'), '识别焦点 / 鼠标上报');
+
+  // 连上终端后按键
+  await ctx.openTerm('tkb', '东京');
+  await flush(5);
+  const ws = socks[socks.length - 1];
+  ws.open();
+  const s = ctx.termSess, term = s.term;
+  const last = () => ws.sent[ws.sent.length - 1];
+  ctx.termPress('ctrl');
+  assert(s.mod === 'ctrl', 'Ctrl 锁定');
+  term.dataFn('c');
+  assert(last() === '\x03' && s.mod === null, 'Ctrl 再软键盘输入 c → \\x03，锁定用完熄灭');
+  ctx.termPress('ctrl'); ctx.termPress('ctrl');
+  assert(s.mod === null, '再按一次 Ctrl 取消');
+  ctx.termPress('alt'); ctx.termPress('ctrl');
+  assert(s.mod === 'ctrl', 'Alt 后按 Ctrl 换成 Ctrl');
+  ctx.termPress('up');
+  assert(last() === '\x1b[1;5A' && s.mod === null, 'Ctrl + ↑');
+  term.modes.applicationCursorKeysMode = true;
+  ctx.termPress('down');
+  assert(last() === '\x1bOB', 'vim / less 里方向键用 \\x1bO');
+  term.modes.applicationCursorKeysMode = false;
+  ctx.termPress('left');
+  assert(last() === '\x1b[D', '普通模式 ←');
+  ctx.termPress('|'); ctx.termPress('~');
+  assert(ws.sent.slice(-2).join('') === '|~', '符号键原样发');
+  ctx.termPress('ctrl'); term.dataFn('\x1b[I');
+  assert(last() === '\x1b[I' && s.mod === 'ctrl', '焦点上报不吃掉 Ctrl');
+  ctx.termPress('ctrl');
+  ctx.termPress('hide');
+  assert(term.blurred === 1, '收起键盘 = 让终端失焦');
+
+  // 复制：有选区直接复制（clipboard 接口可用）
+  const realNav = ctx.navigator;
+  let wrote = null;
+  ctx.navigator = {clipboard: {writeText: async (t) => { wrote = t; }, readText: async () => 'echo hi\n'}};
+  win.isSecureContext = true;
+  term.sel = 'hello world';
+  clearToast();
+  await ctx.termCopyAction();
+  assert(wrote === 'hello world' && el('#toast').textContent === '已复制' && term.sel === '', '有选区：复制选区并清掉');
+  // Ctrl+Shift+C
+  term.sel = 'abc';
+  let prevented = false;
+  const r = term.keyFn({type: 'keydown', ctrlKey: true, shiftKey: true, altKey: false, key: 'C', preventDefault: () => { prevented = true; }});
+  await flush(2);
+  assert(r === false && prevented && wrote === 'abc', 'Ctrl+Shift+C 复制选区');
+  assert(term.keyFn({type: 'keydown', ctrlKey: true, shiftKey: false, key: 'c'}) === true, 'Ctrl+C 仍交给终端（中断）');
+  term.sel = '';
+  // 没选区：打开纯文本视图
+  el('#termCopy').hidden = true;
+  await ctx.termCopyAction();
+  assert(el('#termCopy').hidden === false, '没选区：打开纯文本复制视图');
+  assert(el('#tcText').value === 'root@vps:~# ls\n' + 'a'.repeat(80) + 'bcd\nend', '缓冲区转文本：软换行接回、末尾空行去掉');
+  wrote = null;
+  await ctx.termCopyAll();
+  assert(wrote === el('#tcText').value || wrote === 'root@vps:~# ls\n' + 'a'.repeat(80) + 'bcd\nend', '全部复制');
+  assert(el('#termCopy').hidden === true, '复制后关掉视图');
+  // 复制选中
+  ctx.termOpenCopy();
+  Object.assign(el('#tcText'), {selectionStart: 0, selectionEnd: 4});
+  await ctx.termCopyPicked();
+  assert(wrote === 'root', '复制选中的那段');
+
+  // http 下没有 clipboard：execCommand 兜底
+  ctx.navigator = {};
+  let execd = null;
+  document.execCommand = (c) => { execd = c; return true; };
+  document.body.appendChild = () => {};
+  const tmp = new El('tmp'); tmp.setAttribute = () => {}; tmp.focus = () => {}; tmp.select = () => {}; tmp.setSelectionRange = () => {}; tmp.remove = () => {};
+  const realCreate = document.createElement;
+  document.createElement = () => tmp;
+  const ok = await ctx.termCopyText('xyz');
+  assert(ok === true && execd === 'copy' && tmp.value === 'xyz', '没有剪贴板接口：走 execCommand(copy)');
+  // writeText 被拒也兜底
+  ctx.navigator = {clipboard: {writeText: async () => { throw new Error('denied'); }}};
+  execd = null;
+  assert(await ctx.termCopyText('q') === true && execd === 'copy', 'writeText 被拒：走 execCommand');
+  document.execCommand = () => false;
+  assert(await ctx.termCopyText('q') === false, '兜底也失败：报失败');
+  document.createElement = realCreate;
+  delete document.execCommand;
+
+  // 粘贴：能读剪贴板就 term.paste；读不了弹输入框
+  ctx.navigator = {clipboard: {readText: async () => 'ls -la'}};
+  ctx.termPress('ctrl');
+  await ctx.termPaste();
+  assert(term.pasted[term.pasted.length - 1] === 'ls -la' && last() === 'ls -la' && s.mod === null, '粘贴走 term.paste，不被 Ctrl 改写');
+  ctx.navigator = {};
+  el('#termPaste').hidden = true;
+  await ctx.termPaste();
+  assert(el('#termPaste').hidden === false, '读不到剪贴板：弹粘贴框');
+  el('#tpText').value = 'uptime';
+  ctx.termPasteSend();
+  assert(last() === 'uptime' && el('#termPaste').hidden === true, '粘贴框发送');
+  ctx.navigator = realNav;
+
+  // 软键盘：终端缩到可视区，快捷键栏在键盘上方
+  const tv = el('#termView');
+  const vvl = [];
+  win.visualViewport = {height: 800, offsetTop: 0, addEventListener: (t, fn) => vvl.push(t), removeEventListener: () => {}};
+  ctx.termVVMax = 0;
+  ctx.termFitView();
+  assert(tv.style.height === '800px' && tv.style.top === '0px' && !tv.classList.contains('kbd'), '没键盘：全高');
+  win.visualViewport.height = 450; win.visualViewport.offsetTop = 60;
+  ctx.termOnViewport();
+  assert(tv.style.height === '450px' && tv.style.top === '60px' && tv.classList.contains('kbd'), '键盘弹出：高度 = 可视区，顶部跟随 offsetTop');
+  win.visualViewport.height = 800; win.visualViewport.offsetTop = 0;
+  ctx.termOnViewport();
+  assert(tv.style.height === '800px' && !tv.classList.contains('kbd'), '键盘收起：恢复');
+  ctx.termWatchViewport(true);
+  assert(vvl.includes('resize') && vvl.includes('scroll'), '监听 visualViewport resize / scroll');
+  ctx.termWatchViewport(false);
+  delete win.visualViewport;
+
+  ctx.termClose();
+  assert(el('#termCopy').hidden === true && el('#termPaste').hidden === true, '关终端时收起复制 / 粘贴视图');
 }
 
 // ---- v1.7.0 跨 VPS 用户 ----

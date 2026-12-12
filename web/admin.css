@@ -193,15 +193,25 @@ details.cfonce[open] summary{margin-bottom:10px}
 }
 
 /* v1.7.0 网页终端 */
-.termview{position:fixed;inset:0;z-index:45;background:#0b0e12;display:flex;flex-direction:column}
+.termview{position:fixed;top:0;left:0;right:0;height:100vh;height:100dvh;z-index:45;background:#0b0e12;display:flex;flex-direction:column;overflow:hidden}
 .termview[hidden]{display:none}
-.termbar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line)}
+.termbar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .termbar .dim{font-size:11px}
 .termbox{flex:1;min-height:0;padding:4px 6px;overflow:hidden}
-.termkeys{display:none;gap:4px;padding:4px 6px calc(4px + env(safe-area-inset-bottom));overflow-x:auto;border-top:1px solid var(--line)}
-.termkeys button{flex:0 0 auto;min-width:40px;padding:6px 8px}
+.termkeys{flex:0 0 auto;display:flex;gap:5px;padding:4px 6px calc(4px + env(safe-area-inset-bottom));overflow-x:auto;overflow-y:hidden;
+  overscroll-behavior-x:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch;border-top:1px solid var(--line);background:#12151a}
+.termkeys::-webkit-scrollbar{display:none}
+.termkeys button{flex:0 0 auto;min-width:42px;height:36px;padding:0 9px;white-space:nowrap;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.termkeys button.on{color:var(--accent,#4ea1ff);border-color:var(--accent,#4ea1ff)}
+.termview.kbd .termkeys{padding-bottom:4px}
+.termsheet{position:absolute;inset:0;z-index:2;background:#0b0e12;display:flex;flex-direction:column}
+.termsheet[hidden]{display:none}
+.termsheet-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);flex:0 0 auto}
+.termsheet textarea{flex:1;min-height:0;width:100%;resize:none;border:0;border-radius:0;margin:0;padding:8px 10px;background:#0b0e12;color:#e6e6e6;
+  font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre;overflow:auto;-webkit-user-select:text;user-select:text}
+.termsheet #tpText{font-size:16px;white-space:pre-wrap}
 body.termopen{overflow:hidden}
-@media (pointer:coarse),(max-width:640px){.termkeys{display:flex}}
 
 /* v1.7.0 跨 VPS 用户：表单里按 VPS 分组 */
 .checklist .xgrp{font-size:12px;margin-top:6px;padding-bottom:2px;border-bottom:1px solid var(--line)}

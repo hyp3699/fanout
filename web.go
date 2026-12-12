@@ -56,7 +56,7 @@ const indexTemplate = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <title>fanout</title>
 <style nonce="{{NONCE}}">{{CSS}}</style>
@@ -1202,9 +1202,14 @@ const indexTemplate = `<!DOCTYPE html>
     </button>
   </div>
   <div class="termbox" id="termBox"></div>
-  <div class="termkeys">
-    <button data-tk="esc">Esc</button><button data-tk="tab">Tab</button><button data-tk="ctrlc">^C</button><button data-tk="ctrld">^D</button>
-    <button data-tk="up">↑</button><button data-tk="down">↓</button><button data-tk="left">←</button><button data-tk="right">→</button>
+  <div class="termkeys" id="termKeys"></div>
+  <div class="termsheet" id="termCopy" hidden>
+    <div class="termsheet-bar"><button class="primary" id="tcAll">全部复制</button><button id="tcSel">复制选中</button><span class="spacer"></span><button id="tcClose">关闭</button></div>
+    <textarea id="tcText" readonly spellcheck="false" autocomplete="off"></textarea>
+  </div>
+  <div class="termsheet" id="termPaste" hidden>
+    <div class="termsheet-bar"><button class="primary" id="tpSend">发送</button><span class="spacer"></span><button id="tpClose">取消</button></div>
+    <textarea id="tpText" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="在此粘贴"></textarea>
   </div>
 </div>
 
