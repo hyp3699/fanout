@@ -43,6 +43,26 @@ function toast(msg, bad){
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = 'toast'; }, 2400);
 }
+// 异步操作期间禁用按钮并改文案：慢请求（reload、CF API、隧道启动）
+// 没 pending 状态时点了像没点，还能重复点重复提交。finally 必恢复，
+// 抛错也不会把按钮永久灰掉。只用于纯文字按钮（会覆盖内部图标）。
+async function withBusy(btn, fn){
+  if(!btn) return fn();
+  const t = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '处理中…';
+  try{ return await fn(); }
+  finally{ if(btn.isConnected){ btn.disabled = false; btn.textContent = t; } }
+}
+// 兜底：没人 catch 的异步错误也要有反馈，不能点了按钮像没点。
+// 已被调用方 catch 的不会触发这里；3 秒节流防后台轮询刷屏。
+let lastUnhandledToast = 0;
+if(window.addEventListener) window.addEventListener('unhandledrejection', e => {
+  const now = Date.now();
+  if(now - lastUnhandledToast < 3000) return;
+  lastUnhandledToast = now;
+  toast('操作失败：' + String((e.reason && e.reason.message) || e.reason || '未知错误'), true);
+});
 async function copy(text){
   // navigator.clipboard 只在 HTTPS/localhost 下存在，而面板通常是 http://IP 访问，
   // 所以必须留一条 execCommand 兜底路径，否则复制在正常使用场景里必然失败。
@@ -271,7 +291,8 @@ async function openUser(name, after){
   let u = (users.users || []).find(x => x.name === name);
   if(!u){
     // 列表可能还没拉到或刚加的用户，先刷新一次再找
-    try{ users = await api('/api/users'); renderUsers(); }catch(e){}
+    try{ users = await api('/api/users'); renderUsers(); }
+    catch(e){ toast('读取用户失败：' + String((e && e.message) || e), true); return; }
     u = (users.users || []).find(x => x.name === name);
   }
   if(!u){ toast('入站里还没有这个用户，先把他挂到入站上', true); return; }
@@ -525,7 +546,8 @@ document.addEventListener('click', async e => {
   if(cred && cred.closest('#list')){ openCred(Number(cred.dataset.cred)); return; }
   const job = e.target.closest('[data-job]');
   if(job){
-    try{ await api('/api/jobs/dismiss?id=' + job.dataset.job, {method:'POST'}); }catch(err){}
+    try{ await api('/api/jobs/dismiss?id=' + job.dataset.job, {method:'POST'}); }
+    catch(err){ toast('关闭失败：' + err.message, true); }
     poll();
     return;
   }
@@ -533,10 +555,14 @@ document.addEventListener('click', async e => {
 
 $('#stopall').onclick = async e => {
   if(!(await confirmBox('停止全部 ' + view.exits.length + ' 个出口？'))) return;
-  e.target.disabled = true;
-  for(const x of view.exits){
-    try{ await api('/api/stop?slot=' + x.slot, {method:'POST'}); }catch(err){}
-  }
+  const btn = (e && e.currentTarget);
+  let fail = 0;
+  await withBusy(btn, async () => {
+    for(const x of view.exits){
+      try{ await api('/api/stop?slot=' + x.slot, {method:'POST'}); }catch(err){ fail++; }
+    }
+  });
+  toast(fail ? ('有 ' + fail + ' 个出口没停掉') : '全部出口已停止', !!fail);
   poll();
 };
 
@@ -834,7 +860,11 @@ $('#exportAll').onclick = async () => {
     $('#excount').textContent = (d.links || []).length + ' 条';
   }catch(err){ $('#exbox').value = '导出失败: ' + err.message; }
 };
-$('#copyall').onclick = () => { const v = $('#exbox').value; if(v) copy(v); };
+$('#copyall').onclick = () => {
+  const v = $('#exbox').value;
+  if(!v) return toast('没有可复制的内容', true);
+  copy(v);
+};
 
 // ---- 设置：改密码 / 改路径 / 改端口 / 改本地监听 ----
 let curSettings = null;
@@ -857,7 +887,7 @@ function renderTOTP(on){
   $('#totpSetup').hidden = true;
   $('#totpCode').value = '';
 }
-$('#totpBegin').onclick = async () => {
+$('#totpBegin').onclick = async e => { const btn = (e && e.currentTarget); if(btn) btn.disabled = true;
   try{
     const d = await api('/api/settings/totp', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action:'begin'})});
     $('#totpSecret').textContent = d.secret;
@@ -867,22 +897,27 @@ $('#totpBegin').onclick = async () => {
     $('#totpConfirm').hidden = false;
     $('#totpCode').focus();
   }catch(err){ toast(err.message, true); }
+  finally{ if(btn) btn.disabled = false; }
 };
-$('#totpConfirm').onclick = async () => {
+$('#totpConfirm').onclick = async e => {
+  const btn = (e && e.currentTarget); if(btn) btn.disabled = true;
   try{
     await api('/api/settings/totp', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({action:'confirm', code: $('#totpCode').value.trim()})});
     renderTOTP(true); toast('两步验证已开启，其他浏览器已下线');
   }catch(err){ toast(err.message, true); }
+  finally{ if(btn) btn.disabled = false; }
 };
-$('#totpOff').onclick = async () => {
+$('#totpOff').onclick = async e => {
   const code = $('#totpCode').value.trim();
   if(!code){ toast('先填当前的 6 位验证码', true); return; }
+  const btn = (e && e.currentTarget); if(btn) btn.disabled = true;
   try{
     await api('/api/settings/totp', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({action:'disable', code})});
     renderTOTP(false); toast('两步验证已关闭');
   }catch(err){ toast(err.message, true); }
+  finally{ if(btn) btn.disabled = false; }
 };
 // ---- 通行密钥：列表 / 添加（口令或验证码再确认）/ 删除 ----
 var pkTOTP = false;
@@ -944,14 +979,14 @@ $('#pkList').onclick = async e => {
   if(!b) return;
   if(!(await confirmBox('删除通行密钥「' + (b.dataset.pkname || '') + '」？'))) return;
   try{
-    renderPasskeys(await api('/api/settings/passkeys', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action:'delete', id: b.dataset.pkdel})}));
+    renderPasskeys(await withBusy(b, () => api('/api/settings/passkeys', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action:'delete', id: b.dataset.pkdel})})));
     toast('已删除');
   }catch(err){ toast(err.message, true); }
 };
-$('#sessKick').onclick = async () => {
+$('#sessKick').onclick = async e => {
   try{
-    const d = await api('/api/settings/sessions', {method:'POST'});
+    const d = await withBusy((e && e.currentTarget), () => api('/api/settings/sessions', {method:'POST'}));
     $('#sessCount').textContent = '当前 ' + d.sessions + ' 个';
     toast('其他浏览器已下线');
   }catch(err){ toast(err.message, true); }

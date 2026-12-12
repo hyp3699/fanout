@@ -235,7 +235,7 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   else if((b = t.closest('[data-srvdel]'))) srvDelete(b.dataset.srvdel);
   else if((b = t.closest('[data-term]'))){ closeModal('srvbox'); openTermAuth(b.dataset.term); }
   else if((b = t.closest('[data-termlocal]'))) srvTermLocal(b.dataset.termlocal === '1');
-  else if((b = t.closest('[data-copy]'))) srvCopy(b.dataset.copy);
+  else if((b = t.closest('[data-copy-id]'))) srvCopy(b.dataset.copyId);
 });
 
 function srvCopy(id){

@@ -320,10 +320,13 @@ func TestV1711TUICAndHY2CreateOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	ib := firstInbound(doc)
-	if str(ib["masquerade"]) != "https://bing.com" || str(ib["bbr_profile"]) != "standard" ||
-		ib["ignore_client_bandwidth"] != false {
-		t.Errorf("HY2 默认参数变了: masquerade=%v bbr_profile=%v ignore=%v",
-			ib["masquerade"], ib["bbr_profile"], ib["ignore_client_bandwidth"])
+	// v1.7.12 起 masquerade 照 s-ui 默认关：不写字段（旧版默认 bing.com 已去掉）。
+	if _, ok := ib["masquerade"]; ok {
+		t.Errorf("HY2 默认不该写 masquerade: %v", ib["masquerade"])
+	}
+	if str(ib["bbr_profile"]) != "standard" || ib["ignore_client_bandwidth"] != false {
+		t.Errorf("HY2 默认参数变了: bbr_profile=%v ignore=%v",
+			ib["bbr_profile"], ib["ignore_client_bandwidth"])
 	}
 	if _, ok := ib["up_mbps"]; ok {
 		t.Error("HY2 默认不该写 up_mbps（不限速）")
@@ -333,7 +336,7 @@ func TestV1711TUICAndHY2CreateOptions(t *testing.T) {
 	}
 	doc, _, err = buildInboundDoc(nodeCreateSpec{
 		Protocol: "hysteria2", Transport: "native", Security: "tls",
-		Masquerade: "https://example.org", BBRProfile: "aggressive",
+		Masquerade: &masqueradeSpec{URL: "https://example.org"}, BBRProfile: "aggressive",
 		UpMbps: 50, DownMbps: 100, IgnoreClientBW: true,
 	}, 1, 20015)
 	if err != nil {
@@ -345,7 +348,7 @@ func TestV1711TUICAndHY2CreateOptions(t *testing.T) {
 		t.Errorf("HY2 自定义参数没落盘: %+v", ib)
 	}
 	n := describeNode("hysteria2-1.json", doc)
-	if n.Masquerade != "https://example.org" || n.BBRProfile != "aggressive" ||
+	if n.Masquerade == nil || n.Masquerade.URL != "https://example.org" || n.BBRProfile != "aggressive" ||
 		n.UpMbps != 50 || n.DownMbps != 100 || !n.IgnoreClientBW {
 		t.Errorf("describeNode HY2 参数不对: %+v", n)
 	}
@@ -365,7 +368,7 @@ func TestV1711TUICAndHY2CreateOptions(t *testing.T) {
 	if _, _, err := buildInboundDoc(nodeCreateSpec{Protocol: "hysteria2", Transport: "native", Security: "tls", UpMbps: -1}, 1, 20015); err == nil {
 		t.Error("HY2 负带宽应报错")
 	}
-	if _, _, err := buildInboundDoc(nodeCreateSpec{Protocol: "tuic", Transport: "native", Security: "tls", Masquerade: "https://example.org"}, 1, 20015); err == nil {
+	if _, _, err := buildInboundDoc(nodeCreateSpec{Protocol: "tuic", Transport: "native", Security: "tls", Masquerade: &masqueradeSpec{URL: "https://example.org"}}, 1, 20015); err == nil {
 		t.Error("非 HY2 传 masquerade 应报错")
 	}
 }
@@ -508,14 +511,14 @@ func TestV1711SetNodeOptions(t *testing.T) {
 	if _, err := setNodeOptions("tuic-1.json", nodeOptions{Congestion: v1711StrPtr("reno")}); err == nil {
 		t.Error("TUIC 非法拥塞应报错")
 	}
-	if _, err := setNodeOptions("tuic-1.json", nodeOptions{Masquerade: v1711StrPtr("https://example.org")}); err == nil {
+	if _, err := setNodeOptions("tuic-1.json", nodeOptions{Masquerade: json.RawMessage(`"https://example.org"`)}); err == nil {
 		t.Error("TUIC 改 masquerade 应报错")
 	}
 
-	// HY2 参数：改、清带宽（0 删字段）、masquerade 清空恢复默认。
+	// HY2 参数：改、清带宽（0 删字段）、masquerade 传 null 关闭删字段。
 	doc, user, err = buildInboundDoc(nodeCreateSpec{
 		Protocol: "hysteria2", Transport: "native", Security: "tls",
-		Masquerade: "https://example.org", UpMbps: 50, DownMbps: 100,
+		Masquerade: &masqueradeSpec{URL: "https://example.org"}, UpMbps: 50, DownMbps: 100,
 	}, 1, 20020)
 	if err != nil {
 		t.Fatal(err)
@@ -523,13 +526,13 @@ func TestV1711SetNodeOptions(t *testing.T) {
 	n = describeNode("hysteria2-1.json", doc)
 	v1711WriteNode(t, lp, "hysteria2-1.json", doc, buildNodeLinks(n, user, nil))
 	out, err = setNodeOptions("hysteria2-1.json", nodeOptions{
-		Masquerade: v1711StrPtr(""), BBRProfile: v1711StrPtr("conservative"),
+		Masquerade: json.RawMessage("null"), BBRProfile: v1711StrPtr("conservative"),
 		UpMbps: v1711IntPtr(0), DownMbps: v1711IntPtr(200), IgnoreClientBW: boolPtr(true),
 	})
 	if err != nil {
 		t.Fatalf("改 HY2 参数失败: %v", err)
 	}
-	if out.Masquerade != "https://bing.com" || out.BBRProfile != "conservative" ||
+	if out.Masquerade != nil || out.BBRProfile != "conservative" ||
 		out.UpMbps != 0 || out.DownMbps != 200 || !out.IgnoreClientBW {
 		t.Errorf("HY2 参数编辑结果不对: %+v", out)
 	}

@@ -6,13 +6,22 @@
 async function postJSON(path, body, server){
   // 界面挂在随机前缀下，请求必须用相对路径（与 app.js 的 api() 一致）
   // server 指定发给哪台 VPS，不给就是当前选中的
-  const r = await fetch(path.replace(/^\//, ''), srvOpts({
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body || {})
-  }, server));
+  // 网络异常也转成 {error} 返回：调用方普遍只处理 d.error，抛错会被吞掉，
+  // 界面零反馈（按钮像没点、disabled 的按钮还永远恢复不了）。
+  let r;
+  try{
+    r = await fetch(path.replace(/^\//, ''), srvOpts({
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body || {})
+    }, server));
+  }catch(e){
+    return {error: '网络错误：' + String((e && e.message) || e)};
+  }
   if(r.status === 401){ location.reload(); return {error: '登录已过期'}; }
-  return await r.json().catch(() => ({}));
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok && !d.error) return {error: 'HTTP ' + r.status};
+  return d;
 }
 
 // 一次性 Cloudflare 凭证：从 prefix 开头的几个输入框读出来，随请求发出去，后端用完即删、不保存。
@@ -480,8 +489,14 @@ document.addEventListener('click', async e => {
 });
 
 async function showNodeLinks(file){
-  const d = await api('/api/nodes/detail?file=' + encodeURIComponent(file));
-  if(d.error) return toast(d.error, true);
+  // 先开弹窗写读取中：等请求回来才开的话，慢的时候点了像没点。
+  $('#logtitle').textContent = '分享链接 · ' + file;
+  $('#logtext').value = '读取中…';
+  openModal('logbox');
+  let d;
+  try{ d = await api('/api/nodes/detail?file=' + encodeURIComponent(file)); }
+  catch(e){ d = {error: String((e && e.message) || e)}; }
+  if(d.error){ $('#logtext').value = '读取失败：' + d.error; return toast(d.error, true); }
   $('#logtitle').textContent = '分享链接 · ' + (d.node && d.node.tag || file);
   let text = ((d.node && d.node.links) || []).join('\n') || '（还没有链接文件）';
   // v1.5.24：ShadowTLS 单条链接连上也走不通，要走 JSON 订阅。
@@ -496,8 +511,13 @@ async function showNodeLinks(file){
 }
 
 async function showNodeConfig(file){
-  const d = await api('/api/nodes/config?file=' + encodeURIComponent(file));
-  if(d.error) return toast(d.error, true);
+  $('#logtitle').textContent = '入站配置 · ' + file;
+  $('#logtext').value = '读取中…';
+  openModal('logbox');
+  let d;
+  try{ d = await api('/api/nodes/config?file=' + encodeURIComponent(file)); }
+  catch(e){ d = {error: String((e && e.message) || e)}; }
+  if(d.error){ $('#logtext').value = '读取失败：' + d.error; return toast(d.error, true); }
   $('#logtitle').textContent = '入站配置 · ' + file;
   $('#logtext').value = d.config || '';
   $('#logcopy').onclick = () => copy($('#logtext').value);
@@ -513,6 +533,7 @@ async function deleteNodeUI(file){
   if(!(await confirmBox(msg, true))) return;
   let removeCDN = false;
   if(hasCDN) removeCDN = await confirmBox('同时删除 Cloudflare 上的回源规则和 DNS 记录？', true);
+  toast('正在删除 ' + file + '…');
   const d = await postJSON('/api/nodes/delete', {file: file, remove_cdn: removeCDN});
   if(d.error) return toast(d.error, true);
   toast('已删除 ' + file);
@@ -607,6 +628,7 @@ function openQuickSwitchBox(n){
   openModal('qswbox');
 }
 async function quickSwitchNode(file, target){
+  toast('正在切到 ' + target + '…');
   const d = await postJSON('/api/quick/action', {file, action: 'switch', target});
   if(d.error){
     // v1.5.29：文件已不存在时关掉旧弹窗、刷新列表，不要留着旧弹窗。
@@ -634,6 +656,90 @@ async function quickDiag(file){
   $('#logtext').value = (d.steps || []).map(s => (s.ok ? '✓ ' : '✗ ') + s.name + '：' + s.detail).join('\n');
   $('#logcopy').onclick = () => copy($('#logtext').value);
   openModal('logbox');
+}
+
+// Hysteria2 伪装（masquerade）表单，照 s-ui：开关默认关，打开选类型再填。
+// 创建弹窗（prefix=nc）和节点管理弹窗（prefix=n）共用。m 是后端回显的
+// 规格对象（{type,url,directory,rewrite_host,status_code,content,headers}），
+// null/undefined = 未开启。存量节点的值按形态显示为已开启对应类型。
+function masqFormHTML(prefix, m){
+  const on = !!m;
+  const type = (m && m.type) || '';
+  const headers = m && m.headers
+    ? Object.keys(m.headers).flatMap(k => (m.headers[k] || []).map(v => k + ': ' + v)).join('\n') : '';
+  const sel = (v, label) => '<option value="' + v + '"' + (type === v ? ' selected' : '') + '>' + label + '</option>';
+  return '<label class="chk"><input type="checkbox" id="' + prefix + 'MasqOn"' + (on ? ' checked' : '') + '> 伪装站点（masquerade）</label>'
+    + '<div id="' + prefix + 'MasqWrap"' + (on ? '' : ' hidden') + '>'
+    + '<label class="field"><span>伪装类型</span><select id="' + prefix + 'MasqType">'
+    + sel('', 'Simple（填 URL）') + sel('file', '文件目录') + sel('proxy', '反向代理') + sel('string', '固定响应')
+    + '</select></label>'
+    + '<label class="field" id="' + prefix + 'MasqURLWrap"><span>URL</span>'
+    + '<input id="' + prefix + 'MasqURL" type="text" spellcheck="false" autocapitalize="off" placeholder="https://example.com" value="' + esc((m && m.url) || '') + '"></label>'
+    + '<label class="field" id="' + prefix + 'MasqDirWrap"><span>目录</span>'
+    + '<input id="' + prefix + 'MasqDir" type="text" spellcheck="false" autocapitalize="off" placeholder="/var/www" value="' + esc((m && m.directory) || '') + '"></label>'
+    + '<label class="chk" id="' + prefix + 'MasqRewriteWrap"><input type="checkbox" id="' + prefix + 'MasqRewrite"'
+    + (m && m.rewrite_host ? ' checked' : '') + '> Rewrite Host（把 Host 改成目标站域名）</label>'
+    + '<div id="' + prefix + 'MasqStringWrap">'
+    + '<label class="field"><span>状态码（留空默认）</span>'
+    + '<input id="' + prefix + 'MasqStatus" type="text" inputmode="numeric" placeholder="200" value="' + esc((m && m.status_code) || '') + '"></label>'
+    + '<label class="field"><span>响应内容</span>'
+    + '<textarea id="' + prefix + 'MasqContent" style="min-height:64px" spellcheck="false">' + esc((m && m.content) || '') + '</textarea></label>'
+    + '<label class="field"><span>Headers（每行一个，Name: value）</span>'
+    + '<textarea id="' + prefix + 'MasqHeaders" style="min-height:64px" spellcheck="false" placeholder="Content-Type: text/html">' + esc(headers) + '</textarea></label>'
+    + '</div></div>';
+}
+function masqSync(prefix){
+  const on = $('#' + prefix + 'MasqOn'), wrap = $('#' + prefix + 'MasqWrap');
+  if(!on || !wrap) return;
+  wrap.hidden = !on.checked;
+  const t = $('#' + prefix + 'MasqType').value;
+  $('#' + prefix + 'MasqURLWrap').hidden = !(t === '' || t === 'proxy');
+  $('#' + prefix + 'MasqDirWrap').hidden = t !== 'file';
+  $('#' + prefix + 'MasqRewriteWrap').hidden = t !== 'proxy';
+  $('#' + prefix + 'MasqStringWrap').hidden = t !== 'string';
+}
+function masqBind(prefix){
+  const on = $('#' + prefix + 'MasqOn'), type = $('#' + prefix + 'MasqType');
+  if(!on || !type) return;
+  on.onchange = () => masqSync(prefix);
+  type.onchange = () => masqSync(prefix);
+  masqSync(prefix);
+}
+// 读表单：关 = {ok:true, spec:null}；开 = {ok:true, spec:{...}}；
+// 填得不对 = {ok:false, error:'...'}，调用方 toast 后中止提交。
+function masqRead(prefix){
+  const on = $('#' + prefix + 'MasqOn');
+  if(!on || !on.checked) return {ok: true, spec: null};
+  const t = $('#' + prefix + 'MasqType').value;
+  const url = $('#' + prefix + 'MasqURL').value.trim();
+  if(t === ''){
+    if(!url) return {ok: false, error: '伪装站点 URL 不能空（不想开就关掉开关）'};
+    return {ok: true, spec: {type: '', url}};
+  }
+  if(t === 'file'){
+    const dir = $('#' + prefix + 'MasqDir').value.trim();
+    if(!dir) return {ok: false, error: '伪装站点目录不能空'};
+    return {ok: true, spec: {type: 'file', directory: dir}};
+  }
+  if(t === 'proxy'){
+    if(!url) return {ok: false, error: '伪装反向代理目标 URL 不能空'};
+    return {ok: true, spec: {type: 'proxy', url, rewrite_host: !!$('#' + prefix + 'MasqRewrite').checked}};
+  }
+  const status = Number($('#' + prefix + 'MasqStatus').value) || 0;
+  if(status && (status < 100 || status > 599)) return {ok: false, error: '伪装固定响应状态码要在 100-599 之间'};
+  const headers = {};
+  for(const line of $('#' + prefix + 'MasqHeaders').value.split('\n')){
+    const s = line.trim();
+    if(!s) continue;
+    const i = s.indexOf(':');
+    if(i <= 0) return {ok: false, error: 'Headers 每行要写成 Name: value'};
+    const k = s.slice(0, i).trim(), v = s.slice(i + 1).trim();
+    (headers[k] = headers[k] || []).push(v);
+  }
+  const spec = {type: 'string', content: $('#' + prefix + 'MasqContent').value};
+  if(status) spec.status_code = status;
+  if(Object.keys(headers).length) spec.headers = headers;
+  return {ok: true, spec};
 }
 
 function nodeSheetHTML(n, config){
@@ -713,7 +819,7 @@ function nodeSheetHTML(n, config){
       + '</select><button id="nObfsOn">' + (n.obfs_on ? '切换 / 换密码' : '开启') + '</button>'
       + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div>'
       + '<h3 style="margin-top:14px">参数</h3>'
-      + '<label class="field"><span>伪装站点（masquerade，清空恢复 https://bing.com）</span><input id="nMasquerade" type="text" spellcheck="false" autocapitalize="off" placeholder="https://bing.com" value="' + esc(n.masquerade || '') + '"></label>'
+      + masqFormHTML('n', n.masquerade)
       + '<label class="field"><span>bbr_profile</span><select id="nBBRProfile">'
       + ['standard', 'aggressive', 'conservative'].map(t => '<option value="' + t + '"' + ((n.bbr_profile || 'standard') === t ? ' selected' : '') + '>' + t + '</option>').join('')
       + '</select></label>'
@@ -775,22 +881,32 @@ function nodeSheetHTML(n, config){
 
 function bindNodeSheet(n){
   const file = n.file;
-  const run = async (path, body, okText) => {
-    const d = await postJSON(path, body);
-    // v1.5.29：文件不存在（gone）时关掉旧弹窗、刷新列表，只报一次人话错误，
-    // 不要留着旧弹窗继续对已删的文件发操作。
-    if(d.error){ if(d.gone){ closeModal('nodesheet'); loadNodes(true); } return toast(d.error, true); }
-    toast(okText);
-    const fresh = await api('/api/nodes/detail?file=' + encodeURIComponent(file));
-    if(!fresh.error){
-      nodeCur = fresh.node;
-      nodeCur.obfs_password = fresh.obfs_password || '';
-      await refreshNodeCertOpts(file);
-      $('#nodebody').innerHTML = nodeSheetHTML(nodeCur, fresh.config || '');
-      dselSyncAll($('#nodebody')); // 同 openNodeSheet：重建后面板里可能有新 select，同步增强
-      bindNodeSheet(nodeCur);
+  // btn 给了就在请求期间禁用并改文案：保存要 reload sing-box，可能要几秒，
+  // 没 pending 状态时点了像没点，用户不知道保存没有。
+  const run = async (path, body, okText, btn) => {
+    const btnText = btn ? btn.textContent : '';
+    if(btn){ btn.disabled = true; btn.textContent = '处理中…'; }
+    try{
+      const d = await postJSON(path, body);
+      // v1.5.29：文件不存在（gone）时关掉旧弹窗、刷新列表，只报一次人话错误，
+      // 不要留着旧弹窗继续对已删的文件发操作。
+      if(d.error){ if(d.gone){ closeModal('nodesheet'); loadNodes(true); } return toast(d.error, true); }
+      toast(okText);
+      const fresh = await api('/api/nodes/detail?file=' + encodeURIComponent(file)).catch(() => ({}));
+      if(fresh.node){
+        nodeCur = fresh.node;
+        nodeCur.obfs_password = fresh.obfs_password || '';
+        await refreshNodeCertOpts(file);
+        $('#nodebody').innerHTML = nodeSheetHTML(nodeCur, fresh.config || '');
+        dselSyncAll($('#nodebody')); // 同 openNodeSheet：重建后面板里可能有新 select，同步增强
+        bindNodeSheet(nodeCur);
+      }
+      loadNodes(true);
+    }catch(e){
+      toast('操作失败：' + String((e && e.message) || e), true);
+    }finally{
+      if(btn && btn.isConnected){ btn.disabled = false; btn.textContent = btnText; }
     }
-    loadNodes(true);
   };
 
   // v1.5.29：换 UUID 按钮以前用 data-cred，和 app.js 出口凭据的委托监听
@@ -799,61 +915,70 @@ function bindNodeSheet(n){
   document.querySelectorAll('#nodebody [data-uuid-rotate]').forEach(b => {
     b.onclick = async () => {
       if(!(await confirmBox('把 ' + b.dataset.uuidRotate + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。'))) return;
-      run('/api/nodes/cred', {file: file, user: b.dataset.uuidRotate}, '已换新凭据');
+      run('/api/nodes/cred', {file: file, user: b.dataset.uuidRotate}, '已换新凭据', b);
     };
   });
   const all = document.querySelector('#nodebody [data-credall]');
   if(all) all.onclick = async () => {
     if(!(await confirmBox('把这个入站所有用户的凭据都换一遍？'))) return;
-    (n.users || []).reduce((p, u) => p.then(() =>
-      postJSON('/api/nodes/cred', {file: file, user: u.name})), Promise.resolve())
-      .then(() => { toast('凭据已全部换新'); openNodeSheet(file); loadNodes(true); });
+    all.disabled = true; all.textContent = '处理中…';
+    let fail = '';
+    for(const u of (n.users || [])){
+      const d = await postJSON('/api/nodes/cred', {file: file, user: u.name});
+      if(d.error){ fail = d.error; break; }
+    }
+    if(all.isConnected){ all.disabled = false; all.textContent = '全部换新'; }
+    if(fail) return toast(fail, true);
+    toast('凭据已全部换新'); openNodeSheet(file); loadNodes(true);
   };
-  if($('#nPortSave')) $('#nPortSave').onclick = () => {
+  if($('#nPortSave')) $('#nPortSave').onclick = e => {
     const p = Number($('#nPort').value);
     if(!p) return toast('端口要填数字', true);
-    run('/api/nodes/port', {file: file, port: p}, '端口已改');
+    run('/api/nodes/port', {file: file, port: p}, '端口已改', (e && e.currentTarget));
   };
-  if($('#nSNISave')) $('#nSNISave').onclick = () => run('/api/nodes/reality', {file, sni: $('#nSNI').value}, 'Reality 域名已改');
-  if($('#nSNICustomSave')) $('#nSNICustomSave').onclick = () => {
+  if($('#nSNISave')) $('#nSNISave').onclick = e => run('/api/nodes/reality', {file, sni: $('#nSNI').value}, 'Reality 域名已改', (e && e.currentTarget));
+  if($('#nSNICustomSave')) $('#nSNICustomSave').onclick = e => {
     const v = $('#nSNICustom').value.trim();
     if(!v) return toast('先填域名', true);
-    run('/api/nodes/reality', {file, sni: v}, 'Reality 域名已改');
+    run('/api/nodes/reality', {file, sni: v}, 'Reality 域名已改', (e && e.currentTarget));
   };
-  if($('#nHopOn')) $('#nHopOn').onclick = () => {
+  if($('#nHopOn')) $('#nHopOn').onclick = e => {
     const min = Number($('#nHopMin').value), max = Number($('#nHopMax').value);
     if(!min || !max) return toast('起始和结束端口都要填', true);
     if(max <= min) return toast('结束端口要大于起始端口', true);
-    run('/api/nodes/hy2', {file, action: 'hop_on', min_port: min, max_port: max}, n.hop_on ? '端口跳跃已修改' : '端口跳跃已开启');
+    run('/api/nodes/hy2', {file, action: 'hop_on', min_port: min, max_port: max}, n.hop_on ? '端口跳跃已修改' : '端口跳跃已开启', (e && e.currentTarget));
   };
-  if($('#nHopOff')) $('#nHopOff').onclick = async () => {
+  if($('#nHopOff')) $('#nHopOff').onclick = async e => {
     if(!(await confirmBox('关闭端口跳跃？'))) return;
-    run('/api/nodes/hy2', {file, action: 'hop_off'}, '端口跳跃已关闭');
+    run('/api/nodes/hy2', {file, action: 'hop_off'}, '端口跳跃已关闭', (e && e.currentTarget));
   };
-  if($('#nObfsOn')) $('#nObfsOn').onclick = () => {
+  if($('#nObfsOn')) $('#nObfsOn').onclick = e => {
     const t = $('#nObfsType').value;
-    run('/api/nodes/hy2', {file, action: 'obfs_on', type: t}, hy2ObfsName(t) + ' 混淆已开启');
+    run('/api/nodes/hy2', {file, action: 'obfs_on', type: t}, hy2ObfsName(t) + ' 混淆已开启', (e && e.currentTarget));
   };
-  if($('#nObfsOff')) $('#nObfsOff').onclick = async () => {
+  if($('#nObfsOff')) $('#nObfsOff').onclick = async e => {
     if(!(await confirmBox('关闭混淆？'))) return;
-    run('/api/nodes/hy2', {file, action: 'obfs_off'}, '混淆已关闭');
+    run('/api/nodes/hy2', {file, action: 'obfs_off'}, '混淆已关闭', (e && e.currentTarget));
   };
-  if($('#nHy2ParamsSave')) $('#nHy2ParamsSave').onclick = () => {
+  masqBind('n');
+  if($('#nHy2ParamsSave')) $('#nHy2ParamsSave').onclick = e => {
     const up = Number($('#nUpMbps').value) || 0, down = Number($('#nDownMbps').value) || 0;
     if(up < 0 || down < 0) return toast('带宽不能为负数', true);
-    run('/api/nodes/options', {file, masquerade: $('#nMasquerade').value.trim(),
+    const mq = masqRead('n');
+    if(!mq.ok) return toast(mq.error, true);
+    run('/api/nodes/options', {file, masquerade: mq.spec,
       bbr_profile: $('#nBBRProfile').value, up_mbps: up, down_mbps: down,
-      ignore_client_bw: !!$('#nIgnoreClientBW').checked}, 'Hysteria2 参数已保存');
+      ignore_client_bw: !!$('#nIgnoreClientBW').checked}, 'Hysteria2 参数已保存', (e && e.currentTarget));
   };
-  if($('#nCongestionSave')) $('#nCongestionSave').onclick = () =>
-    run('/api/nodes/options', {file, congestion: $('#nCongestion').value}, '拥塞控制已保存');
-  if($('#nFlowSave')) $('#nFlowSave').onclick = () =>
-    run('/api/nodes/options', {file, flow: $('#nFlow').value}, 'flow 已保存');
-  if($('#nFallbackSave')) $('#nFallbackSave').onclick = () => {
+  if($('#nCongestionSave')) $('#nCongestionSave').onclick = e =>
+    run('/api/nodes/options', {file, congestion: $('#nCongestion').value}, '拥塞控制已保存', (e && e.currentTarget));
+  if($('#nFlowSave')) $('#nFlowSave').onclick = e =>
+    run('/api/nodes/options', {file, flow: $('#nFlow').value}, 'flow 已保存', (e && e.currentTarget));
+  if($('#nFallbackSave')) $('#nFallbackSave').onclick = e => {
     const server = $('#nFallbackServer').value.trim(), port = Number($('#nFallbackPort').value) || 0;
     if(!!server !== !!port) return toast('fallback 地址和端口要同时填（或都清空关闭）', true);
     run('/api/nodes/options', {file, fallback_server: server, fallback_port: port},
-      server ? 'fallback 已保存' : 'fallback 已关闭');
+      server ? 'fallback 已保存' : 'fallback 已关闭', (e && e.currentTarget));
   };
   document.querySelectorAll('#nodebody [data-ulimit]').forEach(b => {
     b.onclick = e => { e.stopPropagation(); openUser(b.dataset.ulimit, () => openNodeSheet(file)); };
@@ -861,24 +986,25 @@ function bindNodeSheet(n){
   if($('#nCDNOpen')) $('#nCDNOpen').onclick = () => openCDNBox(n);
   if($('#nTunOpen')) $('#nTunOpen').onclick = () => openTunBox(n);
   if($('#nCertChange')) $('#nCertChange').onclick = () => openNodeCertBox(file);
-  if($('#nCertUnbind')) $('#nCertUnbind').onclick = async () => {
+  if($('#nCertUnbind')) $('#nCertUnbind').onclick = async e => {
     if(!(await confirmBox(nodeCertUnbindText(n)))) return;
-    const d = await postJSON('/api/nodes/cert', {file, action: 'unbind'});
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/nodes/cert', {file, action: 'unbind'}));
     if(d.error) return toast(d.error, true);
     toast('证书已解绑');
     openNodeSheet(file); loadNodes(true);
   };
-  if($('#nEncToggle')) $('#nEncToggle').onclick = async () => {
+  if($('#nEncToggle')) $('#nEncToggle').onclick = async e => {
     if(n.enc_on){
       if(!(await confirmBox('关闭 VLESS 加密？链接会换回 encryption=none，已经连上的客户端要重新导入。'))) return;
-      run('/api/nodes/enc', {file, action: 'off'}, 'VLESS 加密已关闭');
+      run('/api/nodes/enc', {file, action: 'off'}, 'VLESS 加密已关闭', (e && e.currentTarget));
     } else {
-      run('/api/nodes/enc', {file, action: 'on'}, 'VLESS 加密已开启');
+      run('/api/nodes/enc', {file, action: 'on'}, 'VLESS 加密已开启', (e && e.currentTarget));
     }
   };
   if($('#nQuickSwitch')) $('#nQuickSwitch').onclick = () => openQuickSwitchBox(n);
-  const quickCall = async (action, okText) => {
-    const d = await postJSON('/api/quick/action', {file, action});
+  const quickCall = async (action, okText, btn) => {
+    // 隧道启动可能等几十秒拿域名，没 pending 时最像点了没反应。
+    const d = await withBusy(btn, () => postJSON('/api/quick/action', {file, action}));
     // 失败也要重开弹窗：失败原因（.lastfail）写在节点数据里，重开才能看到，
     // 只弹 toast 的话用户不知道到底为什么失败。
     // v1.5.29：文件不存在（gone）时不重开——旧文件已删，重开只会再报一次错；
@@ -893,30 +1019,22 @@ function bindNodeSheet(n){
   // 没在跑时文案是“启动”，调幂等的 "start"。
   // v1.5.32：节点弹窗 cf隧道区里停止、重置 UUID/路径、诊断三个按钮已去掉，
   // 这里只剩启动/重启（换域名）走 quickCall；停隧道走系统页卡片上的停止按钮。
-  if($('#nQuickStart')) $('#nQuickStart').onclick = async () => {
+  if($('#nQuickStart')) $('#nQuickStart').onclick = async e => {
     if(n.quick_on){
       if(!(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;
-      quickCall('restart', 'cf隧道已重启');
+      quickCall('restart', 'cf隧道已重启', (e && e.currentTarget));
     } else {
-      quickCall('start', 'cf隧道已启动');
+      quickCall('start', 'cf隧道已启动', (e && e.currentTarget));
     }
   };
   $('#nCopyLinks').onclick = () => copy($('#nLinks').textContent);
-  $('#nShowConfig').onclick = () => {
-    $('#logtitle').textContent = '入站配置 · ' + file;
-    api('/api/nodes/config?file=' + encodeURIComponent(file)).then(d => {
-      if(d.error) return toast(d.error, true);
-      $('#logtext').value = d.config || '';
-      $('#logcopy').onclick = () => copy($('#logtext').value);
-      openModal('logbox');
-    });
-  };
+  $('#nShowConfig').onclick = () => showNodeConfig(file);
   $('#nDelete').onclick = () => { closeModal('nodesheet'); deleteNodeUI(file); };
 }
 
 // CDN/隧道弹窗里的操作：成功后关弹窗、刷新节点面板。
-async function nodeAct(path, body, okText, file){
-  const d = await postJSON(path, body);
+async function nodeAct(path, body, okText, file, btn){
+  const d = await withBusy(btn, () => postJSON(path, body));
   if(d.error){ toast(d.error, true); return d; }
   toast(okText);
   closeModal('cdnbox'); closeModal('tunbox');
@@ -939,7 +1057,7 @@ function cdnBoxHTML(n){
 
 async function openCDNBox(n){
   // 打开前重拉一次凭证列表（与续期弹窗同款做法），免得在别处刚加的凭证这里看不到
-  const store = await api('/api/cf/creds').catch(() => ({}));
+  const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   if(store && store.creds) infraState.cfCreds = store;
   $('#cdtitle').textContent = 'CDN · ' + n.tag;
   $('#cdnbody').innerHTML = cdnBoxHTML(n);
@@ -955,18 +1073,18 @@ function bindCDNBox(n){
       if(!(await confirmBox('删掉 CDN ' + dom + '？会同时删 Cloudflare 的回源规则和 DNS。'))) return;
       const cred = cfCredRequestBody('nCDN');
       if(!cred) return toast('先选一个凭证', true);
-      nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cred), 'CDN 已删除', file);
+      nodeAct('/api/nodes/cdn', Object.assign({file, action: 'disable', domain: dom}, cred), 'CDN 已删除', file, b);
     };
   });
-  if($('#nCDNLoad')) $('#nCDNLoad').onclick = () => cfCredLoadZones('nCDN', ['#nCDNZone']);
+  if($('#nCDNLoad')) $('#nCDNLoad').onclick = e => withBusy((e && e.currentTarget), () => cfCredLoadZones('nCDN', ['#nCDNZone']));
   if($('#nCDNCred')) $('#nCDNCred').onchange = () => cfCredLoadZones('nCDN', ['#nCDNZone'], true);
   loadZoneSelectOnOpen('nCDN', '#nCDNZone');
-  if($('#nCDNOn')) $('#nCDNOn').onclick = async () => {
+  if($('#nCDNOn')) $('#nCDNOn').onclick = async e => {
     const zone = $('#nCDNZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
     const cred = cfCredRequestBody('nCDN');
     if(!cred) return toast('先选一个凭证', true);
-    const d = await postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cred));
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/nodes/cdn', Object.assign({file, action: 'enable', zone, prefix: $('#nCDNPrefix').value.trim()}, cred)));
     clearCFOnce('nCDN');
     if(d.error) return toast(d.error, true);
     toast('CDN 已开：' + (d.domain || ''));
@@ -987,7 +1105,7 @@ function tunBoxHTML(n){
 
 async function openTunBox(n){
   // 打开前重拉一次凭证列表（与续期弹窗同款做法），免得在别处刚加的凭证这里看不到
-  const store = await api('/api/cf/creds').catch(() => ({}));
+  const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   if(store && store.creds) infraState.cfCreds = store;
   $('#tuntitle').textContent = '固定隧道 · ' + n.tag;
   $('#tunbody').innerHTML = tunBoxHTML(n);
@@ -997,15 +1115,15 @@ async function openTunBox(n){
 
 function bindTunBox(n){
   const file = n.file;
-  if($('#nTunLoad')) $('#nTunLoad').onclick = () => cfCredLoadZones('nTun', ['#nTunZone']);
+  if($('#nTunLoad')) $('#nTunLoad').onclick = e => withBusy((e && e.currentTarget), () => cfCredLoadZones('nTun', ['#nTunZone']));
   if($('#nTunCred')) $('#nTunCred').onchange = () => cfCredLoadZones('nTun', ['#nTunZone'], true);
   loadZoneSelectOnOpen('nTun', '#nTunZone');
-  if($('#nTunOn')) $('#nTunOn').onclick = async () => {
+  if($('#nTunOn')) $('#nTunOn').onclick = async e => {
     const zone = $('#nTunZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
     const cred = cfCredRequestBody('nTun');
     if(!cred) return toast('先选一个凭证', true);
-    const d = await postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cred));
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/nodes/tunnel', Object.assign({file, zone, prefix: $('#nTunPrefix').value.trim()}, cred)));
     clearCFOnce('nTun');
     if(d.error) return toast(d.error, true);
     toast('隧道已开：' + (d.domain || ''));
@@ -1066,7 +1184,7 @@ function cfmCredBody(){
 }
 
 async function openCFManage(){
-  const store = await api('/api/cf/creds').catch(() => ({}));
+  const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   if(store && store.creds) infraState.cfCreds = store;
   cfmPage = 'home';
   $('#cfmbody').innerHTML = cfManageBoxHTML();
@@ -1140,7 +1258,7 @@ function bindTunPage(){
   const back = $('#cfmTunBack');
   if(back) back.onclick = () => cfmShowPage('home');
   const ref = $('#cfmTunRefresh');
-  if(ref) ref.onclick = cfmLoadTunnels;
+  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), cfmLoadTunnels);
   const create = $('#cfmTunCreate');
   if(create) create.onclick = () => {
     const input = $('#cfmTunNewName');
@@ -1148,11 +1266,11 @@ function bindTunPage(){
     openModal('cfmtunnew');
   };
   const submit = $('#cfmTunNewSubmit');
-  if(submit) submit.onclick = cfmCreateTunnel;
+  if(submit) submit.onclick = e => withBusy((e && e.currentTarget), cfmCreateTunnel);
   // 添加路由弹窗是 web.go 里的静态弹窗，提交与手动输入切换也在这里绑一次
   //（bindTunPage 每次进隧道页都会跑，onclick 赋值是覆盖，不会重复绑）。
   const routeSubmit = $('#cfmRouteAddSubmit');
-  if(routeSubmit) routeSubmit.onclick = () => cfmAddTunRoute(cfmTunDetailId);
+  if(routeSubmit) routeSubmit.onclick = e => withBusy((e && e.currentTarget), () => cfmAddTunRoute(cfmTunDetailId));
   const routeManual = $('#cfmRouteManual');
   if(routeManual) routeManual.onclick = () => cfmRouteModeToggle();
 }
@@ -1192,7 +1310,7 @@ async function cfmLoadTunnels(){
     b.onclick = () => cfmOpenTunDetail(b.dataset.cfmtunManage);
   });
   list.querySelectorAll('[data-cfmtun-del]').forEach(b => {
-    b.onclick = () => cfmDeleteTunnel(b.dataset.cfmtunDel, b.dataset.cfmtunName);
+    b.onclick = () => withBusy(b, () => cfmDeleteTunnel(b.dataset.cfmtunDel, b.dataset.cfmtunName));
   });
 }
 
@@ -1210,7 +1328,7 @@ function cfmOpenTunDetail(tid){
   const addBtn = $('#cfmTunRouteOpen');
   if(addBtn) addBtn.onclick = () => { cfmRouteResetForm(); openModal('cfmtunroute'); };
   const delBtn = $('#cfmTunDetailDel');
-  if(delBtn) delBtn.onclick = () => cfmDeleteTunnel(tid, t.name || tid);
+  if(delBtn) delBtn.onclick = e => withBusy((e && e.currentTarget), () => cfmDeleteTunnel(tid, t.name || tid));
   openModal('cfmtundetail');
   cfmEnsureZones().then(() => cfmLoadTunRoutes(tid));
 }
@@ -1235,8 +1353,9 @@ function cfmEnsureZones(){
     const body = cfCredRequestBody('cfm');
     if(!body) return [];
     const d = await cfmPost('/api/cf/zones', body);
-    if(!d) return [];
-    if(d.error){ toast(d.error, true); return []; }
+    if(!d){ cfmZonesPromise = null; return []; }
+    // 失败清缓存：不然失败的 Promise 被记住，切凭证前每次打开都重复失败。
+    if(d.error){ cfmZonesPromise = null; toast(d.error, true); return []; }
     cfmZoneNames = (d.zones || []).map(z => z.name || z);
     return cfmZoneNames;
   })();
@@ -1258,7 +1377,7 @@ async function cfmLoadTunRoutes(tid){
     '<div class="drow"><span class="grow">' + esc(r.hostname) + esc(r.path || '') + ' → ' + esc(r.service || '')
     + '</span><button class="danger" data-cfmroutedel="' + esc(r.hostname) + '" data-cfmroutepath="' + esc(r.path || '/') + '">删除</button></div>').join('');
   list.querySelectorAll('[data-cfmroutedel]').forEach(b => {
-    b.onclick = () => cfmDeleteTunRoute(tid, b.dataset.cfmroutedel, b.dataset.cfmroutepath);
+    b.onclick = () => withBusy(b, () => cfmDeleteTunRoute(tid, b.dataset.cfmroutedel, b.dataset.cfmroutepath));
   });
 }
 
@@ -1365,7 +1484,7 @@ function bindDNSPage(){
   if(back) back.onclick = () => cfmShowPage('home');
   const ref = $('#cfmDNSRefresh');
   // 详情已改成弹窗，关掉后刷新只重拉域名列表（弹窗开着时后面的刷新点不到）。
-  if(ref) ref.onclick = () => { cfmDNSZone = ''; cfmLoadDNSZones(); };
+  if(ref) ref.onclick = e => { cfmDNSZone = ''; withBusy((e && e.currentTarget), cfmLoadDNSZones); };
 }
 
 // DNS 管理先列出当前凭证下的所有域名，点进一个域名再管它的解析与 SSL。
@@ -1418,13 +1537,13 @@ function cfmDNSZoneDetailHTML(zone){
 
 function bindDNSZoneDetail(){
   const sslSet = $('#cfmZoneSSLSet');
-  if(sslSet) sslSet.onclick = cfmSetZoneSSL;
+  if(sslSet) sslSet.onclick = e => withBusy((e && e.currentTarget), cfmSetZoneSSL);
   const recNew = $('#cfmDNSRecNew');
   if(recNew) recNew.onclick = () => { cfmDNSResetForm(); openModal('cfmdnsform'); };
   const type = $('#cfmDNSRecType');
   if(type) type.onchange = () => cfmDNSSetType();
   const submit = $('#cfmDNSRecSubmit');
-  if(submit) submit.onclick = cfmDNSSubmit;
+  if(submit) submit.onclick = e => withBusy((e && e.currentTarget), cfmDNSSubmit);
   const cancel = $('#cfmDNSRecCancel');
   if(cancel) cancel.onclick = () => { cfmDNSResetForm(); closeModal('cfmdnsform'); };
   cfmDNSSetType();
@@ -1491,9 +1610,9 @@ async function cfmLoadDNSRecords(){
     + (['A', 'AAAA', 'CNAME'].includes(r.type) ? '<button data-cfmproxied="' + esc(r.id) + '">' + (r.proxied ? '关小黄云' : '开小黄云') + '</button>' : '')
     + '<button data-cfmdnsedit="' + esc(r.id) + '">修改</button>'
     + '<button class="danger" data-cfmdnsdel="' + esc(r.id) + '" data-cfmdnsname="' + esc(r.name) + '">删除</button></div>').join('');
-  list.querySelectorAll('[data-cfmproxied]').forEach(b => { b.onclick = () => cfmDNSToggleProxied(b.dataset.cfmproxied); });
+  list.querySelectorAll('[data-cfmproxied]').forEach(b => { b.onclick = () => withBusy(b, () => cfmDNSToggleProxied(b.dataset.cfmproxied)); });
   list.querySelectorAll('[data-cfmdnsedit]').forEach(b => { b.onclick = () => cfmDNSStartEdit(b.dataset.cfmdnsedit); });
-  list.querySelectorAll('[data-cfmdnsdel]').forEach(b => { b.onclick = () => cfmDNSDeleteRec(b.dataset.cfmdnsdel, b.dataset.cfmdnsname); });
+  list.querySelectorAll('[data-cfmdnsdel]').forEach(b => { b.onclick = () => withBusy(b, () => cfmDNSDeleteRec(b.dataset.cfmdnsdel, b.dataset.cfmdnsname)); });
 }
 
 // 新增/修改表单里按类型出的字段（MX 要优先级，SRV 要服务/协议/优先级/权重/端口/目标，CAA 要标志/标签/值）。
@@ -1687,10 +1806,10 @@ function bindOriginPage(){
   const back = $('#cfmORBack');
   if(back) back.onclick = () => cfmShowPage('home');
   const ref = $('#cfmORRefresh');
-  if(ref) ref.onclick = cfmLoadOriginAll;
+  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), cfmLoadOriginAll);
   const nw = $('#cfmORNew');
   if(nw) nw.onclick = () => { cfmLoadORSSLNow(); openModal('cfmornew'); };
-  if($('#cfmORAdd')) $('#cfmORAdd').onclick = async () => {
+  if($('#cfmORAdd')) $('#cfmORAdd').onclick = async e => {
     const zone = $('#cfmORZone').value;
     if(!zone) return toast('先选 Cloudflare 域名', true);
     const prefix = $('#cfmORPrefix').value.trim();
@@ -1699,7 +1818,7 @@ function bindOriginPage(){
     if(!port) return toast('先填回源端口', true);
     const cred = cfmCredBody();
     if(!cred) return;
-    const d = await postJSON('/api/cf/manage/origin-add', Object.assign({zone, prefix, port, ssl: $('#cfmORSSL').value}, cred));
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/cf/manage/origin-add', Object.assign({zone, prefix, port, ssl: $('#cfmORSSL').value}, cred)));
     if(d.error) return toast(d.error, true);
     toast('回源规则已新建：' + (d.domain || ''));
     closeModal('cfmornew');
@@ -1736,7 +1855,7 @@ async function cfmLoadOriginAll(){
   if(!rules.length){ list.innerHTML = '<div class="hintline">当前凭证下还没有回源规则。</div>'; return; }
   list.innerHTML = rules.map(r => cfmOriginRowHTML(r)).join('');
   list.querySelectorAll('[data-cfmordel]').forEach(b => {
-    b.onclick = () => cfmDeleteOriginRule(b.dataset.cfmorzone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginAll, b.dataset.cfmorid);
+    b.onclick = () => withBusy(b, () => cfmDeleteOriginRule(b.dataset.cfmorzone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginAll, b.dataset.cfmorid));
   });
 }
 
@@ -1783,7 +1902,7 @@ async function cfmLoadOriginListFB(){
   if(!rules.length){ list.innerHTML = '<div class="hintline">该域名没有回源规则。</div>'; return; }
   list.innerHTML = rules.map(r => cfmOriginRowHTML(Object.assign({}, r, {zone}))).join('');
   list.querySelectorAll('[data-cfmordel]').forEach(b => {
-    b.onclick = () => cfmDeleteOriginRule(zone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginListFB, b.dataset.cfmorid);
+    b.onclick = () => withBusy(b, () => cfmDeleteOriginRule(zone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginListFB, b.dataset.cfmorid));
   });
 }
 
@@ -1847,10 +1966,8 @@ async function openNodeCertBox(file){
 async function submitNodeCertBind(){
   const sel = document.querySelector('#ncbody input[name="ncCert"]:checked');
   if(!sel) return toast('先选一个证书', true);
-  const btn = $('#ncGoBind');
-  btn.disabled = true;
-  const d = await postJSON('/api/nodes/cert', {file: nodeCertFile, action: 'bind', domain: sel.value});
-  btn.disabled = false;
+  const d = await withBusy($('#ncGoBind'), () =>
+    postJSON('/api/nodes/cert', {file: nodeCertFile, action: 'bind', domain: sel.value}));
   if(d.error) return toast(d.error, true);
   closeModal('nodecert');
   toast('证书已绑定');
@@ -1902,7 +2019,8 @@ function openNodeCreate(){
   $('#ncPort').value = '';
   $('#ncHop').checked = false; $('#ncHopRange').hidden = true;
   $('#ncHopMin').value = ''; $('#ncHopMax').value = ''; $('#ncObfs').value = '';
-  $('#ncMasquerade').value = ''; $('#ncBBRProfile').value = 'standard';
+  $('#ncMasqBox').innerHTML = masqFormHTML('nc', null); masqBind('nc');
+  $('#ncBBRProfile').value = 'standard';
   $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
   $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
@@ -2185,13 +2303,18 @@ async function submitSubAdd(only){
 var infraState = {status: {}, sub_domain: '', sub_port: '', sites: [], certs: [], zones: [], cf: {}};
 
 async function loadInfra(){
+  // 读取失败不能静默显示空数据（用户会以为站点/证书全没了）：记下失败，
+  // 渲染完弹一句提示。loadInfra 只在切页/操作后调用，不会轮询刷屏。
+  let loadErr = '';
+  const grab = p => p.catch(e => { loadErr = String((e && e.message) || e); return {}; });
   const [st, sites, certs, cf, creds] = await Promise.all([
-    api('/api/nginx/status').catch(() => ({})),
-    api('/api/nginx/sites').catch(() => ({})),
-    api('/api/certs').catch(() => ({})),
-    api('/api/cf').catch(() => ({})),
-    api('/api/cf/creds').catch(() => ({}))
+    grab(api('/api/nginx/status')),
+    grab(api('/api/nginx/sites')),
+    grab(api('/api/certs')),
+    grab(api('/api/cf')),
+    grab(api('/api/cf/creds'))
   ]);
+  if(loadErr) toast('读取 Nginx/证书数据失败：' + loadErr, true);
   infraState.status = st.status || {};
   infraState.sub_domain = st.sub_domain || '';
   infraState.sub_port = st.sub_port || '';
@@ -2287,8 +2410,8 @@ function renderCF(){
   // v1.5.29：同上，凭证框按钮改成 data-cred-act，不再撞 app.js 的 data-cred。
   document.querySelectorAll('#cfbox [data-cred-act]').forEach(b => {
     b.onclick = () => {
-      if(b.dataset.credAct === 'del') return deleteCred(b.dataset.id);
-      if(b.dataset.credAct === 'rename') return renameCred(b.dataset.id);
+      if(b.dataset.credAct === 'del') return withBusy(b, () => deleteCred(b.dataset.id));
+      if(b.dataset.credAct === 'rename') return withBusy(b, () => renameCred(b.dataset.id));
     };
   });
 }
@@ -2360,7 +2483,7 @@ async function openRenewModal(domain){
   $('#rnName').value = ''; $('#rnToken').value = ''; $('#rnEmail').value = ''; $('#rnKey').value = '';
   $('#rnKind').value = 'token';
   syncRnKind();
-  const store = await api('/api/cf/creds').catch(() => ({}));
+  const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   infraState.cfCreds = store || {};
   renderRenewCreds(domain, store);
   openModal('certrenew');
@@ -2441,7 +2564,7 @@ async function submitRenewAdd(){
   const d = await postJSON('/api/cf/creds', body);
   if(d.error) return toast(d.error, true);
   toast('凭证已添加');
-  const store = await api('/api/cf/creds').catch(() => ({}));
+  const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   infraState.cfCreds = store || {};
   renderRenewCreds(rnDomain, store);
   // 刚加的默认选中
@@ -2467,13 +2590,13 @@ document.addEventListener('click', async e => {
   if(!btn) return;
   if(btn.dataset.gact === 'edit'){
     const card = btn.closest('[data-site]');
-    return openSiteEditor(card.dataset.site, card.dataset.usersite === '1');
+    return withBusy(btn, () => openSiteEditor(card.dataset.site, card.dataset.usersite === '1'));
   }
   if(btn.dataset.gact === 'del'){
     const card = btn.closest('[data-site]');
     const name = card.dataset.site;
     if(!(await confirmBox('删除 ' + name + '？文件会挪进回收目录，nginx -t 不过会自动还原。'))) return;
-    const d = await postJSON('/api/nginx/delete', {name, user_site: card.dataset.usersite === '1'});
+    const d = await withBusy(btn, () => postJSON('/api/nginx/delete', {name, user_site: card.dataset.usersite === '1'}));
     if(d.error) return toast(d.error, true);
     toast('已删除'); loadInfra();
     return;
@@ -2496,7 +2619,7 @@ document.addEventListener('click', async e => {
     const domain = card.dataset.cert;
     if(!(await confirmBox('删除证书 ' + domain + '？\n目录会挪进回收目录；被入站/站点用着的会拒绝删除。'))) return;
     const delDNS = await confirmBox('同时删除 Cloudflare 上这个域名的 DNS 记录？');
-    const d = await postJSON('/api/certs/delete', {domain, delete_dns: delDNS});
+    const d = await withBusy(btn, () => postJSON('/api/certs/delete', {domain, delete_dns: delDNS}));
     if(d.error) return toast(d.error, true);
     toast(d.note || '已删除'); loadInfra(); loadNodes(true);
   }
@@ -2660,6 +2783,8 @@ async function ciVerify(){
       ciOK = true;
     }
     syncCertMode();
+  } catch(e){
+    toast('验证失败：' + String((e && e.message) || e), true);
   } finally { btn.disabled = false; btn.textContent = '验证'; }
 }
 function openCertIssue(){
@@ -2991,8 +3116,10 @@ function kv(label, value, cls){
 }
 
 async function loadOplog(){
-  const d = await api('/api/system/oplog');
-  if(d.error) return;
+  let d;
+  try{ d = await api('/api/system/oplog'); }
+  catch(e){ d = {error: String((e && e.message) || e)}; }
+  if(d.error) return toast('读取操作记录失败：' + d.error, true);
   renderOplog(d.ops || []);
 }
 
@@ -3018,15 +3145,18 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'logs'){
-    const d = await api('/api/system/logs?unit=' + encodeURIComponent(unit) + '&lines=160');
     $('#logtitle').textContent = '日志 · ' + unit;
+    $('#logtext').value = '读取中…';
+    openModal('logbox');
+    const d = await api('/api/system/logs?unit=' + encodeURIComponent(unit) + '&lines=160')
+      .catch(e => ({error: String((e && e.message) || e)}));
     $('#logtext').value = d.log || d.error || '（空）';
     $('#logcopy').onclick = () => copy($('#logtext').value);
     return openModal('logbox');
   }
   if(act === 'stop' && !(await confirmBox('停止 ' + unit + '？所有节点会断开。'))) return;
   if(act === 'restart' && !(await confirmBox('重启 ' + unit + '？所有节点会断一下。'))) return;
-  const d = await postJSON('/api/system/service', {unit, action: act});
+  const d = await withBusy(btn, () => postJSON('/api/system/service', {unit, action: act}));
   if(d.error) return toast(d.error, true);
   toast(unit + ' ' + act + ' 完成');
   loadSystem();
@@ -3049,8 +3179,11 @@ document.addEventListener('click', async e => {
       const row = qb.closest('[data-quick-unit]');
       const unit = row && row.dataset.quickUnit;
       if(!unit) return;
-      const d = await api('/api/quick/log?unit=' + encodeURIComponent(unit));
       $('#logtitle').textContent = '日志 · ' + unit.replace(/^cf-quick-/, '');
+      $('#logtext').value = '读取中…';
+      openModal('logbox');
+      const d = await api('/api/quick/log?unit=' + encodeURIComponent(unit))
+        .catch(e => ({error: String((e && e.message) || e)}));
       $('#logtext').value = (d && d.log) || (d && d.error) || '（空）';
       $('#logcopy').onclick = () => copy($('#logtext').value);
       return openModal('logbox');
@@ -3060,13 +3193,13 @@ document.addEventListener('click', async e => {
     if(act === 'diag'){
       // v1.5.29：隧道自查（孤儿行没有入站文件，不给诊断按钮，走不到这里）。
       if(!file) return;
-      quickDiag(file);
+      withBusy(qb, () => quickDiag(file));
       return;
     }
     if(!file) return;
     if(act === 'stop' && !(await confirmBox('停止这条 cf隧道？进程会退出，链接从订阅里拿掉，数据保留。'))) return;
     if(act === 'restart' && !(await confirmBox('重启这条 cf隧道？会换一个新域名，客户端要重新导入。'))) return;
-    const d = await postJSON('/api/quick/action', {file, action: act});
+    const d = await withBusy(qb, () => postJSON('/api/quick/action', {file, action: act}));
     if(d.error){ toast(d.error, true); return loadSystem(); }
     toast(act === 'start' ? 'cf隧道已启动' : act === 'stop' ? 'cf隧道已停止' : act === 'restart' ? 'cf隧道已重启' : '链接已刷新');
     return loadSystem();
@@ -3192,29 +3325,29 @@ function openFwManage(port){
     + '<div class="rowbtn"><button class="primary" id="fwmSave">保存 IP 限制</button></div></div>';
   fwBindIPModeForm('fwm');
   fwSetCDNWarn('fwm', cdn);
-  const closeOne = async (proto) => {
+  const closeOne = async (proto, btn) => {
     if(!(await confirmBox('关闭端口 ' + port + ' 的 ' + proto.toUpperCase() + ' 放行？'))) return;
-    const d = await postJSON('/api/firewall', {action: 'close', port, proto});
+    const d = await withBusy(btn, () => postJSON('/api/firewall', {action: 'close', port, proto}));
     if(d.error) return toast(d.error, true);
     toast('已关闭 ' + port + '/' + proto);
     closeModal('fwmanage');
     loadSystem();
   };
-  if($('#fwmCloseTCP')) $('#fwmCloseTCP').onclick = () => closeOne('tcp');
-  if($('#fwmCloseUDP')) $('#fwmCloseUDP').onclick = () => closeOne('udp');
-  if($('#fwmCloseBoth')) $('#fwmCloseBoth').onclick = async () => {
+  if($('#fwmCloseTCP')) $('#fwmCloseTCP').onclick = e => closeOne('tcp', (e && e.currentTarget));
+  if($('#fwmCloseUDP')) $('#fwmCloseUDP').onclick = e => closeOne('udp', (e && e.currentTarget));
+  if($('#fwmCloseBoth')) $('#fwmCloseBoth').onclick = async e => {
     if(!(await confirmBox('关闭端口 ' + port + ' 的 TCP 和 UDP 放行？'))) return;
-    const d = await postJSON('/api/firewall', {action: 'close', port, proto: 'both'});
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'close', port, proto: 'both'}));
     if(d.error) return toast(d.error, true);
     toast('已关闭 ' + port + '/TCP+UDP');
     closeModal('fwmanage');
     loadSystem();
   };
-  $('#fwmSave').onclick = async () => {
+  $('#fwmSave').onclick = async e => {
     const f = fwReadIPModeForm('fwm');
     // v1.5.23：选“特定 IP”却一个 IP 都不填等于放行全网，前端先拦住。
     if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
-    const d = await postJSON('/api/firewall', {action: 'setip', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'setip', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn}));
     if(d.error) return toast(d.error, true);
     toast('已保存端口 ' + port + ' 的 IP 限制');
     closeModal('fwmanage');
@@ -3278,8 +3411,8 @@ function renderFwAllowList(){
     + '<div class="dlist">' + (rows || '<div class="hintline">没有监听中未放行的端口</div>') + '</div>'
     + '<div class="rowbtn"><button id="fwaSyncAll">一键放行全部入站</button></div></div>';
   dselSyncAll($('#fwabody'));
-  if($('#fwaSyncAll')) $('#fwaSyncAll').onclick = async () => {
-    const r = await postJSON('/api/firewall', {action: 'sync'});
+  if($('#fwaSyncAll')) $('#fwaSyncAll').onclick = async e => {
+    const r = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'sync'}));
     if(r.error) return toast(r.error, true);
     toast('已补齐 ' + (r.count || 0) + ' 条放行');
     closeModal('fwalllow');
@@ -3303,13 +3436,13 @@ function renderFwAllowForm(prefill){
   fwBindIPModeForm('fwa');
   fwSetCDNWarn('fwa', cdn);
   $('#fwaBack').onclick = () => renderFwAllowView('list');
-  $('#fwaGo').onclick = async () => {
+  $('#fwaGo').onclick = async e => {
     const port = parseInt((($('#fwaPort').value || '') + '').trim(), 10);
     if(!port || port < 1 || port > 65535) return toast('端口无效（1-65535）', true);
     const f = fwReadIPModeForm('fwa');
     // v1.5.23：选“特定 IP”却一个 IP 都不填等于放行全网，前端先拦住。
     if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
-    const r = await postJSON('/api/firewall', {action: 'allow', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn});
+    const r = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'allow', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn}));
     if(r.error) return toast(r.error, true);
     toast('已放行端口 ' + port);
     const d2 = await postJSON('/api/firewall', {action: 'listening'});
@@ -3363,16 +3496,14 @@ function initAdmin(){
   $('#nodeNew').onclick = openNodeCreate;
   $('#quickNew').onclick = async () => {
     if(!(await confirmBox('新建一个 cf 隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。'))) return;
-    const btn = $('#quickNew');
-    btn.disabled = true;
-    const d = await postJSON('/api/nodes/create', {kind: 'cf-quick', quick: true});
-    btn.disabled = false;
+    const d = await withBusy($('#quickNew'), () =>
+      postJSON('/api/nodes/create', {kind: 'cf-quick', quick: true}));
     if(d.error) return toast(d.error, true);
     toast('cf隧道已建好');
     loadNodes();
   };
   $('#ciVerify').onclick = ciVerify;
-  $('#nodeRefresh').onclick = () => loadNodes();
+  $('#nodeRefresh').onclick = async e => { await withBusy((e && e.currentTarget), () => loadNodes()); toast('已刷新'); };
   $('#ncProto').onchange = updateComboProto;
   $('#ncTransport').onchange = updateComboTransport;
   $('#ncSecurity').onchange = updateComboFields;
@@ -3397,7 +3528,9 @@ function initAdmin(){
     }
     if($('#ncProto').value === 'hysteria2'){
       body.obfs = $('#ncObfs').value;
-      body.masquerade = $('#ncMasquerade').value.trim();
+      const mq = masqRead('nc');
+      if(!mq.ok) return toast(mq.error, true);
+      if(mq.spec) body.masquerade = mq.spec;
       body.bbr_profile = $('#ncBBRProfile').value;
       const up = Number($('#ncUpMbps').value) || 0, down = Number($('#ncDownMbps').value) || 0;
       if(up < 0 || down < 0) return toast('带宽不能为负数', true);
@@ -3413,18 +3546,15 @@ function initAdmin(){
     const targets = ncSrvPicked();
     if(!targets.length) return toast('至少选一台 VPS', true);
     const btn = $('#ncGo');
-    btn.disabled = true;
     if(targets.length === 1 && targets[0] === srvCur){
-      const d = await postJSON('/api/nodes/create', body);
-      btn.disabled = false;
+      const d = await withBusy(btn, () => postJSON('/api/nodes/create', body));
       if(d.error) return toast(d.error, true);
       closeModal('nodecreate');
       toast('已添加 ' + (d.node && d.node.tag || body.protocol));
       loadNodes();
       return;
     }
-    const res = await createOnServers(body, targets);
-    btn.disabled = false;
+    const res = await withBusy(btn, () => createOnServers(body, targets));
     const bad = res.filter(r => !r.ok).length;
     $('#ncResult').innerHTML = ncResultHTML(res);
     $('#ncResult').hidden = false;
@@ -3439,23 +3569,25 @@ function initAdmin(){
 
   $('#ngxNew').onclick = openProxySheet;
   $('#pxCancel').onclick = () => closeModal('pxnew');
-  $('#pxGo').onclick = submitProxy;
-  $('#ngxReload').onclick = async () => {
-    const d = await postJSON('/api/nginx/service', {action: 'reload'});
+  $('#pxGo').onclick = e => withBusy((e && e.currentTarget), submitProxy);
+  $('#ngxReload').onclick = async e => {
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/nginx/service', {action: 'reload'}));
     if(d.error) return toast(d.error, true);
     toast('nginx 已重载'); loadInfra();
   };
-  $('#ngxTest').onclick = async () => {
-    const d = await api('/api/nginx/status');
+  $('#ngxTest').onclick = async e => {
+    const d = await withBusy((e && e.currentTarget), () => api('/api/nginx/status'))
+      .catch(err => ({error: String((err && err.message) || err)}));
+    if(d.error) return toast('测试失败：' + d.error, true);
     const st = (d && d.status) || {};
     toast(st.test_ok ? 'nginx -t 通过' : ('配置有错：' + (st.test_err || '')), !st.test_ok);
   };
   $('#nsCancel').onclick = () => closeModal('ngxsite');
-  $('#nssave').onclick = submitSite;
-  $('#nsdel').onclick = async () => {
+  $('#nssave').onclick = e => withBusy((e && e.currentTarget), submitSite);
+  $('#nsdel').onclick = async e => {
     const name = $('#nsname').value;
     if(!(await confirmBox('删除 ' + name + '？'))) return;
-    const d = await postJSON('/api/nginx/delete', {name, user_site: $('#nsuser').value === '1'});
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/nginx/delete', {name, user_site: $('#nsuser').value === '1'}));
     if(d.error) return toast(d.error, true);
     closeModal('ngxsite'); toast('已删除'); loadInfra();
   };
@@ -3465,13 +3597,13 @@ function initAdmin(){
   $('#ciGo').onclick = submitCertIssue;
   $('#ccnKind').onchange = syncCredNewKind;
   $('#ccnCancel').onclick = () => closeModal('cfcrednew');
-  $('#ccnSave').onclick = submitCredNew;
+  $('#ccnSave').onclick = e => withBusy((e && e.currentTarget), submitCredNew);
   $('#rnKind').onchange = syncRnKind;
   $('#rnCancel').onclick = () => closeModal('certrenew');
   $('#rnGo').onclick = submitRenew;
   // 续期弹窗里已有凭证时也能再加一个：点“添加凭证”展开内嵌表单，点“保存凭证”保存
   $('#rnAddBtn').onclick = () => { $('#rnAdd').hidden = false; };
-  $('#rnAddSave').onclick = submitRenewAdd;
+  $('#rnAddSave').onclick = e => withBusy((e && e.currentTarget), submitRenewAdd);
   // 更换凭证：展开/收起完整 radio 列表
   $('#rnChangeBtn').onclick = () => {
     rnPickOpen = !rnPickOpen;
@@ -3494,7 +3626,7 @@ function initAdmin(){
   $('#ncGoBind').onclick = submitNodeCertBind;
 
   $('#fwSync').onclick = openFwAllow;
-  $('#opRefresh').onclick = loadOplog;
+  $('#opRefresh').onclick = async e => { await withBusy((e && e.currentTarget), loadOplog); };
   $('#logclose').onclick = () => closeModal('logbox');
   // v1.5.33：顶部 CF 按钮（设置齿轮左边），打开 Cloudflare 管理弹窗。
   $('#cfBtn').onclick = openCFManage;

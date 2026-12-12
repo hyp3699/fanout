@@ -531,7 +531,7 @@ const indexTemplate = `<!DOCTYPE html>
         <div class="row2" id="ncHopRange" hidden><label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
         <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div>
         <label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label>
-        <label class="field"><span>伪装站点（masquerade，留空用 https://bing.com）</span><input id="ncMasquerade" type="text" spellcheck="false" autocapitalize="off" placeholder="https://bing.com"></label>
+        <div id="ncMasqBox"></div>
         <label class="field"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label>
         <div class="row2"><label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
         <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label></div>
@@ -640,8 +640,8 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
       <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
       <div class="sec" id="srvAddCmdWrap"><h3>子机安装</h3>
-        <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh) --agent</code><button data-copy="srvCmdInstall">复制</button></div>
-        <div class="cmdrow"><code class="mono" id="srvCmdInfo">fanout agent info</code><button data-copy="srvCmdInfo">复制</button></div>
+        <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh) --agent</code><button data-copy-id="srvCmdInstall">复制</button></div>
+        <div class="cmdrow"><code class="mono" id="srvCmdInfo">fanout agent info</code><button data-copy-id="srvCmdInfo">复制</button></div>
       </div>
     </div>
     <div class="foot">

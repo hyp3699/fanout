@@ -942,15 +942,17 @@ func userUsedBy(nodes []*node, name string) bool {
 // 不打开编辑就不会被改动。
 
 type nodeOptions struct {
-	Congestion     *string `json:"congestion"`
-	Masquerade     *string `json:"masquerade"`
-	BBRProfile     *string `json:"bbr_profile"`
-	UpMbps         *int    `json:"up_mbps"`
-	DownMbps       *int    `json:"down_mbps"`
-	IgnoreClientBW *bool   `json:"ignore_client_bw"`
-	Flow           *string `json:"flow"`
-	FallbackServer *string `json:"fallback_server"`
-	FallbackPort   *int    `json:"fallback_port"`
+	Congestion *string `json:"congestion"`
+	// masquerade 用 RawMessage 区分没传（不动）/ null（关闭删字段）/
+	// 字符串（Simple，旧传法）/ 对象（file/proxy/string），见 parseMasqueradeOption。
+	Masquerade     json.RawMessage `json:"masquerade"`
+	BBRProfile     *string         `json:"bbr_profile"`
+	UpMbps         *int            `json:"up_mbps"`
+	DownMbps       *int            `json:"down_mbps"`
+	IgnoreClientBW *bool           `json:"ignore_client_bw"`
+	Flow           *string         `json:"flow"`
+	FallbackServer *string         `json:"fallback_server"`
+	FallbackPort   *int            `json:"fallback_port"`
 }
 
 // setNodeOptions 按指针字段改一个入站的可选参数：改配置 → sing-box check
@@ -980,22 +982,22 @@ func setNodeOptions(file string, opts nodeOptions) (*node, error) {
 		linkChanged = true // TUIC 链接带 congestion_control 参数
 	}
 
-	hy2Touched := opts.Masquerade != nil || opts.BBRProfile != nil ||
+	masqSet, masqSpec, err := parseMasqueradeOption(opts.Masquerade)
+	if err != nil {
+		return nil, err
+	}
+	hy2Touched := masqSet || opts.BBRProfile != nil ||
 		opts.UpMbps != nil || opts.DownMbps != nil || opts.IgnoreClientBW != nil
 	if hy2Touched && n.Kind != "hysteria2" {
 		return nil, fmt.Errorf("只有 Hysteria2 能改伪装站点 / bbr_profile / 带宽等参数")
 	}
-	if opts.Masquerade != nil {
-		masquerade := strings.TrimSpace(*opts.Masquerade)
-		if masquerade == "" {
-			// 清空恢复默认；但现有 masquerade 是对象形式（proxy/string/file，
-			// 面板建站只写字符串 URL）时界面读不出原值、传来的空值不代表
-			// 要清掉它，保留原样免得保存别的参数时被顺手覆盖。
-			if _, isString := ib["masquerade"].(string); isString || ib["masquerade"] == nil {
-				ib["masquerade"] = "https://bing.com"
-			}
+	if masqSet {
+		// 照 s-ui：关掉开关 = 从配置里删掉 masquerade 字段；打开按类型写
+		// 字符串或对象。存量值界面会回显，保存别的参数时原样传回，不会被清。
+		if masqSpec == nil {
+			delete(ib, "masquerade")
 		} else {
-			ib["masquerade"] = masquerade
+			ib["masquerade"] = masqSpec.inboundValue()
 		}
 	}
 	if opts.BBRProfile != nil {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,161 @@ type nodeUser struct {
 	Password string `json:"password,omitempty"`
 	Username string `json:"username,omitempty"`
 	Flow     string `json:"flow,omitempty"`
+}
+
+// masqueradeSpec 是 Hysteria2 伪装（masquerade）的面板表示，照 s-ui 的
+// 设计：默认关（nil，入站配置里不写 masquerade 字段）；打开后四种类型，
+// Type="" 是 Simple（配置里写裸字符串 URL），file/proxy/string 写对象
+// 形式。不跟证书域名联动、不校验填的内容与证书是否一致，用户填什么写什么。
+type masqueradeSpec struct {
+	Type        string              `json:"type"` // "" = Simple；file / proxy / string
+	URL         string              `json:"url,omitempty"`
+	Directory   string              `json:"directory,omitempty"`
+	RewriteHost bool                `json:"rewrite_host,omitempty"`
+	StatusCode  int                 `json:"status_code,omitempty"`
+	Content     string              `json:"content,omitempty"`
+	Headers     map[string][]string `json:"headers,omitempty"`
+}
+
+// UnmarshalJSON 接受两种传法：对象形式（新界面）和裸字符串 URL
+// （v1.7.11 的旧传法，按 Simple 处理）。
+func (m *masqueradeSpec) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		m.Type = ""
+		m.URL = strings.TrimSpace(s)
+		return nil
+	}
+	type alias masqueradeSpec
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	*m = masqueradeSpec(a)
+	m.Type = strings.TrimSpace(m.Type)
+	m.URL = strings.TrimSpace(m.URL)
+	m.Directory = strings.TrimSpace(m.Directory)
+	return nil
+}
+
+// validate 按 sing-box 核心的接受范围校验（字符串只认 file/http/https
+// 三种 scheme，对象只认 file/proxy/string 三种 type），免得写进配置
+// 后 sing-box check 才报错、错误信息还看不懂。
+func (m *masqueradeSpec) validate() error {
+	if m == nil {
+		return nil
+	}
+	switch m.Type {
+	case "":
+		if m.URL == "" {
+			return fmt.Errorf("伪装站点 URL 不能空（不想开伪装就关掉开关）")
+		}
+		u, err := url.Parse(m.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "file") {
+			return fmt.Errorf("伪装站点 URL 只支持 http://、https://、file://")
+		}
+	case "file":
+		if m.Directory == "" {
+			return fmt.Errorf("伪装站点目录不能空")
+		}
+	case "proxy":
+		u, err := url.Parse(m.URL)
+		if m.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("伪装反向代理目标要是 http:// 或 https:// 地址")
+		}
+	case "string":
+		if m.StatusCode != 0 && (m.StatusCode < 100 || m.StatusCode > 599) {
+			return fmt.Errorf("伪装固定响应状态码要在 100-599 之间")
+		}
+	default:
+		return fmt.Errorf("不支持的伪装类型 %q", m.Type)
+	}
+	return nil
+}
+
+// inboundValue 是写进 sing-box 入站配置的形态：Simple 写裸字符串，
+// 其余写对象（与 s-ui 写入形态一致，核心原样接受）。
+func (m *masqueradeSpec) inboundValue() any {
+	switch m.Type {
+	case "file":
+		return map[string]any{"type": "file", "directory": m.Directory}
+	case "proxy":
+		out := map[string]any{"type": "proxy", "url": m.URL}
+		if m.RewriteHost {
+			out["rewrite_host"] = true
+		}
+		return out
+	case "string":
+		out := map[string]any{"type": "string", "content": m.Content}
+		if m.StatusCode != 0 {
+			out["status_code"] = m.StatusCode
+		}
+		if len(m.Headers) > 0 {
+			out["headers"] = m.Headers
+		}
+		return out
+	default:
+		return m.URL
+	}
+}
+
+// parseMasqueradeValue 把入站配置里的 masquerade（字符串或对象）读回
+// 面板表示，界面按形态回显为已开启的对应类型。没有/空 = 未开启（nil）。
+func parseMasqueradeValue(v any) *masqueradeSpec {
+	switch t := v.(type) {
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil
+		}
+		return &masqueradeSpec{URL: strings.TrimSpace(t)}
+	case map[string]any:
+		m := &masqueradeSpec{
+			Type:        str(t["type"]),
+			URL:         str(t["url"]),
+			Directory:   str(t["directory"]),
+			RewriteHost: t["rewrite_host"] == true,
+			StatusCode:  num(t["status_code"]),
+			Content:     str(t["content"]),
+		}
+		if h := obj(t["headers"]); h != nil {
+			m.Headers = map[string][]string{}
+			for k, val := range h {
+				if vs := strList(val); len(vs) > 0 {
+					m.Headers[k] = vs
+				} else if s := str(val); s != "" {
+					m.Headers[k] = []string{s}
+				}
+			}
+			if len(m.Headers) == 0 {
+				m.Headers = nil
+			}
+		}
+		return m
+	}
+	return nil
+}
+
+// parseMasqueradeOption 解析 /api/nodes/options 的 masquerade 字段：
+// 没传 = 不动；null / 空字符串 = 关闭（删字段）；字符串 = Simple；
+// 对象 = 对应类型。返回 (是否传了, 规格或 nil=关闭, 错误)。
+func parseMasqueradeOption(raw json.RawMessage) (bool, *masqueradeSpec, error) {
+	if len(raw) == 0 {
+		return false, nil, nil
+	}
+	if string(raw) == "null" {
+		return true, nil, nil
+	}
+	var m masqueradeSpec
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return true, nil, fmt.Errorf("masquerade 格式不对")
+	}
+	if m.Type == "" && m.URL == "" {
+		return true, nil, nil // 旧传法空字符串 = 关闭
+	}
+	if err := m.validate(); err != nil {
+		return true, nil, err
+	}
+	return true, &m, nil
 }
 
 // node 是配置目录里的一个入站（脚本一个文件一条入站）。
@@ -60,14 +216,14 @@ type node struct {
 	SnellMode string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
 
 	// 协议可选参数（v1.7.11 放开编辑；没设时为零值，界面按默认值显示）
-	Congestion     string `json:"congestion,omitempty"`       // TUIC：cubic / new_reno / bbr
-	Masquerade     string `json:"masquerade,omitempty"`       // Hysteria2 伪装站点 URL
-	BBRProfile     string `json:"bbr_profile,omitempty"`      // Hysteria2：standard / aggressive / conservative
-	UpMbps         int    `json:"up_mbps,omitempty"`          // Hysteria2 上行带宽（0 = 不限）
-	DownMbps       int    `json:"down_mbps,omitempty"`        // Hysteria2 下行带宽（0 = 不限）
-	IgnoreClientBW bool   `json:"ignore_client_bw,omitempty"` // Hysteria2 忽略客户端带宽
-	FallbackServer string `json:"fallback_server,omitempty"`  // Trojan fallback 地址
-	FallbackPort   int    `json:"fallback_port,omitempty"`    // Trojan fallback 端口
+	Congestion     string          `json:"congestion,omitempty"`       // TUIC：cubic / new_reno / bbr
+	Masquerade     *masqueradeSpec `json:"masquerade,omitempty"`       // Hysteria2 伪装（默认关，nil = 未开启）
+	BBRProfile     string          `json:"bbr_profile,omitempty"`      // Hysteria2：standard / aggressive / conservative
+	UpMbps         int             `json:"up_mbps,omitempty"`          // Hysteria2 上行带宽（0 = 不限）
+	DownMbps       int             `json:"down_mbps,omitempty"`        // Hysteria2 下行带宽（0 = 不限）
+	IgnoreClientBW bool            `json:"ignore_client_bw,omitempty"` // Hysteria2 忽略客户端带宽
+	FallbackServer string          `json:"fallback_server,omitempty"`  // Trojan fallback 地址
+	FallbackPort   int             `json:"fallback_port,omitempty"`    // Trojan fallback 端口
 
 	// 证书绑定（节点入站管理“添加证书”用，见 nodes_cert.go）
 	CertDomain   string `json:"cert_domain"`   // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
@@ -331,9 +487,7 @@ func describeNode(file string, doc map[string]any) *node {
 	}
 	// 协议可选参数（v1.7.11）：界面编辑与链接生成都要读当前值。
 	n.Congestion = str(ib["congestion_control"])
-	if ms, ok := ib["masquerade"].(string); ok {
-		n.Masquerade = ms
-	}
+	n.Masquerade = parseMasqueradeValue(ib["masquerade"])
 	n.BBRProfile = str(ib["bbr_profile"])
 	n.UpMbps = num(ib["up_mbps"])
 	n.DownMbps = num(ib["down_mbps"])
@@ -761,15 +915,15 @@ type nodeCreateSpec struct {
 	Obfs       string `json:"obfs"` // Hysteria2 混淆：salamander / gecko，空 = 不开
 
 	// v1.7.11 放开的协议可选参数（空/零 = 用默认值，与存量行为一致）
-	Congestion     string `json:"congestion"`       // TUIC：cubic / new_reno / bbr，空 = bbr
-	Masquerade     string `json:"masquerade"`       // Hysteria2 伪装站点，空 = https://bing.com
-	BBRProfile     string `json:"bbr_profile"`      // Hysteria2：standard / aggressive / conservative，空 = standard
-	UpMbps         int    `json:"up_mbps"`          // Hysteria2 上行带宽 Mbps，0 = 不限
-	DownMbps       int    `json:"down_mbps"`        // Hysteria2 下行带宽 Mbps，0 = 不限
-	IgnoreClientBW bool   `json:"ignore_client_bw"` // Hysteria2 忽略客户端带宽
-	Flow           string `json:"flow"`             // VLESS TCP+TLS：xtls-rprx-vision，空 = 无
-	FallbackServer string `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
-	FallbackPort   int    `json:"fallback_port"`    // Trojan fallback 端口
+	Congestion     string          `json:"congestion"`       // TUIC：cubic / new_reno / bbr，空 = bbr
+	Masquerade     *masqueradeSpec `json:"masquerade"`       // Hysteria2 伪装，nil = 不开（不写字段）
+	BBRProfile     string          `json:"bbr_profile"`      // Hysteria2：standard / aggressive / conservative，空 = standard
+	UpMbps         int             `json:"up_mbps"`          // Hysteria2 上行带宽 Mbps，0 = 不限
+	DownMbps       int             `json:"down_mbps"`        // Hysteria2 下行带宽 Mbps，0 = 不限
+	IgnoreClientBW bool            `json:"ignore_client_bw"` // Hysteria2 忽略客户端带宽
+	Flow           string          `json:"flow"`             // VLESS TCP+TLS：xtls-rprx-vision，空 = 无
+	FallbackServer string          `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
+	FallbackPort   int             `json:"fallback_port"`    // Trojan fallback 端口
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -808,7 +962,7 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		return nil, nodeUser{}, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
 	}
 	if spec.Kind != "hysteria2" && (spec.Obfs != "" || spec.HopMin != 0 || spec.HopMax != 0 ||
-		spec.Masquerade != "" || spec.BBRProfile != "" || spec.UpMbps != 0 || spec.DownMbps != 0 || spec.IgnoreClientBW) {
+		spec.Masquerade != nil || spec.BBRProfile != "" || spec.UpMbps != 0 || spec.DownMbps != 0 || spec.IgnoreClientBW) {
 		return nil, nodeUser{}, fmt.Errorf("只有 Hysteria2 能开端口跳跃 / 混淆 / 伪装站点等参数")
 	}
 	if spec.Congestion != "" && spec.Kind != "tuic" {
@@ -938,8 +1092,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			ib["transport"] = map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
 		}
 	case "hysteria2":
-		// v1.7.11：伪装站点 / bbr_profile / 带宽 / 忽略客户端带宽可填，
-		// 不填与旧版写死值一致（standard / false / https://bing.com / 不限速）。
+		// v1.7.11：bbr_profile / 带宽 / 忽略客户端带宽可填，不填与旧版
+		// 写死值一致。伪装站点 v1.7.12 起照 s-ui：默认关，不填不写
+		// masquerade 字段（旧版默认写 https://bing.com 已去掉）。
 		bbrProfile := strings.TrimSpace(spec.BBRProfile)
 		if bbrProfile == "" {
 			bbrProfile = "standard"
@@ -949,16 +1104,17 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		default:
 			return nil, user, fmt.Errorf("不支持的 bbr_profile %q", bbrProfile)
 		}
-		masquerade := strings.TrimSpace(spec.Masquerade)
-		if masquerade == "" {
-			masquerade = "https://bing.com"
+		if err := spec.Masquerade.validate(); err != nil {
+			return nil, user, err
 		}
 		if spec.UpMbps < 0 || spec.DownMbps < 0 {
 			return nil, user, fmt.Errorf("带宽不能为负数")
 		}
 		ib["bbr_profile"] = bbrProfile
 		ib["ignore_client_bandwidth"] = spec.IgnoreClientBW
-		ib["masquerade"] = masquerade
+		if spec.Masquerade != nil {
+			ib["masquerade"] = spec.Masquerade.inboundValue()
+		}
 		if spec.UpMbps > 0 {
 			ib["up_mbps"] = spec.UpMbps
 		}

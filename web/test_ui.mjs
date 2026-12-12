@@ -168,9 +168,21 @@ assert(hy2Off.includes('value="salamander" selected'), 'hy2 未开混淆时默�
 assert(!hy2Sheet.includes('固定隧道'), 'hysteria2 没有固定隧道区块');
 // v1.7.11：HY2 参数区 / TUIC 拥塞 / VLESS flow / Trojan fallback 编辑区
 const hy2ParamsSheet = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], {
-  masquerade: 'https://example.org', bbr_profile: 'aggressive', up_mbps: 50, down_mbps: 100, ignore_client_bw: true,
+  masquerade: { type: '', url: 'https://example.org' }, bbr_profile: 'aggressive', up_mbps: 50, down_mbps: 100, ignore_client_bw: true,
 }), '{}');
-assert(hy2ParamsSheet.includes('id="nMasquerade"') && hy2ParamsSheet.includes('value="https://example.org"'), 'hy2 面板回显 masquerade');
+assert(hy2ParamsSheet.includes('id="nMasqOn" checked') && hy2ParamsSheet.includes('value="https://example.org"'), 'hy2 面板回显 masquerade（Simple 已开启）');
+// v1.7.12：masquerade 默认关；对象形态按类型回显
+const hy2MasqOff = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], { masquerade: undefined }), '{}');
+assert(hy2MasqOff.includes('id="nMasqOn">') && hy2MasqOff.includes('id="nMasqWrap" hidden'), 'hy2 masquerade 默认关、表单收起');
+const hy2MasqProxy = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], {
+  masquerade: { type: 'proxy', url: 'https://example.org', rewrite_host: true },
+}), '{}');
+assert(hy2MasqProxy.includes('value="proxy" selected') && hy2MasqProxy.includes('id="nMasqRewrite" checked'), 'hy2 masquerade proxy 形态回显');
+const hy2MasqString = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[1], {
+  masquerade: { type: 'string', status_code: 404, content: 'not found', headers: { 'Content-Type': ['text/plain'] } },
+}), '{}');
+assert(hy2MasqString.includes('value="string" selected') && hy2MasqString.includes('value="404"') &&
+  hy2MasqString.includes('not found') && hy2MasqString.includes('Content-Type: text/plain'), 'hy2 masquerade 固定响应形态回显');
 assert(hy2ParamsSheet.includes('value="aggressive" selected') && hy2ParamsSheet.includes('id="nHy2ParamsSave"'), 'hy2 面板回显 bbr_profile 并有保存按钮');
 assert(hy2ParamsSheet.includes('value="50"') && hy2ParamsSheet.includes('value="100"') && hy2ParamsSheet.includes('id="nIgnoreClientBW" checked'), 'hy2 面板回显带宽与忽略客户端带宽');
 const tuicNode = { file: 'tuic-1.json', kind: 'tuic', number: 1, tag: 'tuic-1', protocol: 'tuic', port: 23460,
@@ -609,6 +621,7 @@ el('#ncHopMin').value = '30000'; el('#ncHopMax').value = '30200';
 el('#ncObfs').value = 'salamander';
 await el('#ncGo').onclick();
 assert(lastCreateBody && lastCreateBody.hop_min === 30000 && lastCreateBody.hop_max === 30200 && lastCreateBody.obfs === 'salamander', 'hy2 跳跃区间与混淆进提交体');
+assert(lastCreateBody && !('masquerade' in lastCreateBody), 'hy2 masquerade 默认关，提交体不带 masquerade');
 lastCreateBody = null;
 el('#ncHopMax').value = '29000';
 await el('#ncGo').onclick();
@@ -684,13 +697,16 @@ ctx.updateComboTransport();
 el('#ncSecurity').value = 'tls';
 ctx.updateComboFields();
 el('#ncDomain').value = '';
-el('#ncMasquerade').value = 'https://example.org';
+el('#ncMasqOn').checked = true;
+el('#ncMasqType').value = '';
+el('#ncMasqURL').value = 'https://example.org';
 el('#ncBBRProfile').value = 'aggressive';
 el('#ncUpMbps').value = '50';
 el('#ncDownMbps').value = '100';
 el('#ncIgnoreClientBW').checked = true;
 await el('#ncGo').onclick();
-assert(lastCreateBody && lastCreateBody.masquerade === 'https://example.org' && lastCreateBody.bbr_profile === 'aggressive' &&
+assert(lastCreateBody && lastCreateBody.masquerade && lastCreateBody.masquerade.type === '' &&
+  lastCreateBody.masquerade.url === 'https://example.org' && lastCreateBody.bbr_profile === 'aggressive' &&
   lastCreateBody.up_mbps === 50 && lastCreateBody.down_mbps === 100 && lastCreateBody.ignore_client_bw === true, 'HY2 新参数进提交体');
 el('#ncIgnoreClientBW').checked = false;
 // VLESS flow 只在 TCP+TLS 显示并进提交体
@@ -2827,7 +2843,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const boxHTML = webGo.slice(webGo.indexOf('<div class="modal" id="srvbox">'), webGo.indexOf('<div class="modal" id="srvadd">'));
   assert(boxHTML.includes('id="srvAddOpen"') && boxHTML.includes('添加 VPS') && !boxHTML.includes('id="srvConn"'), 'VPS 页是「添加 VPS」按钮，表单在弹窗里');
   assert(webGo.includes('id="srvadd"') && webGo.includes('id="srvConn"') && webGo.includes('id="srvName"'), '添加弹窗有名称和连接串');
-  assert(webGo.includes('install.sh) --agent') && webGo.includes('data-copy="srvCmdInstall"'), '添加弹窗给子机安装命令并可复制');
+  assert(webGo.includes('install.sh) --agent') && webGo.includes('data-copy-id="srvCmdInstall"'), '添加弹窗给子机安装命令并可复制');
   assert(webGo.includes('id="srvedit"') && webGo.includes('id="seHost"') && webGo.includes('id="sePort"') && webGo.includes('id="seRepair"'), '修改弹窗：名称、地址、端口、更新连接串');
   // 卡片：服务状态、资源
   const info = {hostname: 'tyo', version: 'v1.7.1', cpu: 12.5, cores: 2, mem_used: 512 * 1048576, mem_total: 2048 * 1048576,
@@ -3026,4 +3042,39 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(tb.server === 'ab12' && tb.passkey.response.signature === 'BA' && !tb.password, '票据请求带断言、不带口令');
   assert(el('#toast').textContent === '通行密钥验证失败' && el('#taPk').disabled === false, '失败提示、按钮恢复');
   ctx.fetch = realFetch;
+}
+
+// ---- v1.7.12：按钮反馈（withBusy / postJSON 网络错误）+ masqRead 四种形态 ----
+{
+  const btn = el('#busyTestBtn');
+  btn.textContent = '保存参数'; btn.disabled = false; btn.isConnected = true;
+  let during = '';
+  await ctx.withBusy(btn, async () => { during = btn.textContent + '/' + btn.disabled; });
+  assert(during === '处理中…/true' && btn.textContent === '保存参数' && btn.disabled === false,
+    'withBusy 请求期间禁用改文案、结束后恢复');
+  let threw = false;
+  try{ await ctx.withBusy(btn, async () => { throw new Error('boom'); }); }catch(e){ threw = true; }
+  assert(threw && btn.disabled === false && btn.textContent === '保存参数', 'withBusy 抛错也恢复按钮');
+
+  const savedFetch = ctx.fetch;
+  ctx.fetch = async () => { throw new Error('network down'); };
+  const d = await ctx.postJSON('/api/nodes/options', {file: 'hysteria2-1.json'});
+  assert(d.error && d.error.includes('网络错误'), 'postJSON 网络异常返回 {error} 不抛错（调用方 toast 有反馈）');
+  ctx.fetch = savedFetch;
+
+  el('#nMasqOn').checked = false;
+  assert(ctx.masqRead('n').spec === null, 'masqRead 关 = null（关闭删字段）');
+  el('#nMasqOn').checked = true;
+  el('#nMasqType').value = 'file'; el('#nMasqDir').value = '/var/www';
+  assert(ctx.masqRead('n').spec.directory === '/var/www', 'masqRead 文件目录形态');
+  el('#nMasqType').value = 'proxy'; el('#nMasqURL').value = 'https://example.org'; el('#nMasqRewrite').checked = true;
+  const mp = ctx.masqRead('n').spec;
+  assert(mp.type === 'proxy' && mp.rewrite_host === true, 'masqRead 反向代理形态');
+  el('#nMasqType').value = 'string'; el('#nMasqStatus').value = '404';
+  el('#nMasqContent').value = 'not found'; el('#nMasqHeaders').value = 'Content-Type: text/plain\nX-A: 1\nX-A: 2';
+  const ms = ctx.masqRead('n').spec;
+  assert(ms.status_code === 404 && ms.headers['X-A'].length === 2, 'masqRead 固定响应形态（Headers 多值）');
+  el('#nMasqHeaders').value = '没有冒号的一行';
+  assert(ctx.masqRead('n').ok === false, 'masqRead Headers 格式错时报错不提交');
+  el('#nMasqOn').checked = false;
 }
