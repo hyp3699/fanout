@@ -1,4 +1,4 @@
-xterm.js 5.5.0 (@xterm/xterm) 与 @xterm/addon-fit 0.10.0，原样取自 npm，去掉了 sourceMappingURL。
+xterm.js 6.0.0 (@xterm/xterm) 与 @xterm/addon-fit 0.11.0（同 CloudSSH），原样取自 npm，去掉了 sourceMappingURL。
 
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)

@@ -1148,7 +1148,7 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
-<div class="modal" id="linkbox">
+<div class="modal tbox" id="linkbox">
   <div class="sheet">
     <div class="head">
       <h2 id="lktitle">分享链接</h2>
@@ -1160,7 +1160,7 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="body" id="lkbody"></div>
   </div>
 </div>
-<div class="modal" id="logbox">
+<div class="modal tbox" id="logbox">
   <div class="sheet">
     <div class="head">
       <h2 id="logtitle">详情</h2>

@@ -1201,9 +1201,9 @@ assert(css.includes('#confirmbox.compact .sheet'), '删除确认框有 compact �
   const compactRule = css.slice(css.indexOf('#confirmbox.compact .sheet'));
   assert(compactRule.slice(0, compactRule.indexOf('}')).includes('340px'), '删除确认框 compact 版宽度不超过 340px');
 }
-assert(css.includes('#logbox .sheet'), '链接弹窗有独立的尺寸样式');
+assert(css.includes('.tbox .sheet'), '链接 / 配置弹窗共用 .tbox 尺寸样式');
 {
-  const logRule = css.slice(css.indexOf('#logbox .sheet'));
+  const logRule = css.slice(css.indexOf('.tbox .sheet'));
   assert(logRule.slice(0, logRule.indexOf('}')).includes('480px'), '链接弹窗宽度不超过 480px');
   assert(logRule.slice(0, logRule.indexOf('}')).includes('max-height:72vh'), '链接弹窗高度受限、内容内部滚动');
 }
@@ -1223,9 +1223,12 @@ assert(adminCss.includes('#confirmbox .sheet .body'), '确认框 body 不再拉�
   const b = adminCss.slice(adminCss.indexOf('#confirmbox .sheet .body'));
   assert(b.slice(0, b.indexOf('}')).includes('flex:none'), '确认框 body 不 flex 拉伸，框高由内容决定（比原来矮约 75%）');
 }
-assert(adminCss.includes('#logbox.modal'), '链接/配置弹窗在手机端恢复居中（modal 居中规则）');
+assert(adminCss.includes('.tbox.modal'), '链接/配置弹窗在手机端恢复居中（modal 居中规则）');
 {
-  const m = adminCss.slice(adminCss.indexOf('#logbox.modal'));
+  const webGoT = fs.readFileSync('web.go', 'utf8');
+  assert(webGoT.includes('<div class="modal tbox" id="linkbox">') && webGoT.includes('<div class="modal tbox" id="logbox">'), 'v1.7.16：入站「链接」弹窗与「配置」弹窗同一个 .tbox（手机上不再满屏）');
+  assert(/\.tbox \.sheet \.body\{flex:1;min-height:0\}/.test(adminCss), '链接弹窗内容多时在框内滚动');
+  const m = adminCss.slice(adminCss.indexOf('.tbox.modal'));
   assert(m.slice(0, m.indexOf('}')).includes('justify-content:center'), '链接/配置弹窗 modal 水平+垂直居中');
 }
 // ---- v1.5.26：三个更新弹窗改小居中，只动 updbox ----
@@ -2259,10 +2262,18 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(ctx.termKeySeq('left', true, 'ctrl') === '\x1b[1;5D' && ctx.termKeySeq('right', false, 'alt') === '\x1b[1;3C', 'Ctrl / Alt + 方向');
   assert(ctx.termKeySeq('pgup', false, 'ctrl') === '\x1b[5;5~', 'Ctrl + PgUp');
   assert(ctx.termKeySeq('escape', false, null) === '\x1b' && ctx.termKeySeq('escape', false, 'alt') === '\x1b\x1b' && ctx.termKeySeq('tab', false, null) === '\t', 'Esc / Tab');
-  assert(ctx.termApplyMod('c', 'ctrl') === '\x03' && ctx.termApplyMod('D', 'ctrl') === '\x04' && ctx.termApplyMod('[', 'ctrl') === '\x1b', 'Ctrl + 字母');
-  assert(ctx.termApplyMod(' ', 'ctrl') === '\x00' && ctx.termApplyMod('_', 'ctrl') === '\x1f' && ctx.termApplyMod('/', 'ctrl') === '\x1f' && ctx.termApplyMod('|', 'ctrl') === '|', 'Ctrl + 空格 / 符号（v1.7.8 起 Ctrl+/ = ^_，同 xterm）');
-  assert(ctx.termApplyMod('b', 'alt') === '\x1bb', 'Alt 加 ESC 前缀');
-  assert(ctx.termIsReport('\x1b[I') && ctx.termIsReport('\x1b[<0;1;1M') && !ctx.termIsReport('\x1b[A'), '识别焦点 / 鼠标上报');
+  const AM = (d, m) => ctx.termApplyMod(d, m).data;
+  assert(AM('c', 'ctrl') === '\x03' && AM('D', 'ctrl') === '\x04' && AM('[', 'ctrl') === '\x1b', 'Ctrl + 字母');
+  assert(AM(' ', 'ctrl') === '\x00' && AM('_', 'ctrl') === '\x1f' && AM('/', 'ctrl') === '/' && AM('?', 'ctrl') === '\x7f' && AM('|', 'ctrl') === '|', 'Ctrl + 空格 / 符号（同 CloudSSH：/ 原样，? = DEL）');
+  assert(AM('b', 'alt') === '\x1bb' && AM('ls', 'alt') === '\x1bls', 'Alt 加 ESC 前缀');
+  const cw = ctx.termApplyMod('hello', 'ctrl'), cn = ctx.termApplyMod('c', null);
+  assert(cw.data === 'hello' && cw.consumed === true && cn.data === 'c' && cn.consumed === false, '同 CloudSSH：Ctrl 锁着来整段词原样发但用掉锁定；没锁不改');
+  assert(ctx.termIsReport('\x1b[I') && ctx.termIsReport('\x1b[O') && !ctx.termIsReport('\x1b[<0;1;1M') && !ctx.termIsReport('\x1b[A'), '只认焦点上报（同 CloudSSH）');
+  assert(ctx.termTaDiff('ab', 'ab，') === '，' && ctx.termTaDiff('abc', 'abx') === '\x7fx' && ctx.termTaDiff('a', 'a') === '', 'iOS keyup 兜底的 textarea 差异（同 CloudSSH diffTextareaInput）');
+  assert(ctx.termIsIOS({userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', maxTouchPoints: 5}) &&
+    ctx.termIsIOS({userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5}) &&
+    !ctx.termIsIOS({userAgent: 'Mozilla/5.0 (Linux; Android 14; 23127PN0CC)', platform: 'Linux armv8l', maxTouchPoints: 5}) &&
+    !ctx.termIsIOS({userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0}), '识别 iOS / iPadOS（同 CloudSSH isIOSLike），安卓不算');
 
   // 连上终端后按键
   await ctx.openTerm('tkb', '东京');
@@ -2416,7 +2427,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
     focus() { this.focused++; }
     blur() { this.blurred++; }
     onData(fn) { this.dataFn = fn; }
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(fn) { this.keyFn = fn; }
     hasSelection() { return !!this.sel; }
     getSelection() { return this.sel; }
     clearSelection() { this.sel = ''; }
@@ -2535,11 +2546,11 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(wheels.length === 2 && wheels.every(w => w.type === 'wheel' && w.deltaY === -1 && w.deltaMode === 1 && w.clientX === 30 && w.bubbles), '鼠标模式：每行发一次滚轮事件给 xterm（由它编码上报）');
   term.modes.mouseTrackingMode = 'none'; term.buffer.active.type = 'normal';
 
-  // ---- 快捷键栏逐键：一次点按 = 一次发送（pointerdown + click 去重）----
-  const tap = (k, dup) => { ctx.termBarDown(k); ctx.termBarClick(k); if (dup) ctx.termBarClick(k); };
+  // ---- 快捷键栏逐键（同 CloudSSH：click 处理，发完 / 切换修饰键后聚焦终端）----
+  const tap = (k) => ctx.termPress(k);
   const seqs = {
     escape: ['\x1b', '\x1b', '\x1b', '\x1b\x1b'],
-    tab: ['\t', '\t', '\t', '\x1b\t'],
+    tab: ['\t', '\t', '\t', '\t'],
     left: ['\x1b[D', '\x1bOD', '\x1b[1;5D', '\x1b[1;3D'],
     up: ['\x1b[A', '\x1bOA', '\x1b[1;5A', '\x1b[1;3A'],
     down: ['\x1b[B', '\x1bOB', '\x1b[1;5B', '\x1b[1;3B'],
@@ -2548,7 +2559,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
     end: ['\x1b[F', '\x1bOF', '\x1b[1;5F', '\x1b[1;3F'],
     pgup: ['\x1b[5~', '\x1b[5~', '\x1b[5;5~', '\x1b[5;3~'],
     pgdn: ['\x1b[6~', '\x1b[6~', '\x1b[6;5~', '\x1b[6;3~'],
-    '/': ['/', '/', '\x1f', '\x1b/'],
+    '/': ['/', '/', '/', '\x1b/'],
     '-': ['-', '-', '-', '\x1b-'],
     '_': ['_', '_', '\x1f', '\x1b_'],
     '|': ['|', '|', '|', '\x1b|'],
@@ -2557,7 +2568,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const show = (x) => JSON.stringify(x);
   for (const k of Object.keys(seqs)) {
     const [plain, app, ctrl, alt] = seqs[k];
-    const b0 = term.blurred, f0 = term.focused;
+    const b0 = term.blurred;
     term.modes.applicationCursorKeysMode = false;
     let n = ws.sent.length; tap(k, true);
     const ok1 = ws.sent.length === n + 1 && last() === plain;
@@ -2569,18 +2580,22 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
     const ok3 = ws.sent.length === n + 1 && last() === ctrl && s.mod === null;
     tap('alt'); n = ws.sent.length; tap(k, true);
     const ok4 = ws.sent.length === n + 1 && last() === alt && s.mod === null;
-    assert(ok1 && ok2 && ok3 && ok4 && term.blurred === b0 && term.focused === f0,
-      '快捷键 ' + k + '：普通 ' + show(plain) + ' / DECCKM ' + show(app) + ' / Ctrl ' + show(ctrl) + ' / Alt ' + show(alt) + '，每次点按只发一次，不动焦点');
+    assert(ok1 && ok2 && ok3 && ok4 && term.blurred === b0,
+      '快捷键 ' + k + '：普通 ' + show(plain) + ' / DECCKM ' + show(app) + ' / Ctrl ' + show(ctrl) + ' / Alt ' + show(alt));
   }
 
-  // Ctrl / Alt：第二下取消；同一下的重复 click 不会把它又关掉
-  tap('ctrl', true);
-  assert(s.mod === 'ctrl' && el('#termKeys').innerHTML.includes('data-tk="ctrl"'), 'Ctrl：点一下锁定（同一下重复 click 不抵消）');
-  tap('ctrl', true);
+  // Ctrl / Alt：第二下取消；切换后聚焦终端（同 CloudSSH terminal.focus()）
+  let f0 = term.focused;
+  tap('ctrl');
+  assert(s.mod === 'ctrl' && term.focused === f0 + 1 && el('#termKeys').innerHTML.includes('data-tk="ctrl"'), 'Ctrl：点一下锁定，焦点还给终端');
+  f0 = term.focused; tap('up');
+  assert(term.focused === f0 + 1, '功能键发完也聚焦终端（同 CloudSSH sendInput）');
+  tap('ctrl');
+  tap('ctrl');
   assert(s.mod === null, 'Ctrl：再点一下取消');
-  tap('alt', true);
+  tap('alt');
   assert(s.mod === 'alt', 'Alt：点一下锁定');
-  tap('alt', true);
+  tap('alt');
   assert(s.mod === null, 'Alt：再点一下取消');
   tap('ctrl'); tap('alt');
   assert(s.mod === 'alt', 'Ctrl 锁着点 Alt：换成 Alt');
@@ -2598,7 +2613,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const css = fs.readFileSync('web/admin.css', 'utf8');
   assert(/\.termkeys button:hover:not\(:disabled\),\.termkeys button:focus\{border-color:var\(--line\)\}/.test(css), '手机上 hover / focus 粘滞不再像「亮着」');
 
-  // 文档级监听：pointerdown / mousedown 拦默认（不抢焦点、不收键盘），click 去重
+  // 文档级监听：同 CloudSSH，不拦 pointerdown / mousedown（按钮照常拿焦点），只在 click 里处理
   const fire = (type, k) => {
     const btn = {dataset: {tk: k}};
     const e2 = {type, target: {closest: (q) => q === '[data-tk]' ? btn : null}, prevented: false};
@@ -2606,28 +2621,24 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
     docListeners.filter(x => x[0] === type).forEach(x => x[1](e2));
     return e2;
   };
-  assert(docListeners.some(x => x[0] === 'pointerdown') && docListeners.some(x => x[0] === 'mousedown'), '监听 pointerdown 和 mousedown');
+  assert(!docListeners.some(x => x[0] === 'pointerdown' || x[0] === 'mousedown'), '不监听 pointerdown / mousedown（不阻止按钮拿焦点）');
   let n0 = ws.sent.length;
-  const pd = fire('pointerdown', 'up'), md = fire('mousedown', 'up');
-  fire('click', 'up'); fire('click', 'up');
-  assert(pd.prevented && md.prevented && ws.sent.length === n0 + 1 && last() === '\x1b[A', '真实事件链：pointerdown/mousedown 被拦（焦点不动），两次 click 只发一次 ↑');
-  fire('pointerdown', 'ctrl'); fire('click', 'ctrl'); fire('click', 'ctrl');
-  assert(s.mod === 'ctrl', '真实事件链：Ctrl 锁定');
-  fire('pointerdown', 'ctrl'); fire('click', 'ctrl');
-  assert(s.mod === null, '真实事件链：再点 Ctrl 取消');
-  n0 = ws.sent.length;
-  fire('click', 'down');
-  assert(ws.sent.length === n0 + 1 && last() === '\x1b[B', '没有 pointerdown 的 click（键盘 / 无障碍）也照常生效');
+  const ck = fire('click', 'up');
+  assert(!ck.prevented && ws.sent.length === n0 + 1 && last() === '\x1b[A', 'click 发 ↑');
+  fire('click', 'ctrl');
+  assert(s.mod === 'ctrl', 'click：Ctrl 锁定');
+  fire('click', 'ctrl');
+  assert(s.mod === null, 'click：再点 Ctrl 取消');
 
   // 复制 / 粘贴 / 收起键盘
   const b1 = term.blurred;
   el('#termCopy').hidden = true; term.sel = '';
-  tap('copy', true); await flush(2);
+  tap('copy'); await flush(2);
   assert(el('#termCopy').hidden === false && term.blurred === b1 + 1, '复制：没选区打开纯文本视图（先收键盘，好长按选）');
   ctx.termCloseCopy();
   const realNav = ctx.navigator;
   ctx.navigator = {clipboard: {readText: async () => 'df -h'}};
-  tap('ctrl'); tap('paste', true); await flush(3);
+  tap('ctrl'); tap('paste'); await flush(3);
   assert(term.pasted.filter(x => x === 'df -h').length === 1 && last() === 'df -h' && s.mod === null, '粘贴：只粘一次，不被 Ctrl 改写，锁定清掉');
   ctx.navigator = {};
   tap('paste'); await flush(3);
@@ -2636,8 +2647,8 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(el('#termPaste').hidden === true && term.focused === f1 + 1, '粘贴框取消：焦点回终端');
   ctx.navigator = realNav;
   const b2 = term.blurred;
-  tap('hide', true);
-  assert(term.blurred === b2 + 1, '收起键盘：只这一个键会让终端失焦');
+  tap('hide');
+  assert(term.blurred === b2 + 1, '收起键盘：让终端失焦');
 
   // 键盘弹起 / 收起都能用
   win.visualViewport = {height: 420, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {}};
@@ -2658,8 +2669,8 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   tap('ctrl'); term.dataFn('C');
   assert(last() === '\x03', '输入法自动大写 C 也是 ^C');
   tap('ctrl'); term.dataFn('hello');
-  assert(last() === 'hello' && s.mod === 'ctrl', '输入法一次交出整段词：原样发，不吃掉锁定');
-  term.dataFn('\x1b[I');
+  assert(last() === 'hello' && s.mod === null, '输入法一次交出整段词：原样发，锁定用掉（同 CloudSSH）');
+  tap('ctrl'); term.dataFn('\x1b[I');
   assert(s.mod === 'ctrl', '焦点上报不吃掉锁定');
   term.dataFn('d');
   assert(last() === '\x04' && s.mod === null, '之后的单字照样 Ctrl（^D）');
@@ -2668,14 +2679,45 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   tap('alt'); term.dataFn('\x7f');
   assert(last() === '\x1b\x7f', 'Alt + 退格 → ESC DEL（删词）');
 
-  // ---- v1.7.15：照 CloudSSH，只改写 xterm 交出的数据，不碰输入法事件和 textarea ----
-  assert(!term.taL.beforeinput && !term.taL.compositionstart && !term.taL.compositionend && !term.taL.keydown, '不在隐藏 textarea 上挂 beforeinput / composition / keydown');
-  assert(term.taA.autocomplete === 'off' && term.taA.autocorrect === 'off' && term.taA.autocapitalize === 'off' && term.taA.spellcheck === 'false' && term.taA.enterkeyhint === 'enter', '隐藏 textarea 关掉自动纠错 / 补全 / 大写 / 拼写检查（同 CloudSSH）');
+  // ---- v1.7.16：输入法处理逐行照搬 CloudSSH ----
+  assert(!term.taL.beforeinput && !term.taL.input && term.taL.compositionstart && term.taL.compositionend && term.taL.blur, '隐藏 textarea 只挂 compositionstart / compositionend / blur（同 CloudSSH）');
+  assert(!term.taL.keydown && !term.taL.keyup, '非 iOS 不挂 229 keyup 兜底');
+  assert(term.taA.autocomplete === 'off' && term.taA.autocorrect === 'off' && term.taA.autocapitalize === 'off' && term.taA.enterkeyhint === 'enter', '隐藏 textarea 关掉自动纠错 / 补全 / 大写（同 CloudSSH）');
   term.textarea.value = 'xc';
   tap('ctrl'); term.dataFn('c');
   assert(last() === '\x03' && term.textarea.value === 'xc', 'Ctrl 用掉后不改 textarea 的值');
+  // 回车确认候选：组字中 / keyCode 229 的那一轮回车交给输入法，不发 \r
+  const kd = (o) => term.keyFn(Object.assign({key: 'Enter', type: 'keydown', keyCode: 13, isComposing: false}, o));
+  term.taL.compositionstart();
+  assert(kd({}) === false && kd({type: 'keyup'}) === false, '组字中按回车：交给输入法定稿');
+  term.taL.compositionend();
+  assert(kd({keyCode: 229}) === false && kd({type: 'keyup'}) === false, 'keydown 229 的回车：这一轮都交给输入法（keyup 时已不在组字也一样）');
+  assert(kd({}) === true && kd({type: 'keyup'}) === true, '普通回车照常交给终端');
+  term.taL.compositionstart(); term.taL.blur();
+  assert(kd({}) === true, '失焦清掉组字状态');
+  kd({type: 'keyup'});
   const termSrc = fs.readFileSync('web/term.js', 'utf8');
   assert(!/beforeinput|preventDefault\(\)[^\n]*input|textarea\.value\s*=|\.value = ''/.test(termSrc.slice(termSrc.indexOf('function termInput'), termSrc.indexOf('function termSetMod'))), '输入出口里不取消输入、不写 textarea');
+  // iOS：keydown 229 记下 textarea，keyup 后 xterm 没交出数据就补发差异
+  {
+    const L = {}; const ta = {value: '你好', addEventListener: (t, fn) => { L[t] = fn; }, removeEventListener: (t) => { delete L[t]; }, setAttribute() {}};
+    const sent = []; const st = {term: {textarea: ta, focus() {}}, ws: {readyState: 1, send: (b) => sent.push(new TextDecoder().decode(b))}, enc: new TextEncoder(), mod: null, imeBase: null, imeHandled: false, imeTimer: 0};
+    ctx.termImeBind(st, true, true);
+    assert(L.keydown && L.keyup, 'iOS 挂 229 keydown / keyup 兜底');
+    L.keydown({keyCode: 229, isComposing: false}); ta.value = '你好，'; L.keyup({keyCode: 0, isComposing: false});
+    await new Promise(r => setTimeout(r, 5));
+    assert(sent.join('') === '，', 'iOS：xterm 没交出的标点在 keyup 后补发');
+    sent.length = 0;
+    L.keydown({keyCode: 229, isComposing: false}); ta.value = '你好， '; ctx.termInput(st, ' '); L.keyup({keyCode: 32, isComposing: false});
+    await new Promise(r => setTimeout(r, 5));
+    assert(sent.join('') === ' ', 'iOS：xterm 自己交出了就不补发');
+    sent.length = 0;
+    L.compositionstart(); L.keydown({keyCode: 229, isComposing: true}); ta.value += 'n'; L.keyup({keyCode: 229, isComposing: true});
+    await new Promise(r => setTimeout(r, 5));
+    assert(sent.length === 0, 'iOS：组字中的拼音不补发');
+    ctx.termImeBind(st, false, true);
+    assert(!L.keydown && !L.compositionstart, 'iOS 监听解绑');
+  }
 
   // ==== v1.7.9 ====
   // ---- 触摸从有字的行开始：span 被 xterm 重绘换掉后，事件只派发给游离的 span ----
@@ -3120,12 +3162,12 @@ function mk(){
   const box = document.createElement('div'); document.body.appendChild(box);
   const term = new Terminal({cols: 80, rows: 8}); term.open(box);
   const sent = [];
-  const s = {term, enc: new TextEncoder(), ws: {readyState: 1, send: b => sent.push(new TextDecoder().decode(b))}, mod: null};
-  termSess = s; term.onData(d => termInput(s, d)); termImeBind(s, true); term.focus();
+  const s = {term, enc: new TextEncoder(), ws: {readyState: 1, send: b => sent.push(new TextDecoder().decode(b))}, mod: null, imeBase: null, imeHandled: false, imeTimer: 0};
+  termSess = s; term.onData(d => termInput(s, d)); term.attachCustomKeyEventHandler(e => termKeyEvent(s, e)); termImeBind(s, true); term.focus();
   return {term, s, sent, ta: term.textarea};
 }
-function key(ta, type, k, code){
-  const e = new KeyboardEvent(type, {key: k, bubbles: true, cancelable: true});
+function key(ta, type, k, code, comp){
+  const e = new KeyboardEvent(type, {key: k, bubbles: true, cancelable: true, isComposing: !!comp});
   Object.defineProperty(e, 'keyCode', {get: () => code}); Object.defineProperty(e, 'which', {get: () => code});
   return ta.dispatchEvent(e);
 }
@@ -3173,7 +3215,7 @@ async function run(name, want, fn){
   await run('Gboard 直接提交 c（beforeinput 可取消）', ['\x03'], async ({ta}) => { K(ta); commit(ta, 'c', true); U(ta); });
   await run('直接提交 c（beforeinput 不可取消）', ['\x03'], async ({ta}) => { K(ta); commit(ta, 'c', false); U(ta); });
   await run('组字 c 后立刻定稿', ['\x03'], async ({ta}) => { K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); cEnd(ta, 'c'); });
-  await run('组字 c，2 秒后接着打 l 再定稿 "cl"：整段词原样发、不吃锁定', ['cl'], async (t0) => { const ta = t0.ta;
+  await run('组字 c，2 秒后接着打 l 再定稿 "cl"：整段词原样发（同 CloudSSH 用掉锁定）', ['cl'], async (t0) => { const ta = t0.ta;
     K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(2000);
     K(ta); cUpd(ta, 'cl'); U(ta); K(ta); cEnd(ta, 'cl'); U(ta); await sleep(30); t0.s.mod = null; termSyncMods(); });
   await run('组字 c 后按回车（keydown 13）', ['\x03', '\r'], async ({ta}) => {
@@ -3205,6 +3247,32 @@ async function run(name, want, fn){
     K(ta); U(ta); await sleep(20); commit(ta, 'c', false); });
   await run('搜狗：组字 c 后删掉再按普通字插回 c', ['\x03'], async ({ta}) => {
     K(ta); cStart(ta); cUpd(ta, 'c'); cUpd(ta, ''); cEnd(ta, ''); commit(ta, 'c', false); U(ta); });
+  // ---- v1.7.16：搜狗把 c 一直留在组字里，按回车才定稿（同 CloudSSH：这一轮回车只给输入法，不发 \r）----
+  await run('搜狗：组字 c 不定稿，回车（keydown 229）才定稿', ['\x03'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(1500);
+    key(ta, 'keydown', 'Enter', 229, true); cEnd(ta, 'c'); key(ta, 'keyup', 'Enter', 13); });
+  await run('搜狗：组字 c 不定稿，回车（keydown 13 + isComposing）才定稿', ['\x03'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(800);
+    key(ta, 'keydown', 'Enter', 13, true); key(ta, 'keypress', 'Enter', 13, true); cEnd(ta, 'c'); key(ta, 'keyup', 'Enter', 13); });
+  await run('搜狗：回车定稿后，下一下回车照常发 \\r', ['\x03', '\r'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(300);
+    key(ta, 'keydown', 'Enter', 229, true); cEnd(ta, 'c'); key(ta, 'keyup', 'Enter', 13); await sleep(30);
+    key(ta, 'keydown', 'Enter', 13); key(ta, 'keypress', 'Enter', 13); key(ta, 'keyup', 'Enter', 13); });
+  await run('锁着 Ctrl 打出整段词：原样发、锁定用掉', ['ls'], async ({ta}) => { K(ta); commit(ta, 'ls', true); U(ta); });
+  // ---- 快捷键栏：按钮拿焦点（输入框失焦、输入法收尾），click 后焦点回终端 ----
+  {
+    const t = mk(); const bar = document.createElement('div'); bar.id = 'termKeys'; bar.innerHTML = termBarHTML(); document.body.appendChild(bar);
+    let blurred = 0; t.ta.addEventListener('blur', () => blurred++);
+    const btn = bar.querySelector('[data-tk="ctrl"]');
+    btn.focus(); btn.click();
+    const back = document.activeElement === t.ta, lit = btn.getAttribute('aria-pressed') === 'true';
+    K(t.ta); commit(t.ta, 'c', true); U(t.ta); await sleep(30);
+    out.push({name: '快捷键栏 Ctrl：按钮拿焦点后回到终端，再打 c → ^C', ok: blurred === 1 && back && lit && show(t.sent.filter(x => x !== '\x1b[I' && x !== '\x1b[O')) === show(['\x03']),
+      got: 'blur=' + blurred + ' back=' + back + ' lit=' + lit + ' ' + show(t.sent), want: 'blur=1 back=true lit=true ["\\u0003"]'});
+    const up = bar.querySelector('[data-tk="up"]'); up.focus(); up.click();
+    out.push({name: '快捷键栏 ↑：发送后焦点回到终端', ok: document.activeElement === t.ta && t.sent[t.sent.length - 1] === '\x1b[A', got: show(t.sent), want: '... "\\u001b[A"'});
+    termImeBind(t.s, false); t.term.dispose(); bar.remove();
+  }
   document.body.setAttribute('data-out', JSON.stringify(out));
   document.title = 'done';
 })();
@@ -3213,7 +3281,7 @@ async function run(name, want, fn){
     const inline = (src) => src.replace(/<\/script/gi, '<\\/script');
     const html = '<!doctype html><html><head><meta charset="utf-8"><style>' + fs.readFileSync('web/vendor/xterm.css', 'utf8') + '</style></head><body>' +
       '<script>' + inline(fs.readFileSync(process.env.XTERM_JS || 'web/vendor/xterm.js', 'utf8')) + '</script>' +
-      '<script>function termViewportLater(){}</script>' +
+      '<script>function termViewportLater(){}function esc(x){return String(x).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",\'"\':"&quot;"})[c]);}</script>' +
       '<script>' + inline(fs.readFileSync(process.env.TERM_JS || 'web/term.js', 'utf8')) + '</script>' +
       '<script>' + harness + '</script></body></html>';
     const page = path.join(dir, 'ime.html');

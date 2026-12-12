@@ -161,6 +161,22 @@ function termForget(){
 
 function termHidden(){ return typeof document !== 'undefined' && !!document.hidden; }
 
+// xterm 的自定义按键处理：输入法回车（同 CloudSSH）+ 电脑上 Ctrl+Shift+C 复制选区（Ctrl+C 仍是中断）
+function termKeyEvent(s, e){
+  if(e.key === 'Enter'){
+    // 同 CloudSSH：输入法用回车确认候选时，这一轮回车（keydown→keyup）交给浏览器，不发 \r
+    if(e.type === 'keydown') s.imeConfirmEnter = !!(s.imeComposing || e.isComposing || e.keyCode === 229);
+    const confirming = s.imeConfirmEnter || s.imeComposing || e.isComposing;
+    if(e.type === 'keyup') s.imeConfirmEnter = false;
+    if(confirming) return false;
+  }
+  if(e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'C' || e.key === 'c' || e.code === 'KeyC')){
+    if(e.type === 'keydown'){ e.preventDefault && e.preventDefault(); termCopySel(s); }
+    return false;
+  }
+  return true;
+}
+
 async function openTerm(ticket, name, resume){
   try{ await termLoadLib(); }catch(e){ return toast('终端组件加载失败', true); }
   termClose();
@@ -179,20 +195,15 @@ async function openTerm(ticket, name, resume){
   const enc = new TextEncoder();
   const s = termSess = {term, fit, enc, ws: null, name, server: termTarget, token: (resume && resume.token) || '',
     closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0,
-    touch: null, fling: null, flingRaf: 0, vvDirty: false};
+    touch: null, fling: null, flingRaf: 0, vvDirty: false,
+    imeComposing: false, imeConfirmEnter: false, imeBase: null, imeHandled: false, imeTimer: 0, wheeling: false};
   // 刷新页面后接回：只试几次
   if(resume && resume.reload) s.tries = TERM_MAX_TRIES - 3;
   if(s.token) termSave(s);
   term.onData(d => termInput(s, d));
   termSyncMods();
   // 电脑上：鼠标选中即复制；Ctrl+Shift+C 复制选区（Ctrl+C 仍是中断）
-  if(term.attachCustomKeyEventHandler) term.attachCustomKeyEventHandler(e => {
-    if(e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'C' || e.key === 'c' || e.code === 'KeyC')){
-      if(e.type === 'keydown'){ e.preventDefault && e.preventDefault(); termCopySel(s); }
-      return false;
-    }
-    return true;
-  });
+  if(term.attachCustomKeyEventHandler) term.attachCustomKeyEventHandler(e => termKeyEvent(s, e));
   s.onUp = e => { if(e.pointerType === 'mouse' && e.button === 0 && termSelection(s)) termCopySel(s); };
   const box = $('#termBox');
   if(box && box.addEventListener) box.addEventListener('pointerup', s.onUp);
@@ -394,7 +405,7 @@ function termBarHTML(){
 function termKeySeq(k, appCursor, mod){
   const code = mod ? TERM_MODCODE[mod] : 0;
   if(k === 'escape') return mod === 'alt' ? '\x1b\x1b' : '\x1b';
-  if(k === 'tab') return mod === 'alt' ? '\x1b\t' : '\t';
+  if(k === 'tab') return '\t';
   if(TERM_TILDE[k]) return code ? '\x1b[' + TERM_TILDE[k] + ';' + code + '~' : '\x1b[' + TERM_TILDE[k] + '~';
   const f = TERM_CURSOR[k];
   if(!f) return '';
@@ -402,23 +413,22 @@ function termKeySeq(k, appCursor, mod){
   return (appCursor ? '\x1bO' : '\x1b[') + f;
 }
 
-// 把锁定的 Ctrl / Alt 套到一段输入上
+// 把锁定的 Ctrl / Alt 套到一段输入上（照搬 CloudSSH applyMobileModifier：返回 {data, consumed}）
 function termApplyMod(d, mod){
-  if(!mod || !d) return d;
-  if(mod === 'alt') return '\x1b' + d;
-  if(d.length !== 1) return d;
-  if(d === ' ') return '\x00';
-  if(d === '?') return '\x7f';
-  if(d === '/') return '\x1f'; // 同 xterm：Ctrl+/ = ^_
-  let c = d.charCodeAt(0);
-  if(c >= 97 && c <= 122) c -= 32;
-  if(c >= 64 && c <= 95) return String.fromCharCode(c & 0x1f);
-  return d;
+  if(!mod || !d) return {data: d, consumed: false};
+  if(mod === 'alt') return {data: '\x1b' + d, consumed: true};
+  if(d.length !== 1) return {data: d, consumed: true};
+  if(d === ' ') return {data: '\x00', consumed: true};
+  const c0 = d.charCodeAt(0);
+  const c = c0 >= 97 && c0 <= 122 ? c0 - 32 : c0;
+  if(c >= 64 && c <= 95) return {data: String.fromCharCode(c & 0x1f), consumed: true};
+  if(d === '?') return {data: '\x7f', consumed: true};
+  return {data: d, consumed: true};
 }
 
-// 焦点 / 鼠标上报不能被修饰键改写，也不消耗锁定
+// 只认 xterm 的焦点报告（同 CloudSSH isTerminalFocusReport）
 function termIsReport(d){
-  return d === '\x1b[I' || d === '\x1b[O' || /^\x1b\[(<|M)/.test(d);
+  return d === '\x1b[I' || d === '\x1b[O';
 }
 
 function termSend(s, d){
@@ -428,48 +438,102 @@ function termSend(s, d){
 }
 
 // 键盘 / 软键盘 / 粘贴进来的数据都走这里（term.onData → WebSocket 前的唯一出口）
-// v1.7.15 起照 CloudSSH 的做法：锁定的 Ctrl / Alt 只在这里改写 xterm 交出来的数据。
-//   不看 beforeinput、不取消输入事件、不改隐藏 textarea 的值、不抢在 xterm 前面先发——
-//   输入法以为打进去的字和 textarea 里的字始终一致，就不会再补交一次（v1.7.9～1.7.14 多出来的 c）。
-// 锁定只作用于「一个字符」：软键盘一次交出的整段词、焦点 / 鼠标上报都不吃掉锁定（v1.7.8）。
+// v1.7.16 起照搬 CloudSSH（terminal.ts onData + processTerminalInput）：
+//   焦点报告和我们自己滑动时派发的滚轮不改写、不吃锁定；其余任何输入都吃掉锁定（单字符才改写）。
 function termInput(s, d){
-  if(typeof d !== 'string' || !d) return;
-  if(s.mod && termModApplies(d)){
-    const mod = s.mod;
-    termSetMod(s, null);
-    termSend(s, termApplyMod(d, mod));
-    return;
-  }
-  termSend(s, d);
+  if(typeof d !== 'string') return;
+  const focus = termIsReport(d);
+  if(s.imeBase !== null && d && !focus) s.imeHandled = true;
+  const r = termApplyMod(d, focus || s.wheeling ? null : s.mod);
+  if(r.consumed) termSetMod(s, null);
+  if(r.data) termSend(s, r.data);
 }
 
-function termModApplies(d){
-  return typeof d === 'string' && d.length === 1 && !termIsReport(d);
+// 同 CloudSSH isIOSLike
+function termIsIOS(nav){
+  nav = nav || (typeof navigator !== 'undefined' ? navigator : null);
+  if(!nav) return false;
+  const ua = nav.userAgent || '';
+  const pf = (nav.userAgentData && nav.userAgentData.platform) || nav.platform || '';
+  if(/iPad|iPhone|iPod/.test(ua) || /^(iOS|iPadOS|iPhone|iPad|iPod)$/i.test(pf)) return true;
+  return (pf === 'MacIntel' || pf === 'macOS' || /\bMacintosh\b/.test(ua)) && (nav.maxTouchPoints || 0) > 1;
+}
+
+// 同 CloudSSH diffTextareaInput：iOS 中文输入法在 keyup 前才写进 textarea 的标点 / 空格
+function termTaDiff(a, b){
+  if(a === b) return '';
+  let i = 0;
+  while(i < a.length && i < b.length && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return '\x7f'.repeat(a.length - i) + b.slice(i);
 }
 
 // 同 CloudSSH：关掉隐藏 textarea 的自动纠错 / 补全 / 大写 / 拼写检查，回车键显示为回车
 function termImeAttrs(ta){
   if(!ta || !ta.setAttribute) return;
+  ta.setAttribute('enterkeyhint', 'enter');
+  ta.setAttribute('autocapitalize', 'off');
   ta.setAttribute('autocomplete', 'off');
   ta.setAttribute('autocorrect', 'off');
-  ta.setAttribute('autocapitalize', 'off');
-  ta.setAttribute('spellcheck', 'false');
-  ta.setAttribute('enterkeyhint', 'enter');
   try{ ta.spellcheck = false; }catch(e){}
 }
 
-function termImeBind(s, on){
+function termImePendingClear(s){
+  if(s.imeTimer){ clearTimeout(s.imeTimer); s.imeTimer = 0; }
+  s.imeBase = null;
+  s.imeHandled = false;
+}
+
+// 同 CloudSSH installIMEHandlers：各平台都记组字状态（给回车用）；只有 iOS 才挂 229 keyup 兜底
+function termImeBind(s, on, ios){
   let ta = null;
   try{ ta = s.term.textarea; }catch(e){}
   if(!ta || !ta.addEventListener) return;
+  if(ios === undefined) ios = termIsIOS();
   if(on){
     termImeAttrs(ta);
-    // 收起键盘（textarea 失焦）后系统可能先缩 / 后放 visualViewport：稍后再量一次
-    s.onBlur = () => termViewportLater();
-    ta.addEventListener('blur', s.onBlur);
-  }else if(s.onBlur && ta.removeEventListener){
-    ta.removeEventListener('blur', s.onBlur);
+    s.imeTa = ta;
+    s.imeL = {
+      compositionstart: () => { s.imeComposing = true; termImePendingClear(s); },
+      compositionend: () => { s.imeComposing = false; termImePendingClear(s); },
+      blur: () => {
+        s.imeComposing = false; s.imeConfirmEnter = false; termImePendingClear(s);
+        termViewportLater(); // 收起键盘后系统可能先缩 / 后放 visualViewport：稍后再量一次
+      },
+    };
+    if(ios){
+      s.imeL.keydown = e => {
+        if(s.imeComposing || e.isComposing){ termImePendingClear(s); return; }
+        if(e.keyCode !== 229) return;
+        if(s.imeBase === null){ s.imeBase = ta.value; s.imeHandled = false; }
+      };
+      s.imeL.keyup = e => {
+        if(s.imeComposing || e.isComposing){ termImePendingClear(s); return; }
+        if(s.imeBase === null) return;
+        if(s.imeTimer) clearTimeout(s.imeTimer);
+        s.imeTimer = setTimeout(() => {
+          s.imeTimer = 0;
+          if(!s.imeComposing && !s.imeHandled && s.imeBase !== null){
+            const d = termTaDiff(s.imeBase, ta.value);
+            if(d) termSendInput(s, d);
+          }
+          termImePendingClear(s);
+        }, 0);
+      };
+    }
+    Object.keys(s.imeL).forEach(t => ta.addEventListener(t, s.imeL[t], true));
+  }else if(s.imeL && ta.removeEventListener){
+    Object.keys(s.imeL).forEach(t => ta.removeEventListener(t, s.imeL[t], true));
+    s.imeL = null;
+    termImePendingClear(s);
   }
+}
+
+// 同 CloudSSH sendInput：快捷键 / 补发的输入走和键盘同一条管线，再把焦点还给终端
+function termSendInput(s, d){
+  if(!s || !d) return false;
+  termInput(s, d);
+  try{ s.term.focus(); }catch(e){}
+  return true;
 }
 
 function termSetMod(s, m){
@@ -491,25 +555,14 @@ function termAppCursor(term){
   try{ return !!(term.modes && term.modes.applicationCursorKeysMode); }catch(e){ return false; }
 }
 
-// 一次点按只算一次：pointerdown 记下这一下，同一下里多来的 click（触摸 + 兼容鼠标事件）丢掉
-var termBarArm = null;
-function termBarDown(k){ termBarArm = {k, used: false}; }
-function termBarClick(k){
-  const a = termBarArm;
-  if(a && a.k === k){
-    if(a.used) return false;
-    a.used = true;
-  }else termBarArm = null;
-  termPress(k);
-  return true;
-}
-
+// 同 CloudSSH mobile-terminal.ts 的工具栏 click：按钮照常拿焦点，处理完再 term.focus()
 function termPress(k){
   const s = termSess;
   const b = TERM_BAR.find(x => x[0] === k);
   if(!s || !b) return;
   if(b[1] === 'm'){
     termSetMod(s, s.mod === k ? null : k);
+    try{ s.term.focus(); }catch(e){}
     return;
   }
   if(b[1] === 'a'){
@@ -518,10 +571,11 @@ function termPress(k){
     if(k === 'hide') return termHideKbd();
     return;
   }
-  const mod = s.mod;
-  termSetMod(s, null);
-  if(b[1] === 'k') termSend(s, termKeySeq(k, termAppCursor(s.term), mod));
-  else termSend(s, termApplyMod(k, mod));
+  if(b[1] === 'k'){
+    const d = termKeySeq(k, termAppCursor(s.term), s.mod);
+    termSetMod(s, null);
+    termSendInput(s, d);
+  }else termSendInput(s, k);
 }
 
 function termHideKbd(){
@@ -792,25 +846,12 @@ function initTerm(){
   setTimeout(termResumeSaved, 0);
 }
 
-// 点快捷键别把焦点从终端抢走（手机上会收起键盘）；复制要用的点击手势仍在 click 里
-function termBarTarget(e){
-  return e && e.target && e.target.closest ? e.target.closest('[data-tk]') : null;
-}
-if(typeof document !== 'undefined') document.addEventListener('pointerdown', e => {
-  const t = termBarTarget(e);
-  if(!t) return;
-  if(e.preventDefault) e.preventDefault(); // 不抢焦点，输入法不收
-  termBarDown(t.dataset.tk);
-});
-if(typeof document !== 'undefined') document.addEventListener('mousedown', e => {
-  if(termBarTarget(e) && e.preventDefault) e.preventDefault();
-});
-
+// 快捷键：同 CloudSSH，不拦 pointerdown / mousedown（按钮拿焦点、输入法这一轮收尾），click 里处理后再聚焦终端
 if(typeof document !== 'undefined') document.addEventListener('click', e => {
   const t = e.target && e.target.closest ? e.target : null;
   if(!t) return;
   const k = t.closest('[data-tk]');
-  if(k){ e.preventDefault && e.preventDefault(); termBarClick(k.dataset.tk); }
+  if(k) termPress(k.dataset.tk);
 });
 
 /* ---- 手机上滑动终端翻页（v1.7.8）----
@@ -888,12 +929,14 @@ function termScrollBy(s, n, pt){
     const tgt = (term.element && term.element.querySelector && term.element.querySelector('.xterm-screen')) || term.element;
     if(!tgt || !tgt.dispatchEvent || typeof WheelEvent === 'undefined') return false;
     const p = pt || s.touchPt || {x: 0, y: 0};
-    for(let i = 0; i < Math.abs(n); i++){
-      try{
+    s.wheeling = true; // 同 CloudSSH dispatchingMobileWheel：滚轮上报不吃锁定
+    try{
+      for(let i = 0; i < Math.abs(n); i++){
         tgt.dispatchEvent(new WheelEvent('wheel', {deltaY: n > 0 ? 1 : -1, deltaMode: 1,
           clientX: p.x, clientY: p.y, bubbles: true, cancelable: true}));
-      }catch(e){ return false; }
-    }
+      }
+    }catch(e){ return false; }
+    finally{ s.wheeling = false; }
     return true;
   }
   return false;
