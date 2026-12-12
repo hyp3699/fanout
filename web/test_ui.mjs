@@ -2648,47 +2648,55 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   delete win.visualViewport;
 
   // ---- 软键盘 + Ctrl / Alt：onData 路径 ----
+  // 「过一会儿」：被吃掉的字的 300ms 重影窗口过去（v1.7.14）
+  const later = () => { const w = s.swallow; if (w) { w.t -= 1000; if (w.endT) w.endT -= 1000; } };
   tap('ctrl');
   term.dataFn('c');
   assert(last() === '\x03' && s.mod === null, 'Ctrl 锁定 + 软键盘 c（onData）→ ^C');
-  term.dataFn('c');
-  assert(last() === 'c', '锁定只用一次：再打 c 就是 c');
+  later(); term.dataFn('c');
+  assert(last() === 'c', '锁定只用一次：过一会儿再打 c 就是 c');
   tap('ctrl'); term.dataFn('C');
   assert(last() === '\x03', '输入法自动大写 C 也是 ^C');
-  tap('ctrl'); term.dataFn('hello');
+  later(); tap('ctrl'); term.dataFn('hello');
   assert(last() === 'hello' && s.mod === 'ctrl', '输入法一次交出整段词：原样发，不吃掉锁定');
   term.dataFn('\x1b[I');
   assert(s.mod === 'ctrl', '焦点上报不吃掉锁定');
   term.dataFn('d');
   assert(last() === '\x04' && s.mod === null, '之后的单字照样 Ctrl（^D）');
-  tap('alt'); term.dataFn('b');
+  later(); tap('alt'); term.dataFn('b');
   assert(last() === '\x1bb' && s.mod === null, 'Alt 锁定 + 软键盘 b → ESC b');
-  tap('alt'); term.dataFn('\x7f');
+  later(); tap('alt'); term.dataFn('\x7f');
   assert(last() === '\x1b\x7f', 'Alt + 退格 → ESC DEL（删词）');
 
   // ---- 软键盘 + Ctrl：beforeinput（安卓 keyCode 229）路径 ----
   const bi = term.taL.beforeinput;
   assert(typeof bi === 'function', '挂在 xterm 隐藏 textarea 的 beforeinput 上');
   const biEv = (type, data, cancelable) => { const x = {inputType: type, data, cancelable, prevented: false}; x.preventDefault = () => { x.prevented = true; }; return x; };
-  n0 = ws.sent.length;
+  later(); n0 = ws.sent.length;
   let be = biEv('insertText', 'c', true);
   bi(be);
   assert(!be.prevented && ws.sent.length === n0, '没锁定：beforeinput 不插手');
   tap('ctrl');
   be = biEv('insertText', 'c', true); bi(be);
   assert(be.prevented && last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c', 'Ctrl + 输入法 insertText c：直接发 ^C、取消这次输入，仍记下待丢（v1.7.9）');
-  tap('ctrl');
+  later(); tap('ctrl');
+  term.taL.compositionstart();
   be = biEv('insertCompositionText', 'c', false); bi(be);
-  assert(last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c', 'Ctrl + 组字中的 c（取消不了）：先发 ^C，记下待丢');
+  assert(last() === '\x03' && s.mod === null && s.swallow && s.swallow.d === 'c' && s.swallow.sess === s.compSeq, 'Ctrl + 组字中的 c（取消不了）：先发 ^C，记下这段组字');
   n0 = ws.sent.length;
+  term.taL.compositionend();
   term.dataFn('c');
-  assert(ws.sent.length === n0, '组字结束 xterm 吐出的 c 丢掉，不会多打一个 c');
   term.dataFn('c');
-  assert(last() === 'c', '只丢一次');
-  tap('ctrl');
+  assert(ws.sent.length === n0, '组字结束 xterm 吐出的 c、别的路紧跟着的同一个 c 都丢掉（不只丢一次）');
+  later(); term.dataFn('c');
+  assert(last() === 'c', '过了重影窗口，真打的 c 照常发');
+  later(); tap('ctrl');
+  term.taL.compositionstart();
   bi(biEv('insertCompositionText', 'c', false));
+  s.swallow.t -= 5000; // 组字没结束：不限时
+  term.taL.compositionend();
   term.dataFn('cls');
-  assert(last() === 'ls', '组字连着后面的字交出：只去掉打头那个 c');
+  assert(last() === 'ls', '组字连着后面的字交出（隔了好几秒）：只去掉打头那个 c');
 
   // ==== v1.7.9 ====
   // ---- 触摸从有字的行开始：span 被 xterm 重绘换掉后，事件只派发给游离的 span ----
@@ -2754,7 +2762,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   // ---- Ctrl + 软键盘：多余的字不管从哪条路晚到都丢掉，且不会多发 ^C ----
   const ctrlCount = () => ws.sent.filter(x => x === '\x03').length;
   let c0 = ctrlCount();
-  tap('ctrl');
+  later(); tap('ctrl');
   term.textarea.value = 'c';
   be = biEv('insertText', 'c', true); bi(be);
   assert(be.prevented && ctrlCount() === c0 + 1 && term.textarea.value === '', '取消掉的 insertText：发 ^C，清空隐藏 textarea');
@@ -2762,24 +2770,73 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   term.dataFn('\x1b[I');
   term.dataFn('c');
   assert(ws.sent.length === n0 + 1 && ws.sent[ws.sent.length - 1] === '\x1b[I' && ctrlCount() === c0 + 1, '取消了还从 input / compositionend 交出来的 c：中间夹着焦点上报也照样丢掉，不多发 ^C');
-  term.dataFn('c');
-  assert(last() === 'c', '丢一次后正常打字');
-  tap('ctrl');
+  later(); term.dataFn('c');
+  assert(last() === 'c', '过了重影窗口正常打字');
+  later(); tap('ctrl');
+  term.taL.compositionstart();
   bi(biEv('insertCompositionText', 'c', false));
   bi(biEv('insertCompositionText', 'c', false)); // 组字更新再来一次：锁定已用完，不再发 ^C
   assert(ctrlCount() === c0 + 2, '组字更新重复的 beforeinput 不会多发 ^C');
   n0 = ws.sent.length;
+  term.taL.compositionend();
   term.dataFn('c');
   assert(ws.sent.length === n0, '组字结束交出的 c 丢掉');
-  tap('ctrl');
+  later(); tap('ctrl');
   bi(biEv('insertText', 'c', true));
-  s.swallow.t = Date.now() - 2000;
+  s.swallow.t = Date.now() - 400;
   term.dataFn('c');
-  assert(last() === 'c' && !s.swallow, '超过 1.5 秒：不再丢，真打的 c 照常发');
+  assert(last() === 'c' && !s.swallow, '超过 300ms（不在组字里）：不再丢，真打的 c 照常发');
   tap('ctrl');
   bi(biEv('insertText', 'x', true));
   term.dataFn('c');
   assert(last() === 'c' && s.swallow && s.swallow.d === 'x', '不同的字不丢');
+  s.swallow = null;
+
+  // ==== v1.7.14：同一个字从多条路、任意顺序到 ====
+  // xterm 的 _inputEvent 和 keydown(229) 比对可能对同一下都交出 c：两个都去掉
+  tap('ctrl');
+  term.taL.keydown();
+  bi(biEv('insertText', 'c', false)); // 取消不了
+  n0 = ws.sent.length;
+  term.dataFn('c'); term.dataFn('\x1b[I'); term.dataFn('c');
+  assert(ws.sent.length === n0 + 1 && last() === '\x1b[I' && ctrlCount() === c0 + 4, '取消不了的 insertText：input / 比对两条路各交一次 c 都丢掉，焦点上报照发');
+  // 字先从 onData 到（有的输入法发真 keydown 67），之后输入法再提交同一个字
+  later(); tap('ctrl');
+  term.dataFn('c');
+  be = biEv('insertText', 'c', true); bi(be);
+  n0 = ws.sent.length;
+  term.dataFn('c');
+  assert(last() === '\x03' && be.prevented && ws.sent.length === n0 && ctrlCount() === c0 + 5, '字先从 onData 到：发 ^C；随后输入法再提交的 c 被取消，xterm 再吐的也丢掉');
+  // 中文输入法：组字 "c" 后定稿成汉字 → 原样发；定稿 "c" → 丢
+  later(); tap('ctrl');
+  term.taL.compositionstart();
+  bi(biEv('insertCompositionText', 'c', false));
+  s.swallow.t -= 5000;
+  term.taL.compositionend();
+  term.dataFn('从');
+  assert(last() === '从' && ctrlCount() === c0 + 6, '中文输入法组字 c 定稿成汉字：汉字原样发');
+  later(); tap('ctrl');
+  term.taL.compositionstart();
+  bi(biEv('insertCompositionText', 'c', false));
+  s.swallow.t -= 5000;
+  n0 = ws.sent.length;
+  term.taL.compositionend();
+  term.dataFn('c');
+  assert(ws.sent.length === n0 && ctrlCount() === c0 + 7, '中文输入法过几秒按回车把 c 原样定稿：丢掉');
+  // 组字中不清 textarea（安卓上会让输入法再提交一次组字）；组字结束后才清
+  later(); tap('ctrl');
+  term.textarea.value = 'c';
+  term.taL.compositionstart();
+  bi(biEv('insertCompositionText', 'c', false));
+  assert(term.textarea.value === 'c', '组字中不改 textarea 的值');
+  term.taL.compositionend();
+  assert(term.textarea.value === '', '这段组字结束后清空 textarea');
+  // 被吃掉那段组字之后的新组字：真打的 c 照发
+  later();
+  term.taL.compositionstart();
+  term.taL.compositionend();
+  term.dataFn('c');
+  assert(last() === 'c', '之后新的一段组字里真打的 c 照常发');
   s.swallow = null;
 
   ctx.termClose();
@@ -3110,4 +3167,122 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   el('#nMasqHeaders').value = '没有冒号的一行';
   assert(ctx.masqRead('n').ok === false, 'masqRead Headers 格式错时报错不提交');
   el('#nMasqOn').checked = false;
+}
+
+// ==== v1.7.14：真浏览器 + 真 xterm.js 模拟安卓输入法事件序列 ====
+// 有 chromium 时跑（无头，--dump-dom 读结果）；没有就跳过，不算失败。
+// 每个序列：先点 Ctrl，再按输入法会发的顺序派发 keydown(229) / beforeinput / composition* / input，
+// 合成事件不会改 textarea，按浏览器的行为手动改值；最后看发往 WebSocket 的数据。
+{
+  const { spawnSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const bin = (process.env.CHROMIUM && [process.env.CHROMIUM]) ||
+    ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'];
+  const chrome = bin.find(p => { try { return fs.statSync(p).isFile(); } catch (e) { return false; } });
+  if (!chrome) {
+    console.log('- 跳过真浏览器输入法测试（没找到 chromium，可设 CHROMIUM=路径）');
+  } else {
+    const harness = String.raw`
+const out = [];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function mk(){
+  const box = document.createElement('div'); document.body.appendChild(box);
+  const term = new Terminal({cols: 80, rows: 8}); term.open(box);
+  const sent = [];
+  const s = {term, enc: new TextEncoder(), ws: {readyState: 1, send: b => sent.push(new TextDecoder().decode(b))},
+    mod: null, swallow: null, composing: false, compSeq: 0, compEndT: 0, keySeq: 0};
+  termSess = s; term.onData(d => termInput(s, d)); termImeBind(s, true); term.focus();
+  return {term, s, sent, ta: term.textarea};
+}
+function key(ta, type, k, code){
+  const e = new KeyboardEvent(type, {key: k, bubbles: true, cancelable: true});
+  Object.defineProperty(e, 'keyCode', {get: () => code}); Object.defineProperty(e, 'which', {get: () => code});
+  return ta.dispatchEvent(e);
+}
+// 输入法提交一段字（不组字）：返回是否被取消
+function commit(ta, data, cancelable){
+  const ok = ta.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data, cancelable, bubbles: true, composed: true}));
+  if(ok){ ta.value += data; ta.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data, bubbles: true, composed: true})); }
+  return ok;
+}
+let compBase = 0;
+function cStart(ta){ compBase = ta.value.length; ta.dispatchEvent(new CompositionEvent('compositionstart', {data: '', bubbles: true})); }
+function cUpd(ta, data){
+  ta.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertCompositionText', data, cancelable: false, bubbles: true, composed: true}));
+  ta.value = ta.value.slice(0, compBase) + data;
+  ta.dispatchEvent(new CompositionEvent('compositionupdate', {data, bubbles: true}));
+  ta.dispatchEvent(new InputEvent('input', {inputType: 'insertCompositionText', data, bubbles: true, composed: true}));
+}
+function cEnd(ta, data){
+  ta.value = ta.value.slice(0, compBase) + data;
+  ta.dispatchEvent(new CompositionEvent('compositionend', {data, bubbles: true}));
+}
+const show = a => JSON.stringify(a);
+async function run(name, want, fn){
+  const t = mk();
+  try{
+    termSetMod(t.s, 'ctrl');
+    await fn(t);
+    await sleep(60);
+    // 过一会儿真打一个 c（新的一下按键），必须照常发出
+    await sleep(400);
+    key(t.ta, 'keydown', 'Unidentified', 229); commit(t.ta, 'c', true); key(t.ta, 'keyup', 'Unidentified', 229);
+    await sleep(60);
+    const got = t.sent.filter(x => x !== '\x1b[I' && x !== '\x1b[O');
+    const w = want.concat(['c']);
+    out.push({name, ok: show(got) === show(w), got: show(got), want: show(w)});
+  }catch(e){ out.push({name, ok: false, got: 'throw ' + e, want: show(want)}); }
+  termImeBind(t.s, false); t.term.dispose();
+}
+(async () => {
+  const K = (ta) => key(ta, 'keydown', 'Unidentified', 229), U = (ta) => key(ta, 'keyup', 'Unidentified', 229);
+  await run('Gboard 直接提交 c（beforeinput 可取消）', ['\x03'], async ({ta}) => { K(ta); commit(ta, 'c', true); U(ta); });
+  await run('直接提交 c（beforeinput 不可取消）', ['\x03'], async ({ta}) => { K(ta); commit(ta, 'c', false); U(ta); });
+  await run('先 keyup 后 input（xterm _inputEvent 与 229 比对各交一次）', ['\x03'], async ({ta}) => { K(ta); U(ta); commit(ta, 'c', false); });
+  await run('组字 c 后立刻定稿', ['\x03'], async ({ta}) => { K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); cEnd(ta, 'c'); });
+  await run('组字 c，2 秒后接着打 l 再定稿 "cl"', ['\x03', 'l'], async (t0) => { const ta = t0.ta;
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(2000);
+    K(ta); cUpd(ta, 'cl'); U(ta);
+    const v = t0.term.element.querySelector('.composition-view');
+    out.push({name: '组字浮层不再显示被吃掉的 c', ok: !!v && v.textContent === 'l', got: show(v && v.textContent), want: show('l')});
+    K(ta); cEnd(ta, 'cl'); U(ta); });
+  await run('组字 c 后按回车（keydown 13）', ['\x03', '\r'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(500); cEnd(ta, 'c'); key(ta, 'keydown', 'Enter', 13); key(ta, 'keyup', 'Enter', 13); });
+  await run('中文输入法：组字 c，1.5 秒后定稿 "c"', ['\x03'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(1500); K(ta); cEnd(ta, 'c'); U(ta); });
+  await run('中文输入法：组字 c 定稿成汉字', ['\x03', '从'], async ({ta}) => {
+    K(ta); cStart(ta); cUpd(ta, 'c'); U(ta); await sleep(800); K(ta); cUpd(ta, 'cong'); cEnd(ta, '从'); U(ta); });
+  await run('字先从真 keydown(67) 到，输入法又提交一次', ['\x03'], async ({ta}) => {
+    key(ta, 'keydown', 'c', 67); commit(ta, 'c', true); key(ta, 'keyup', 'c', 67); });
+  await run('没有 beforeinput（老内核）：只有 229 + input', ['\x03'], async ({ta}) => {
+    K(ta); ta.value += 'c'; ta.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: 'c', bubbles: true, composed: true})); U(ta); });
+  await run('没有 beforeinput：组字 c 在 compositionend 交出', ['\x03'], async ({ta}) => {
+    K(ta); cStart(ta); ta.value = 'c'; ta.dispatchEvent(new CompositionEvent('compositionupdate', {data: 'c', bubbles: true})); U(ta); cEnd(ta, 'c'); });
+  await run('Ctrl + d → ^D，之后打 c 照常', ['\x04'], async ({ta}) => { K(ta); commit(ta, 'd', true); U(ta); });
+  document.body.setAttribute('data-out', JSON.stringify(out));
+  document.title = 'done';
+})();
+`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanout-ime-'));
+    const inline = (src) => src.replace(/<\/script/gi, '<\\/script');
+    const html = '<!doctype html><html><head><meta charset="utf-8"><style>' + fs.readFileSync('web/vendor/xterm.css', 'utf8') + '</style></head><body>' +
+      '<script>' + inline(fs.readFileSync('web/vendor/xterm.js', 'utf8')) + '</script>' +
+      '<script>function termViewportLater(){}</script>' +
+      '<script>' + inline(fs.readFileSync(process.env.TERM_JS || 'web/term.js', 'utf8')) + '</script>' +
+      '<script>' + harness + '</script></body></html>';
+    const page = path.join(dir, 'ime.html');
+    fs.writeFileSync(page, html);
+    const r = spawnSync(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      '--user-data-dir=' + path.join(dir, 'prof'), '--virtual-time-budget=30000', '--dump-dom', 'file://' + page],
+      {encoding: 'utf8', timeout: 90000});
+    const m = /data-out="([^"]*)"/.exec(r.stdout || '');
+    if (!m) {
+      assert(false, '真浏览器输入法测试没跑出结果：' + String(r.stderr || r.error || '').slice(0, 300));
+    } else {
+      const res = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+      for (const x of res) assert(x.ok, '真 xterm · ' + x.name + '：发出 ' + x.got + (x.ok ? '' : '，应为 ' + x.want));
+    }
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
 }

@@ -55,6 +55,9 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// 前端脚本（含网页终端 term.js）都内联在这一页里：页面不能被缓存，
+	// 面板更新后手机刷新就拿到新脚本（securityHeaders 也会设，这里不依赖它，v1.7.14）
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(strings.ReplaceAll(indexHTML, "{{NONCE}}", cspNonce(r))))
 }
 
