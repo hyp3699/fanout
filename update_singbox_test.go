@@ -158,10 +158,7 @@ func TestApplySingboxUpdateSuccess(t *testing.T) {
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
 	// 资产 URL 指到本机测试服务器（handler 请求时才读 rels，建完再填 URL 来得及）。
-	rels := []releaseInfo{{TagName: "v1.14.7-xhttp-limiter", Assets: []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	}{{Name: assetName, URL: ""}}}}
+	rels := []releaseInfo{{TagName: "v1.14.7-xhttp-limiter", Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
 	blobs := map[string][]byte{assetName: tarballWithBinary(t, "sing-box", newBinBytes)}
 	srv := singboxTestServer(t, rels, blobs)
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName
@@ -216,10 +213,7 @@ func TestApplySingboxUpdateBadVersionRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
-	rels := []releaseInfo{{TagName: "v1.14.7-xhttp-limiter", Assets: []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	}{{Name: assetName, URL: ""}}}}
+	rels := []releaseInfo{{TagName: "v1.14.7-xhttp-limiter", Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
 	tarball := tarballWithBinary(t, "sing-box", []byte(script))
 	srv := singboxTestServer(t, rels, map[string][]byte{assetName: tarball})
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName

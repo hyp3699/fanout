@@ -75,10 +75,7 @@ func cloudflaredFakeRelease(t *testing.T, assetName string, blob []byte) release
 		TagName: "2026.12.0",
 		Body:    "### SHA256 Checksums:\n```\n" + assetName + ": " + hex.EncodeToString(sum[:]) + "\n```\n",
 		HTMLURL: "https://example.invalid/r/2026.12.0",
-		Assets: []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		}{{Name: assetName, URL: ""}},
+		Assets:  []releaseAsset{{Name: assetName, URL: ""}},
 	}
 }
 
@@ -251,10 +248,7 @@ func TestApplyCloudflaredUpdateBadChecksumRefused(t *testing.T) {
 	rel := releaseInfo{
 		TagName: "2026.12.0",
 		Body:    "### SHA256 Checksums:\n```\n" + assetName + ": " + strings.Repeat("0", 64) + "\n```\n",
-		Assets: []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		}{{Name: assetName, URL: ""}},
+		Assets:  []releaseAsset{{Name: assetName, URL: ""}},
 	}
 	srv := cloudflaredTestServer(t, &rel, map[string][]byte{assetName: []byte(newScript)})
 	rel.Assets[0].URL = srv.URL + "/dl/" + assetName
@@ -292,10 +286,7 @@ func TestApplyCloudflaredUpdateNoChecksumRefused(t *testing.T) {
 	rel := releaseInfo{
 		TagName: "2026.12.0",
 		Body:    "新版本说明，没有校验和。",
-		Assets: []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		}{{Name: assetName, URL: ""}},
+		Assets:  []releaseAsset{{Name: assetName, URL: ""}},
 	}
 	srv := cloudflaredTestServer(t, &rel, map[string][]byte{assetName: []byte(newScript)})
 	rel.Assets[0].URL = srv.URL + "/dl/" + assetName

@@ -19,7 +19,7 @@ import (
 //
 // cloudflared 的 Release 没有 checksums.txt，校验和在 Release 正文的
 // "### SHA256 Checksums:" 里（每行 "名字: sha256"），按正文解析校验；
-// 正文里找不到该包的校验和就拒绝安装。再加第二道：新二进制 --version
+// 正文没有就用 GitHub API 资产的 digest（v1.7.10）；都没有就拒绝安装。再加第二道：新二进制 --version
 // 输出的版本号必须等于目标 tag，版本不对也不装。
 // 换完把正在跑的隧道重启一次让新版生效（重启会换新域名，单元的
 // ExecStartPost 会自动刷新链接与订阅）；重启后确认单元还在跑，
@@ -207,16 +207,21 @@ func applyCloudflaredUpdateInner(j *updateJob) error {
 	// 校验 1：Release 正文里的 SHA256 对得上才装（没有校验和就拒绝，
 	// 不装来路不明的二进制）。
 	j.setStage("正在校验", "正在核对 SHA256")
+	// 正文 SHA256 和 API digest（v1.7.10）都有时两者都要对上；
+	// 只有其一就用其一；都没有拒绝。
 	wantSum := cloudflaredReleaseChecksum(rel.Body, assetName)
-	if wantSum == "" {
-		return fmt.Errorf("Release 正文里找不到 %s 的 SHA256 校验和，拒绝安装", assetName)
+	digest := assetDigestSHA256(rel, assetName)
+	if wantSum == "" && digest == "" {
+		return fmt.Errorf("Release 里找不到 %s 的 SHA256 校验和（正文和 API digest 都没有），拒绝安装", assetName)
 	}
 	gotSum, err := sha256File(binPath)
 	if err != nil {
 		return fmt.Errorf("算 SHA256 失败: %w", err)
 	}
-	if gotSum != wantSum {
-		return fmt.Errorf("SHA256 对不上（想要 %s，拿到 %s），包可能损坏", wantSum, gotSum)
+	for _, want := range []string{wantSum, digest} {
+		if want != "" && gotSum != want {
+			return fmt.Errorf("SHA256 对不上（想要 %s，拿到 %s），包可能损坏", want, gotSum)
+		}
 	}
 	// 校验 2：新二进制能跑，且 --version 就是目标版本。
 	if err := os.Chmod(binPath, 0755); err != nil {

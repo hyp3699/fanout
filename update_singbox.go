@@ -20,10 +20,9 @@ import (
 // 不钉死 v1.14.7。releases/latest 不可靠（普通 xhttp 版可能更新），
 // 所以列 releases 挑最新 -xhttp-limiter 结尾的正式版。
 //
-// 注意：ssssssssssiiii 的 Release 里只有两个 tar.gz，没有 checksums.txt，
-// 所以校验分两档（S5）：Release 自带 checksums.txt 就用它验（
-// 上游将来补了直接生效）；没有就用代码里钉死的固定哈希表验；
-// 两者都没有就拒绝安装，绝不裸装。
+// 校验分三档（S5，v1.7.10）：Release 自带 checksums.txt 就用它验；
+// 没有就用 GitHub API 资产的 digest（sha256，和 release JSON 一起经 TLS 拿到）；
+// 再没有就用代码里钉死的固定哈希表；都没有就拒绝安装，绝不裸装。
 // 校验必须在执行包里任何二进制之前做——下面的版本/配置两道校验
 // 跑的都是下载来的二进制，哈希不过就根本不跑它。
 //
@@ -38,27 +37,20 @@ var singboxPinnedHashes = map[string]string{
 	"v1.14.8-xhttp-limiter/linux-arm64": "48ebc9f9b1c4e79d0723b695012a3bef6b9b9fe7c2b8163f37ada3ad1327728a",
 }
 
-// verifySingboxTarball 校验下载的 tarball（S5）：
-// 优先用 Release 自带的 checksums.txt，没有就用固定哈希表；
-// 两者都没有就拒绝。
+// verifySingboxTarball 校验下载的 tarball（S5），来源顺序：
+// Release 的 checksums.txt → GitHub API 资产 digest（sha256）→ 固定哈希表；
+// 都没有就拒绝。
 func verifySingboxTarball(rel *releaseInfo, assetName, tarPath string) error {
-	for _, a := range rel.Assets {
-		if a.Name == "checksums.txt" {
-			return verifyChecksum(tarPath, assetName, a.URL)
-		}
+	tag := strings.TrimSpace(rel.TagName)
+	pinned := singboxPinnedHashes[tag+"/linux-"+assetArch()]
+	err := verifyReleaseAsset(rel, assetName, tarPath, pinned)
+	if err == errNoChecksum {
+		return fmt.Errorf("sing-box %s 没有可用的校验和（无 checksums.txt、无 API digest、无固定哈希），拒绝安装", tag)
 	}
-	key := strings.TrimSpace(rel.TagName) + "/linux-" + assetArch()
-	if want, ok := singboxPinnedHashes[key]; ok && want != "" {
-		got, err := sha256File(tarPath)
-		if err != nil {
-			return err
-		}
-		if !strings.EqualFold(want, got) {
-			return fmt.Errorf("sing-box 包校验和不匹配，包可能损坏或被篡改")
-		}
-		return nil
+	if err != nil {
+		return fmt.Errorf("sing-box 包%w", err)
 	}
-	return fmt.Errorf("sing-box %s 没有可用的校验和（Release 里没有 checksums.txt，代码里的固定哈希表也没有这一版），拒绝安装；请先在可信环境核对哈希再更新", strings.TrimSpace(rel.TagName))
+	return nil
 }
 
 const singboxRepo = "hyp3699/sssssssssssiiii"

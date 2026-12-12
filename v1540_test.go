@@ -1392,15 +1392,9 @@ func TestV1540FanoutReleaseAssetsNoChecksumsRefused(t *testing.T) {
 	arch := assetArch()
 	assetName := "fanout-linux-" + arch + ".tar.gz"
 	mkRel := func(withSums bool) *releaseInfo {
-		assets := []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		}{{Name: assetName, URL: "https://example.invalid/" + assetName}}
+		assets := []releaseAsset{{Name: assetName, URL: "https://example.invalid/" + assetName}}
 		if withSums {
-			assets = append(assets, struct {
-				Name string `json:"name"`
-				URL  string `json:"browser_download_url"`
-			}{Name: "checksums.txt", URL: "https://example.invalid/checksums.txt"})
+			assets = append(assets, releaseAsset{Name: "checksums.txt", URL: "https://example.invalid/checksums.txt"})
 		}
 		return &releaseInfo{TagName: "v1.5.40", Assets: assets}
 	}
@@ -1451,10 +1445,7 @@ func TestV1540SingboxNoHashRefused(t *testing.T) {
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
 	// 用一个固定哈希表里没有的版本（v9.9.9），测“没有任何校验和可用时拒绝”。
-	rels := []releaseInfo{{TagName: "v9.9.9-xhttp-limiter", Assets: []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	}{{Name: assetName, URL: ""}}}}
+	rels := []releaseInfo{{TagName: "v9.9.9-xhttp-limiter", Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
 	script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo \"sing-box version v9.9.9\"; exit 0; fi\nexit 0\n"
 	srv := singboxTestServer(t, rels, map[string][]byte{assetName: tarballWithBinary(t, "sing-box", []byte(script))})
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName
@@ -1491,10 +1482,7 @@ func TestV1540SingboxChecksumsOK(t *testing.T) {
 	tarball := tarballWithBinary(t, "sing-box", []byte(script))
 	sum := sha256.Sum256(tarball)
 	sums := hex.EncodeToString(sum[:]) + "  " + assetName + "\n"
-	rels := []releaseInfo{{TagName: "v1.14.8-xhttp-limiter", Assets: []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	}{
+	rels := []releaseInfo{{TagName: "v1.14.8-xhttp-limiter", Assets: []releaseAsset{
 		{Name: assetName, URL: ""},
 		{Name: "checksums.txt", URL: ""},
 	}}}
@@ -1535,10 +1523,7 @@ func TestV1540SingboxPinnedHashMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
-	rels := []releaseInfo{{TagName: "v1.14.8-xhttp-limiter", Assets: []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	}{{Name: assetName, URL: ""}}}}
+	rels := []releaseInfo{{TagName: "v1.14.8-xhttp-limiter", Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
 	script := "#!/bin/sh\nexit 0\n"
 	srv := singboxTestServer(t, rels, map[string][]byte{assetName: tarballWithBinary(t, "sing-box", []byte(script))})
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName

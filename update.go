@@ -24,16 +24,100 @@ const updateRepo = "hyp3699/fanout"
 
 // releaseInfo 是 GitHub Releases API 里我们关心的字段。
 type releaseInfo struct {
-	TagName    string `json:"tag_name"`
-	Name       string `json:"name"`
-	Body       string `json:"body"`
-	HTMLURL    string `json:"html_url"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	Assets     []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	} `json:"assets"`
+	TagName    string         `json:"tag_name"`
+	Name       string         `json:"name"`
+	Body       string         `json:"body"`
+	HTMLURL    string         `json:"html_url"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []releaseAsset `json:"assets"`
+}
+
+// releaseAsset 是 Release 里的一个资产。Digest 是 GitHub API 给每个资产
+// 算的摘要（形如 "sha256:<64 位十六进制>"），随 release JSON 一起经
+// api.github.com 的 TLS 拿到；老 Release 可能没有这个字段。
+type releaseAsset struct {
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Digest string `json:"digest,omitempty"`
+}
+
+// assetDigestSHA256 取某资产 API digest 里的 sha256（小写十六进制）。
+// 没有该资产、没有 digest、不是 sha256、格式不对，一律返回 ""（当作没有）。
+func assetDigestSHA256(rel *releaseInfo, name string) string {
+	if rel == nil {
+		return ""
+	}
+	for _, a := range rel.Assets {
+		if a.Name != name {
+			continue
+		}
+		d := strings.TrimSpace(a.Digest)
+		if !strings.HasPrefix(strings.ToLower(d), "sha256:") {
+			return ""
+		}
+		h := strings.ToLower(d[len("sha256:"):])
+		if len(h) != 64 {
+			return ""
+		}
+		if _, err := hex.DecodeString(h); err != nil {
+			return ""
+		}
+		return h
+	}
+	return ""
+}
+
+// releaseChecksumsURL 返回 Release 里 checksums.txt 的下载地址，没有返回 ""。
+func releaseChecksumsURL(rel *releaseInfo) string {
+	if rel == nil {
+		return ""
+	}
+	for _, a := range rel.Assets {
+		if a.Name == "checksums.txt" {
+			return a.URL
+		}
+	}
+	return ""
+}
+
+// errNoChecksum 表示所有校验来源都没有这个包的哈希。
+var errNoChecksum = fmt.Errorf("没有可用的校验和")
+
+// verifyReleaseAsset 校验下载包的 SHA256（S5），来源按顺序：
+//  1. Release 里的 checksums.txt；
+//  2. GitHub API 资产的 digest 字段（仅 sha256）；
+//  3. extra（调用方给的固定哈希/正文哈希，可为空）。
+//
+// 1、2 同时存在时两者都必须对上；任何一个对不上都拒绝。
+// 全都没有返回 errNoChecksum，由调用方拼提示后拒绝安装。
+func verifyReleaseAsset(rel *releaseInfo, assetName, path, extra string) error {
+	sumsURL := releaseChecksumsURL(rel)
+	digest := assetDigestSHA256(rel, assetName)
+	extra = strings.ToLower(strings.TrimSpace(extra))
+	if sumsURL == "" && digest == "" && extra == "" {
+		return errNoChecksum
+	}
+	if sumsURL != "" {
+		if err := verifyChecksum(path, assetName, sumsURL); err != nil {
+			return err
+		}
+	}
+	if sumsURL != "" && digest == "" {
+		return nil
+	}
+	got, err := sha256File(path)
+	if err != nil {
+		return err
+	}
+	want := digest
+	if want == "" {
+		want = extra
+	}
+	if !strings.EqualFold(want, got) {
+		return fmt.Errorf("校验和不匹配，包可能损坏或被篡改")
+	}
+	return nil
 }
 
 // UpdateStatus 回给界面：当前版本、最新版本、有没有新版、更新内容。
@@ -147,8 +231,9 @@ func parseSemver(v string) ([3]int, bool) {
 }
 
 // fanoutReleaseAssets 从 release 里挑本架构的包与校验和文件（S5）。
-// 没有 checksums.txt 就拒绝：校验和是证明包没被篡改的唯一凭证，
+// checksums.txt 和 API digest 都没有就拒绝：校验和是证明包没被篡改的唯一凭证，
 // 上游没提供就不能装，不能像以前那样"有就核对、没有就裸装"。
+// sumsURL 可能为空（只有 API digest），实际校验走 verifyReleaseAsset。
 func fanoutReleaseAssets(rel *releaseInfo, arch string) (assetURL, sumsURL string, err error) {
 	assetName := fmt.Sprintf("fanout-linux-%s.tar.gz", arch)
 	for _, a := range rel.Assets {
@@ -162,8 +247,8 @@ func fanoutReleaseAssets(rel *releaseInfo, arch string) (assetURL, sumsURL strin
 	if assetURL == "" {
 		return "", "", fmt.Errorf("最新版里找不到适配 %s 的包", arch)
 	}
-	if sumsURL == "" {
-		return "", "", fmt.Errorf("最新版没有 checksums.txt，无法验证包的完整性，拒绝安装")
+	if sumsURL == "" && assetDigestSHA256(rel, assetName) == "" {
+		return "", "", fmt.Errorf("最新版没有 checksums.txt，也没有 API 校验和，拒绝安装")
 	}
 	return assetURL, sumsURL, nil
 }
@@ -202,7 +287,7 @@ func applyUpdate() error {
 	}
 
 	arch := assetArch()
-	assetURL, sumsURL, err := fanoutReleaseAssets(rel, arch)
+	assetURL, _, err := fanoutReleaseAssets(rel, arch)
 	if err != nil {
 		return err
 	}
@@ -219,8 +304,11 @@ func applyUpdate() error {
 		return fmt.Errorf("下载失败: %w", err)
 	}
 
-	// 校验和必须核对（S5：上面已保证 checksums.txt 存在）
-	if err := verifyChecksum(tarPath, assetName, sumsURL); err != nil {
+	// 校验和必须核对（S5：上面已保证 checksums.txt 或 API digest 至少有一个）
+	if err := verifyReleaseAsset(rel, assetName, tarPath, ""); err != nil {
+		if err == errNoChecksum {
+			return fmt.Errorf("最新版没有可用的校验和，拒绝安装")
+		}
 		return err
 	}
 
