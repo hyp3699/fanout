@@ -579,6 +579,8 @@ func TestV171TermTicketNotInURL(t *testing.T) {
 	if resp.Header.Get("Sec-WebSocket-Protocol") != termSubproto {
 		t.Fatalf("应回 %s 子协议", termSubproto)
 	}
+	// v1.7.5 起只断连接会保留会话，真关要发 close
+	_ = c.WriteMessage(websocket.TextMessage, []byte(`{"t":"close"}`))
 	c.Close()
 	waitTermIdle(t, e)
 }

@@ -48,6 +48,8 @@ func newTermTestEnv(t *testing.T, store *serverStore) *termTestEnv {
 	srv := httptest.NewServer(a.Wrap(serverProxy(store, mux)))
 	t.Cleanup(srv.Close)
 	sess, _ := a.issue()
+	// 断线保留的会话别留到下一个测试
+	t.Cleanup(func() { hub.closeAll() })
 	return &termTestEnv{dir: dir, auth: a, hub: hub, store: store, srv: srv, sess: sess}
 }
 

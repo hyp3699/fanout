@@ -1902,6 +1902,118 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(!offline.includes('data-term="ab12"'), '离线不给终端按钮');
 }
 
+// ---- v1.7.5 终端断线续连 ----
+{
+  const socks = [];
+  class FakeWS {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+    msg(d) { if (this.onmessage) this.onmessage({data: d}); }
+    drop() { this.readyState = 3; if (this.onclose) this.onclose(); }
+  }
+  class FakeTerm {
+    constructor() { this.cols = 80; this.rows = 24; this.out = []; this.resets = 0; }
+    loadAddon() {} open() {} focus() {} dispose() {} onResize() {}
+    write(d) { this.out.push(d); }
+    reset() { this.resets++; }
+    onData(fn) { this.dataFn = fn; }
+  }
+  const saved = new Map();
+  const FA = {FitAddon: class { fit() {} }};
+  Object.assign(ctx, {WebSocket: FakeWS, Terminal: FakeTerm, FitAddon: FA, TextEncoder,
+    sessionStorage: {getItem: (k) => (saved.has(k) ? saved.get(k) : null), setItem: (k, v) => saved.set(k, String(v)), removeItem: (k) => saved.delete(k)}});
+  Object.assign(win, {Terminal: FakeTerm, FitAddon: FA, innerWidth: 1000, addEventListener: () => {}, removeEventListener: () => {}});
+  const state = () => el('#tvState').textContent;
+  ctx.initTerm();
+  const visible = docListeners.find(([t, fn]) => t === 'visibilitychange' && fn === ctx.termOnVisible);
+  assert(visible, '监听回到前台');
+  assert(ctx.termCtlMsg('{"t":"gone"}') === '已断开' && ctx.termCtlMsg('{"t":"taken"}') === '已断开', '会话没了显示已断开');
+  assert(ctx.termCtlMsg('{"t":"hb"}') === '' && ctx.termCtlMsg('{"t":"sess","id":"x"}') === '', '心跳与令牌不显示');
+  const rp = ctx.termResumeProtocols('R1');
+  assert(rp[0] === 'fanout-term' && rp[1] === 'r.R1', '续连令牌放在子协议里');
+
+  ctx.termTarget = 'ab12';
+  await ctx.openTerm('tk9', '东京');
+  await flush(5);
+  assert(socks.length === 1 && socks[0].protos[1] === 't.tk9' && state() === '连接中', '首次用票据连');
+  socks[0].open();
+  socks[0].msg('{"t":"sess","id":"R1"}');
+  clearToast();
+  socks[0].msg('{"t":"hb"}');
+  assert(state() === '' && el('#toast').textContent === '', '连上后无状态，心跳不打扰');
+  assert(JSON.parse(saved.get('fanoutTerm')).token === 'R1', '令牌存进本标签页');
+  socks[0].drop();
+  assert(socks.length === 2 && socks[1].protos[1] === 'r.R1' && state() === '重连中', '断线自动带令牌续连，显示重连中');
+  const term = ctx.termSess.term;
+  socks[1].open();
+  assert(term.resets === 1 && state() === '', '续连上：清屏等回放');
+  socks[1].msg(new Uint8Array([104, 105]).buffer);
+  assert(term.out.length === 1, '回放写进终端');
+  // 切到后台断了：不连，回前台马上连
+  document.hidden = true;
+  socks[1].drop();
+  assert(socks.length === 2 && state() === '重连中', '后台不重连');
+  document.hidden = false;
+  visible[1]();
+  assert(socks.length === 3 && socks[2].protos[1] === 'r.R1', '回到前台立即续连');
+  // 连接僵了（一分钟没收到东西）：回前台也重连
+  socks[2].open();
+  ctx.termSess.lastRx = Date.now() - 120000;
+  visible[1]();
+  assert(socks.length === 4 && socks[2].onclose === null, '僵死连接被换掉');
+  // 会话已不在
+  socks[3].open();
+  socks[3].msg('{"t":"gone"}');
+  socks[3].drop();
+  assert(socks.length === 4 && state() === '已断开' && !saved.has('fanoutTerm'), '会话没了：已断开，不再重连');
+
+  // 点关闭：发 close 真关
+  await ctx.openTerm('tk2', '东京');
+  await flush(5);
+  const s4 = socks[socks.length - 1];
+  s4.open();
+  s4.msg('{"t":"sess","id":"R2"}');
+  ctx.termClose();
+  assert(s4.sent.includes('{"t":"close"}') && !saved.has('fanoutTerm') && el('#termView').hidden === true, '关闭按钮发 close');
+  const n = socks.length;
+  s4.drop();
+  assert(socks.length === n, '关了不重连');
+
+  // 重连途中点关闭：另开一条去关
+  await ctx.openTerm('tk3', '东京');
+  await flush(5);
+  const s5 = socks[socks.length - 1];
+  s5.open();
+  s5.msg('{"t":"sess","id":"R3"}');
+  document.hidden = true;
+  s5.drop();
+  ctx.termClose();
+  document.hidden = false;
+  const k = socks[socks.length - 1];
+  assert(k.protos[1] === 'r.R3', '断线时关闭也带令牌去关');
+  k.open();
+  assert(k.sent.includes('{"t":"close"}'), '关闭连接发 close');
+
+  // 老子机（不发令牌）：断了就断，不重连
+  await ctx.openTerm('tk4', '东京');
+  await flush(5);
+  const s7 = socks[socks.length - 1];
+  s7.open();
+  s7.drop();
+  assert(socks[socks.length - 1] === s7 && state() === '已断开', '没令牌：断开不重连');
+  ctx.termClose();
+
+  // 页面被回收重新加载：接回原会话
+  saved.set('fanoutTerm', JSON.stringify({server: 'ab12', name: '东京', token: 'R9'}));
+  ctx.termResumeSaved();
+  await flush(5);
+  const s8 = socks[socks.length - 1];
+  assert(s8.protos[1] === 'r.R9' && state() === '重连中' && el('#termView').hidden === false, '刷新后带令牌接回');
+  ctx.termClose();
+}
+
 // ---- v1.7.0 跨 VPS 用户 ----
 {
   ctx.srvCur = 'local';
