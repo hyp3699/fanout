@@ -3572,10 +3572,12 @@ async function run(name, want, fn){
   ctx.sshKeys = [{ id: 'local|SHA256:x', server: '本机', fp: 'SHA256:x', name: 'fanout-20261214' }];
   ctx.openSSHEdit('');
   assert(el('#sshPort').value === '22' && el('#sshUser').value === 'root' && el('#sshName').value === '', '添加表单：端口 22、用户名 root');
+  assert(el('#sshEditHint').hidden === true && el('#sshEditHint').textContent === '', '添加表单不再写提示文案（v1.7.22 删）');
   assert(el('#sshKeyPick').innerHTML.includes('local|SHA256:x') && el('#sshKeyPick').innerHTML.includes('fanout-20261214'), '下拉列出面板密钥管理里的私钥');
   ctx.openSSHEdit('h1');
   assert(el('#sshName').value === '备份机' && el('#sshHost').value === '1.2.3.4' && el('#sshPort').value === '2222', '编辑回填');
   assert(el('#sshPass').value === '' && el('#sshEditHint').textContent.includes('留空就是不改'), '编辑时密码留空 = 不改');
+  assert(el('#sshEditHint').hidden === false, '编辑时提示重新显示');
   ctx.sshAuthView('key');
   assert(el('#sshKeyPane').hidden === false && el('#sshPwPane').hidden === true, '切到私钥：显示私钥区、收起密码');
   ctx.sshAuthView('password');
@@ -3628,8 +3630,10 @@ async function run(name, want, fn){
   assert(String(socks2[0].url).includes('api/ssh/ws'), 'SSH 连 api/ssh/ws');
   assert(ctx.termSess && ctx.termSess.mode === 'ssh', '终端以 SSH 模式打开');
   assert(el('#tvMode').hidden === false && el('#tvJoin').hidden === false, 'SSH 模式：顶栏显示 SSH 标记与「发送加入命令」');
-  assert(el('#tvFiles').hidden === true, 'SSH 模式不显示面板自己的「文件」（对 SSH 机不适用）');
+  assert(el('#tvFiles').hidden === false, 'SSH 模式也有「文件」（v1.7.22：走 SSH 那台机器的 SFTP）');
   assert(el('#tvName').textContent === '备份机', '标题是机器名');
+  assert(el('#tvTabs').innerHTML.includes('data-termtab=') && el('#tvTabs').innerHTML.includes('备份机'), '标签条上出现这台机器');
+  assert(ctx.termTabs.length === 1 && ctx.termTabs[0] === ctx.termSess && ctx.termSess.hostID === 'h1', '标签记着是哪台机器');
 
   // 发送加入命令：生成 → 确认 → 写进当前会话
   ctx.confirmBox = async () => true;
@@ -3655,4 +3659,172 @@ async function run(name, want, fn){
   assert(el('#tvJoin').hidden === true && el('#tvFiles').hidden === false && el('#tvMode').hidden === true, '普通终端：没有发送加入命令，有文件按钮');
   ctx.termClose();
   ctx.fetch = f4;
+}
+
+// ---- v1.7.22：多台终端会话（网页终端 + SSH）同时连着，标签条切换、各自独立关闭、收起再展开 ----
+{
+  responses['api/unlock'] = {ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false};
+  ctx.unlockReset();
+  const socks = [];
+  class FakeWS {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+    msg(d) { if (this.onmessage) this.onmessage({data: d}); }
+    drop() { this.readyState = 3; if (this.onclose) this.onclose(); }
+  }
+  class FakeTerm {
+    constructor() { this.cols = 80; this.rows = 24; this.out = []; this.resets = 0; }
+    loadAddon() {} open(el) { this.el = el; } focus() {} blur() {} dispose() { this.dead = true; }
+    onResize() {} write(d) { this.out.push(d); } reset() { this.resets++; } onData(fn) { this.dataFn = fn; }
+    refresh() {} attachCustomKeyEventHandler() {} hasSelection() { return false; }
+  }
+  const FA = {FitAddon: class { fit() {} proposeDimensions() { return {cols: 80, rows: 24}; } }};
+  Object.assign(ctx, {WebSocket: FakeWS, Terminal: FakeTerm, FitAddon: FA, TextEncoder});
+  Object.assign(win, {Terminal: FakeTerm, FitAddon: FA, innerWidth: 1000, addEventListener: () => {}, removeEventListener: () => {}});
+
+  ctx.termClose();
+  ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
+  assert(ctx.termTabs.length === 0 && el('#termView').hidden === true, '起点：没有会话，终端收起');
+
+  // 两台 SSH 机器各开一个标签
+  const f5 = ctx.fetch;
+  ctx.fetch = async (url) => {
+    if (String(url).includes('api/ssh/ticket')) {
+      const id = JSON.parse(arguments[1] ? arguments[1].body : '{}').id;
+      return {ok: true, status: 200, json: async () => ({ticket: 'T-' + id, name: id === 'hA' ? '东京' : '大阪'})};
+    }
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  const sA = await ctx.openTerm('tkA', '东京', null, {mode: 'ssh', hostID: 'hA'});
+  const sB = await ctx.openTerm('tkB', '大阪', null, {mode: 'ssh', hostID: 'hB'});
+  await flush(5);
+  assert(ctx.termTabs.length === 2 && socks.length === 2, '两台各一条会话，不是互相挤掉');
+  assert(ctx.termSess === sB && el('#tvName').textContent === '大阪', '后开的那个是当前标签');
+  const bar = el('#tvTabs').innerHTML;
+  assert(bar.includes('东京') && bar.includes('大阪') && (bar.split('data-termtab=').length - 1) === 2, '标签条列出两台');
+  assert(!el('#tvTabs').hidden && bar.includes('data-termtabx='), '标签条可见、每个带关闭');
+  // 容器：两个 xterm 容器都在 #termBox 里，只显示当前那个
+  assert(ctx.termTabs.every(s => s.box) && ctx.termTabs.filter(s => !s.box.hidden).length === 1 && sB.box.hidden === false, '只显示当前标签的终端，其他藏着');
+  assert(sA.term !== sB.term && sA.ws !== sB.ws, '各有自己的 xterm 与 WebSocket');
+
+  socks[0].open(); socks[0].msg('{"t":"sess","id":"S-A"}');
+  socks[1].open(); socks[1].msg('{"t":"sess","id":"S-B"}');
+  assert(sA.token === 'S-A' && sB.token === 'S-B', '两台的会话令牌各自记着');
+
+  // 切回第一台：不重连、不关任何会话
+  ctx.termActivate(sA, false);
+  assert(ctx.termSess === sA && el('#tvName').textContent === '东京' && sA.box.hidden === false && sB.box.hidden === true, '点标签切到那台');
+  assert(socks.length === 2 && socks.every(w => w.readyState === 1), '切换不新建连接，两条都还连着');
+  assert(!socks[1].sent.includes('{"t":"close"}'), '切走不等于关闭');
+
+  // SSH 列表：已连接的那台给「切回」，没连的给「连接」
+  ctx.sshHosts = [{id: 'hA', name: '东京', host: '1.2.3.4', port: 22, user: 'root', auth: 'password', has_pass: true, host_fp: 'SHA256:aaa'},
+    {id: 'hC', name: '新加坡', host: '5.6.7.8', port: 22, user: 'root', auth: 'password', has_pass: true}];
+  ctx.renderSSHBox();
+  const sh = el('#sshList').innerHTML;
+  assert(sh.includes('data-sshgo="hA"') && sh.includes('已连接') && !sh.includes('data-sshgo="hC"'), '已连接的那台标出来、给切回');
+  assert(sh.includes('data-sshconn="hA"') && sh.includes('data-sshconn="hC"'), '两台都还能再连一个 / 新连');
+  assert(ctx.termOnline('ssh', 'hA') === sA && ctx.termOnline('ssh', 'hC') === null, '按机器 id 找得到已连的标签');
+  ctx.sshGo('hA');
+  assert(ctx.termSess === sA && el('#termView').hidden === false, '列表「切回」直接切过去');
+
+  // 文件按钮跟着当前标签走：SSH 走 /api/ssh/files，普通终端走 /api/term/files
+  ctx.fmOpen();
+  assert(ctx.fm.ssh === 'S-A' && ctx.fm.name === '东京', 'SSH 标签的文件管理用这条会话');
+  assert(ctx.fmURL('list', {path: '/root'}) === 'api/ssh/files/list?ssh=S-A&path=%2Froot', 'SSH 文件接口带会话令牌');
+  ctx.termActivate(sB, false);
+  ctx.fmOpen();
+  assert(ctx.fmURL('read', {path: '/etc/hosts'}) === 'api/ssh/files/read?ssh=S-B&path=%2Fetc%2Fhosts', '换标签后文件操作跟着换机器');
+  ctx.fm.ssh = '';
+
+  // 网页终端也开一个：跟 SSH 一起在标签条里
+  let termTicketReq = null;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('api/term/ticket')) { termTicketReq = JSON.parse(opts.body); return {ok: true, status: 200, json: async () => ({ticket: 'TK-P', name: '香港'})}; }
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  await ctx.openTermAuth('ab12');
+  await flush(5);
+  const sP = ctx.termSess;
+  assert(termTicketReq && termTicketReq.server === 'ab12' && sP.mode === 'term' && ctx.termTabs.length === 3, '网页终端也作为一个标签接进来');
+  assert(el('#tvJoin').hidden === true && el('#tvMode').hidden === true && el('#tvFiles').hidden === false, '普通终端：没有 SSH 标记、有文件');
+  ctx.fmOpen();
+  assert(ctx.fmURL('list', {path: '/root'}) === 'api/term/files/list?server=ab12&path=%2Froot', '普通终端仍走面板 / 子机文件接口');
+  // 同一台再点一次「终端」：接回那个标签，不重开
+  const nSock = socks.length;
+  await ctx.openTermAuth('ab12');
+  assert(socks.length === nSock && ctx.termSess === sP, '同一台再开是切回去，不重开一条');
+
+  // 切到 SSH 标签：顶栏换成 SSH 的按钮
+  ctx.termActivate(sA, false);
+  assert(el('#tvJoin').hidden === false && el('#tvMode').hidden === false, '切回 SSH：发送加入命令又出来');
+
+  // 关闭当前这一个：只关它，别的照旧
+  const before = socks.length;
+  ctx.termCloseTab(sA);
+  assert(socks[0].sent.includes('{"t":"close"}'), '关的是当前这个会话');
+  assert(ctx.termTabs.length === 2 && ctx.termSess !== sA && ctx.termSess !== null, '关掉后切到相邻标签');
+  assert(socks[1].readyState === 1 && !socks[1].sent.includes('{"t":"close"}'), '别的会话不受影响');
+  assert(ctx.termOnline('ssh', 'hA') === null && ctx.termOnline('ssh', 'hB') === sB, '关掉的那台不再算已连接');
+
+  // 收起：会话都留着，右下角浮出入口；展开后还在
+  ctx.termCollapse();
+  assert(el('#termView').hidden === true && ctx.termTabs.length === 2, '收起只是藏起来，会话都留着');
+  assert(el('#termFloat').hidden === false, '收起后右下角有入口');
+  assert(socks[1].readyState === 1, '收起后连接不断');
+  ctx.termReopen();
+  assert(el('#termView').hidden === false && el('#termFloat').hidden === true && ctx.termSess, '点入口回到终端');
+  termTicketReq = null;
+
+  // 全关：最后一个关掉整个终端收起
+  ctx.termCloseTab(ctx.termSess);
+  ctx.termCloseTab(ctx.termSess);
+  assert(ctx.termTabs.length === 0 && el('#termView').hidden === true && el('#termFloat').hidden === true, '全部关完收起终端');
+  assert(el('#tvTabs').hidden === true && el('#tvTabs').innerHTML === '', '没有会话时标签条不占地方');
+  ctx.fetch = f5;
+}
+
+// ---- v1.7.22：刷新页面后把所有终端标签一起接回来 ----
+{
+  responses['api/unlock'] = {ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false};
+  ctx.unlockReset();
+  const socks = [];
+  class FakeWS2 {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+    msg(d) { if (this.onmessage) this.onmessage({data: d}); }
+    drop() { this.readyState = 3; if (this.onclose) this.onclose(); }
+  }
+  class FakeTerm2 {
+    constructor() { this.cols = 80; this.rows = 24; this.out = []; this.resets = 0; }
+    loadAddon() {} open() {} focus() {} blur() {} dispose() {} onResize() {}
+    write(d) { this.out.push(d); } reset() {} onData(fn) { this.dataFn = fn; } refresh() {}
+    attachCustomKeyEventHandler() {} hasSelection() { return false; }
+  }
+  const FA2 = {FitAddon: class { fit() {} proposeDimensions() { return {cols: 80, rows: 24}; } }};
+  Object.assign(ctx, {WebSocket: FakeWS2, Terminal: FakeTerm2, FitAddon: FA2, TextEncoder});
+  Object.assign(win, {Terminal: FakeTerm2, FitAddon: FA2});
+
+  ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
+  ctx.termStore().setItem('fanoutTerm', JSON.stringify({
+    server: 'local', name: '大阪', token: 'R-B', mode: 'ssh', host: 'hB',
+    tabs: [{id: 101, server: 'local', name: '东京', token: 'R-A', mode: 'ssh', host: 'hA'},
+      {id: 102, server: 'ab12', name: '香港', token: 'R-C', mode: 'term', host: ''},
+      {id: 103, server: 'local', name: '大阪', token: 'R-B', mode: 'ssh', host: 'hB'}],
+  }));
+  await ctx.termResumeSaved();
+  await flush(10);
+  assert(ctx.termTabs.length === 3, '刷新后三个标签都接回来');
+  assert(ctx.termTabs.filter(s => s.mode === 'ssh').length === 2, 'SSH 标签按类型还原');
+  assert(socks.length === 3 && socks.every(w => w.protos[1].startsWith('r.')), '每个标签带自己的令牌续连');
+  assert(socks.map(w => w.protos[1]).sort().join(',') === 'r.R-A,r.R-B,r.R-C', '令牌与标签一一对应');
+  assert(ctx.termSess && ctx.termSess.name === '大阪', '回到刚才当前的那个标签');
+  // 会话已经不在了：那个标签自动拿掉，不留在那儿
+  socks.find(w => w.protos[1] === 'r.R-A').msg('{"t":"gone"}');
+  assert(ctx.termTabs.length === 2 && !ctx.termTabs.some(s => s.name === '东京'), '接不回来的标签自动拿掉');
+  ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
 }

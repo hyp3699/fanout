@@ -1,4 +1,5 @@
-/* SSH 客户端（v1.7.21）：VPS 弹窗底部「SSH」→ 已保存的 SSH 机器列表 → 全屏 xterm 里连。
+/* SSH 客户端（v1.7.22）：VPS 弹窗底部「SSH」→ 已保存的 SSH 机器列表 → 全屏 xterm 里连。
+   可以同时连着多台（各是一条 SSH 会话、一张终端标签），列表上标「已连接」，点「切回」直接切过去。
    密码与私钥都在主面板服务端 AES-256-GCM 加密保存，这里只拿得到 has_pass / has_key 状态。
    依赖 app.js 的 $ / api / esc / toast / openModal / closeModal,
    admin.js 的 postJSON / confirmBox, servers.js 的 openSrvBox,
@@ -24,15 +25,24 @@ function sshFPText(h){
 
 function sshAddrText(h){ return h.user + '@' + h.host + ':' + h.port; }
 
+// 这台机器已经开着 SSH 标签？（可以同时连多台，列表上标「已连接」给「切回」）
+function sshOnline(id){
+  return typeof termOnline === 'function' ? termOnline('ssh', id) : null;
+}
+
 function sshRowHTML(h){
+  const on = sshOnline(h.id);
   return '<div class="card sshrow">'
     + '<div class="srvtop"><span class="dot' + (h.host_fp ? ' up' : ' warn') + '"></span>'
     + '<strong>' + esc(h.name) + '</strong>'
     + '<span class="badge acc">' + esc(sshAuthText(h)) + '</span>'
+    + (on ? '<span class="badge ok">已连接</span>' : '')
     + '<span class="spacer"></span>' + sshFPText(h) + '</div>'
     + '<div class="addr">' + esc(sshAddrText(h)) + '</div>'
     + '<div class="acts">'
-    + '<button class="primary" data-sshconn="' + esc(h.id) + '">连接</button>'
+    + (on ? '<button class="primary" data-sshgo="' + esc(h.id) + '">切回</button>'
+          + '<button data-sshconn="' + esc(h.id) + '">再连一个</button>'
+        : '<button class="primary" data-sshconn="' + esc(h.id) + '">连接</button>')
     + '<button data-sshedit="' + esc(h.id) + '">编辑</button>'
     + (h.host_fp ? '<button data-sshfp="' + esc(h.id) + '">重置指纹</button>' : '')
     + '<button class="danger" data-sshdel="' + esc(h.id) + '">删除</button>'
@@ -101,10 +111,12 @@ function openSSHEdit(id){
   if($('#sshKeyPick')) $('#sshKeyPick').innerHTML = sshKeyOptions(h ? h.key_id : '');
   const hint = $('#sshEditHint');
   if(hint){
-    hint.textContent = h
+    const tip = h
       ? '密码 / 私钥留空就是不改。' + (h.auth === 'password' && h.has_pass ? '已保存密码。' : '')
         + (h.auth === 'key' && h.has_key ? '已保存私钥' + (h.key_name ? '（' + h.key_name + '）' : '') + '。' : '')
-      : '密码和私钥在主面板服务端加密保存，网页拿不到原文。';
+      : '';
+    hint.textContent = tip;
+    hint.hidden = !tip;
   }
   sshAuthView(h ? h.auth : 'password');
   openModal('sshedit');
@@ -165,7 +177,8 @@ async function sshResetFP(id){
   await loadSSH();
 }
 
-// 连接：先换票据（服务端此时就连上了，错在哪里当场报），再开全屏终端
+// 连接：先换票据（服务端此时就连上了，错在哪里当场报），再开一个终端标签。
+// 不关前面已经连着的会话：可以同时连着多台 VPS，在标签条上一键切。
 var sshConnecting = false;
 async function sshConnect(id){
   const h = sshHostByID(id);
@@ -183,7 +196,16 @@ async function sshConnect(id){
   }
   if(!d || d.error || !d.ticket) return toast((d && d.error) || '连接失败', true);
   loadSSH(); // 首次连接会记下指纹，回来刷新一下状态
-  openTerm(d.ticket, d.name || h.name, null, {mode: 'ssh'});
+  openTerm(d.ticket, d.name || h.name, null, {mode: 'ssh', hostID: id});
+}
+
+// 切回已经连着的那台：不重连，直接把它那个标签显出来
+function sshGo(id){
+  const s = sshOnline(id);
+  if(!s) return sshConnect(id);
+  termReopen();
+  termActivate(s, true);
+  closeModal('sshbox');
 }
 
 function initSSH(){
@@ -200,7 +222,8 @@ function initSSH(){
       const t = e.target && e.target.closest ? e.target : null;
       if(!t) return;
       let b;
-      if((b = t.closest('[data-sshconn]'))) sshConnect(b.dataset.sshconn);
+      if((b = t.closest('[data-sshgo]'))) sshGo(b.dataset.sshgo);
+      else if((b = t.closest('[data-sshconn]'))) sshConnect(b.dataset.sshconn);
       else if((b = t.closest('[data-sshedit]'))) openSSHEdit(b.dataset.sshedit);
       else if((b = t.closest('[data-sshdel]'))) sshDelete(b.dataset.sshdel);
       else if((b = t.closest('[data-sshfp]'))) sshResetFP(b.dataset.sshfp);

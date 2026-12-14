@@ -205,7 +205,28 @@ details.cfonce[open] summary{margin-bottom:10px}
 .termbar button{flex:0 0 auto}
 /* 从别的弹窗里开终端：那个弹窗先藏起来，关终端后原样回来 */
 .modal.open.underterm{display:none}
-.termbox{flex:1;min-height:0;padding:4px 6px;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+/* v1.7.22：多会话标签条（网页终端 + SSH 终端都在这里切） */
+.termtabs{flex:0 0 auto;display:flex;gap:6px;padding:4px 8px;overflow-x:auto;overflow-y:hidden;white-space:nowrap;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch;border-bottom:1px solid var(--line);background:#0f1218}
+.termtabs[hidden]{display:none}
+.termtabs::-webkit-scrollbar{display:none}
+.termtab{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;max-width:42vw;padding:3px 8px;border:1px solid var(--line);
+  border-radius:8px;background:#161a21;color:var(--dim);font-size:11px;line-height:1.6;cursor:pointer}
+.termtab.on{background:#1f2733;color:var(--fg);border-color:#34506e}
+.termtab .ttn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.termtab .ttk{flex:0 0 auto;font-size:9px;opacity:.75;border:1px solid var(--line);border-radius:4px;padding:0 3px}
+.termtab .ttx{flex:0 0 auto;opacity:.6;padding:0 2px;font-size:10px}
+.termtab.add{font-size:13px;padding:1px 9px}
+/* 每个标签一个容器，切走的 display:none，连着的会话在后台不动 */
+.termbox{flex:1;min-height:0;padding:0;position:relative;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.termhost{position:absolute;top:0;left:0;right:0;bottom:0;padding:4px 6px}
+.termhost[hidden]{display:none}
+/* 收起终端回到面板后右下角浮一个入口，点回去接上所有会话 */
+.termfloat{position:fixed;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:44;display:inline-flex;align-items:center;gap:5px;
+  padding:8px 14px;border-radius:22px;border:1px solid #34506e;background:#1f2733;color:var(--fg);font-size:12px;
+  box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:pointer}
+.termfloat[hidden]{display:none}
+.termfloat span:not(:empty){background:#34506e;border-radius:9px;padding:0 5px;font-size:10px}
 /* v1.7.9：有字的行也不交给浏览器 / xterm 自己滚；行里的 span 会被重绘换掉，不让它们当触摸目标 */
 .termbox .xterm,.termbox .xterm-screen,.termbox .xterm-viewport,.termbox .xterm-rows,.termbox .xterm-rows *,.termbox canvas,.termbox .xterm-helper-textarea{touch-action:none}
 .termbox .xterm-rows{pointer-events:none}

@@ -180,25 +180,37 @@ func (d *passkeyData) user(rpID string) *pkUser {
 
 // ---- RP ID / 来源 ----
 
+// passkeyHostOK 只读判定：这个请求的访问方式能不能用通行密钥，能就返回 RP ID。
+// 只看主机名（域名、非 IP）和是不是 HTTPS，**不看 Origin 头**：
+// 浏览器发 GET 不带 Origin，验证窗拉状态（GET /api/unlock）用 passkeyRP 判会恒失败。
+func (a *Auth) passkeyHostOK(r *http.Request) (string, error) {
+	host := a.passkeyHost(r)
+	if host == "" {
+		return "", errPasskeyOrigin
+	}
+	if passkeyIsIP(host) {
+		return "", errPasskeyIPHost
+	}
+	for _, c := range host {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
+			return "", errPasskeyOrigin
+		}
+	}
+	if !a.isHTTPS(r) {
+		return "", errPasskeyOrigin
+	}
+	return host, nil
+}
+
 // passkeyRP 从请求推出 RP ID 和期望来源。
 // 主机名只采信 r.Host 或可信反代的 X-Forwarded-Host（同 originIsHost）；
 // 是 IP 就报 errPasskeyIPHost。来源取浏览器的 Origin 头：必须是 https，
 // 主机名与 RP ID 相同，端口随意（面板可能挂在非 443 端口，nginx 的 $host 不带端口）。
+// 只有 begin / finish 这类真正签发、校验挑战的流程走这里。
 func (a *Auth) passkeyRP(r *http.Request) (rpID, origin string, err error) {
-	host := a.passkeyHost(r)
-	if host == "" {
-		return "", "", errPasskeyOrigin
-	}
-	if passkeyIsIP(host) {
-		return "", "", errPasskeyIPHost
-	}
-	for _, c := range host {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
-			return "", "", errPasskeyOrigin
-		}
-	}
-	if !a.isHTTPS(r) {
-		return "", "", errPasskeyOrigin
+	host, err := a.passkeyHostOK(r)
+	if err != nil {
+		return "", "", err
 	}
 	src := r.Header.Get("Origin")
 	u, perr := url.Parse(src)

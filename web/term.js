@@ -1,4 +1,6 @@
-/* 网页终端：登录着直接换一次性票据（v1.7.17 起不再重新验证），再开 WebSocket。
+/* 全屏终端工作区（v1.7.22 起多会话）：本机 / 子机的网页终端与 SSH 终端都是一张标签，
+   各有自己的 xterm、WebSocket 与服务端会话；切走只是藏起来，后台照旧连着。
+   登录着直接换一次性票据（v1.7.17 起不再重新验证），再开 WebSocket。
    依赖 app.js 的 $ / esc / toast / srvCur / openModal / closeModal，
    servers.js 的 srvName，admin.js 的 postJSON。xterm.js 打开时才加载。 */
 
@@ -43,9 +45,12 @@ async function termLoadLib(){
 
 // v1.7.17：开终端不再重新验证，登录着就直接换一次性票据；
 // v1.7.21：票据接口也要过 12 小时安全验证，没验过就先弹验证窗，验完自动接着开。
+// v1.7.22：这一台已经开着终端就切回那个标签（不重开、不断前面连着的其他会话）。
 var termOpening = false;
 async function openTermAuth(id){
   termTarget = id || srvCur || 'local';
+  const open0 = termFindTab('term', termTarget);
+  if(open0){ termReopen(); termActivate(open0, true); return; }
   if(termOpening) return;
   termOpening = true;
   let d;
@@ -58,7 +63,7 @@ async function openTermAuth(id){
     return;
   }
   if(!d || d.error || !d.ticket) return toast((d && d.error) || '失败', true);
-  openTerm(d.ticket, d.name || srvName(termTarget));
+  openTerm(d.ticket, d.name || srvName(termTarget), null, {mode: 'term', server: termTarget});
 }
 
 // 票据不进 URL（会落进 nginx 访问日志 / 浏览器历史），放在 WebSocket 子协议里。
@@ -75,7 +80,10 @@ function termProtocols(ticket, proto){ return [proto || 'fanout-term', 't.' + ti
 // 续连：令牌同样只放子协议
 function termResumeProtocols(tok, proto){ return [proto || 'fanout-term', 'r.' + tok]; }
 
-function termState(t){
+function termState(t, s){
+  s = s || termSess;
+  if(s) s.state = t || '';
+  if(s && s !== termSess) return;
   const el = $('#tvState');
   if(el) el.textContent = t || '';
 }
@@ -103,15 +111,38 @@ function termStore(){
   try{ return typeof sessionStorage !== 'undefined' ? sessionStorage : null; }catch(e){ return null; }
 }
 
-function termSave(s){
-  const st = termStore();
-  if(st && s.token) try{ st.setItem(TERM_SAVE, JSON.stringify({server: s.server, name: s.name, token: s.token, mode: s.mode})); }catch(e){}
+/* ---- 多个终端会话（v1.7.22）----
+   本机、子机的网页终端与 SSH 终端都在这一套里：每个标签一个 xterm 实例、一条 WebSocket、
+   一个服务端会话。切走只是把容器藏起来（连着的就一直连着，后台输出照旧进各自的缓冲），
+   切回来时 refit 重画。顶栏「关闭」只关当前这个，最后一个关掉才收起整个终端。 */
+var termTabs = [];
+var termSeq = 0;
+
+function termTabSaveList(){
+  return termTabs.filter(s => s.token && !s.over).map(s => ({id: s.id, server: s.server, host: s.hostID || '',
+    name: s.name, token: s.token, mode: s.mode}));
 }
 
-function termForget(){
+// 记进 sessionStorage：页面被系统回收后回来把每个标签都接回去。
+// 顶层放当前标签（老版本只认顶层），tabs 放全部。
+function termSave(){
   const st = termStore();
-  if(st) try{ st.removeItem(TERM_SAVE); }catch(e){}
+  if(!st) return;
+  const tabs = termTabSaveList();
+  if(!tabs.length){
+    try{ st.removeItem(TERM_SAVE); }catch(e){}
+    return;
+  }
+  const cur = termSess && tabs.find(x => x.id === termSess.id);
+  const top = cur || tabs[0];
+  try{
+    st.setItem(TERM_SAVE, JSON.stringify({server: top.server, name: top.name, token: top.token,
+      mode: top.mode, host: top.host || '', tabs}));
+  }catch(e){}
 }
+
+// 会话结束 / 关闭：按剩下的标签重写一遍（一个不剩就删掉）
+function termForget(){ termSave(); }
 
 function termHidden(){ return typeof document !== 'undefined' && !!document.hidden; }
 
@@ -131,52 +162,118 @@ function termKeyEvent(s, e){
   return true;
 }
 
+// 开一个终端标签：普通网页终端与 SSH 终端都走这里。
+// 调用方决定是「接回已有标签」还是「再开一个」（见 openTermAuth / ssh.js）。
 async function openTerm(ticket, name, resume, opts){
   opts = opts || {};
   try{ await termLoadLib(); }catch(e){ return toast('终端组件加载失败', true); }
-  termClose();
-  termCoverModals(true);
-  $('#termView').hidden = false;
-  termLockPage(true);
-  termVVMax = 0;
-  termFitView();
-  $('#tvName').textContent = name;
-  // SSH 模式：标题栏标一下 SSH、给「发送加入命令」，文件管理是面板自己的（对 SSH 机器不适用）不显示
   const sshMode = opts.mode === 'ssh';
-  if($('#tvMode')) $('#tvMode').hidden = !sshMode;
-  if($('#tvJoin')) $('#tvJoin').hidden = !sshMode;
-  if($('#tvFiles')) $('#tvFiles').hidden = sshMode;
-  const small = window.innerWidth < 600;
+  termViewShow();
+  termSeq++;
+  const s = {
+    id: termSeq, name: name || '', server: opts.server || termTarget,
+    hostID: opts.hostID || '', mode: sshMode ? 'ssh' : 'term',
+    proto: sshMode ? 'fanout-ssh' : 'fanout-term',
+    wsPath: sshMode ? 'api/ssh/ws' : 'api/term/ws',
+    token: (resume && resume.token) || '', enc: new TextEncoder(),
+    ws: null, term: null, fit: null, box: null, state: '',
+    closed: false, over: false, tries: 0, timer: 0, tick: 0, lastRx: Date.now(), mod: null, fitT: 0,
+    touch: null, fling: null, flingRaf: 0, vvDirty: false,
+    imeComposing: false, imeConfirmEnter: false, imeBase: null, imeHandled: false, imeTimer: 0, wheeling: false,
+    boot: !!(resume && resume.reload),
+  };
+  // 刷新页面后接回：只试几次
+  if(s.boot) s.tries = TERM_MAX_TRIES - 3;
+  termTabs.push(s);
+  termActivate(s);
+  termSave();
+  termTabsRender();
+  s.tick = setInterval(() => termWake(s), 15000);
+  if(s.token) termConnect(s, termResumeProtocols(s.token, s.proto), true);
+  else termConnect(s, termProtocols(ticket, s.proto), false);
+  return s;
+}
+
+// 已连着同一台就拿回那个标签（普通终端看 server，SSH 看机器 id）
+function termFindTab(mode, key, hostID){
+  if(!key && !hostID) return null;
+  return termTabs.find(s => s.mode === (mode || 'term')
+    && (hostID ? s.hostID === hostID : s.server === key)) || null;
+}
+
+// 给这个标签建容器与 xterm（只在它当前台、容器可见时才能量尺寸）
+function termBuild(s){
+  const small = (typeof window !== 'undefined' && window.innerWidth < 600);
   const term = new Terminal({cursorBlink: true, fontSize: small ? 12 : 14, scrollback: 5000,
     fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace', theme: {background: '#0b0e12'}});
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  term.open($('#termBox'));
+  term.open(s.box);
+  s.term = term;
+  s.fit = fit;
   try{ fit.fit(); }catch(e){}
-  const enc = new TextEncoder();
-  const s = termSess = {term, fit, enc, ws: null, name, server: termTarget, token: (resume && resume.token) || '',
-    mode: sshMode ? 'ssh' : 'term', proto: sshMode ? 'fanout-ssh' : 'fanout-term',
-    wsPath: sshMode ? 'api/ssh/ws' : 'api/term/ws',
-    closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0,
-    touch: null, fling: null, flingRaf: 0, vvDirty: false,
-    imeComposing: false, imeConfirmEnter: false, imeBase: null, imeHandled: false, imeTimer: 0, wheeling: false};
-  // 刷新页面后接回：只试几次
-  if(resume && resume.reload) s.tries = TERM_MAX_TRIES - 3;
-  if(s.token) termSave(s);
   term.onData(d => termInput(s, d));
-  termSyncMods();
   // 电脑上：鼠标选中即复制；Ctrl+Shift+C 复制选区（Ctrl+C 仍是中断）
   if(term.attachCustomKeyEventHandler) term.attachCustomKeyEventHandler(e => termKeyEvent(s, e));
   s.onUp = e => { if(e.pointerType === 'mouse' && e.button === 0 && termSelection(s)) termCopySel(s); };
-  const box = $('#termBox');
-  if(box && box.addEventListener) box.addEventListener('pointerup', s.onUp);
-  termTouchBind(s, box, true);
-  termImeBind(s, true);
+  if(s.box && s.box.addEventListener) s.box.addEventListener('pointerup', s.onUp);
   term.onResize(sz => { if(s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({t: 'resize', cols: sz.cols, rows: sz.rows})); });
+}
+
+// 让这个标签当前台：容器显出来、refit 重画、焦点给它。其他标签只是藏起来，连接不断。
+function termActivate(s, focus){
+  if(!s || s.closed) return;
+  const prev = termSess;
+  if(prev && prev !== s) termPause(prev);
+  termSess = s;
+  const box = $('#termBox');
+  if(box && box.hidden) box.hidden = false;
+  if(!s.box){
+    const cell = document.createElement('div');
+    cell.className = 'termhost';
+    if(box && box.appendChild) box.appendChild(cell);
+    s.box = cell;
+  }
+  termTabs.forEach(x => { if(x.box) x.box.hidden = x !== s; });
+  if(!s.term) termBuild(s);
+  // 输入监听只挂一次：反复切换不能叠出一堆 handler
+  if(!s.touchBox) termTouchBind(s, box, true);
+  if(!s.imeL) termImeBind(s, true);
   termWatchViewport(true);
-  s.tick = setInterval(termWake, 15000);
-  if(s.token) termConnect(s, termResumeProtocols(s.token, s.proto), true);
-  else termConnect(s, termProtocols(ticket, s.proto), false);
+  termTitle(s);
+  termSyncMods();
+  termTabsRender();
+  try{ s.fit.fit(); }catch(e){}
+  try{ s.term.refresh(0, Math.max(0, s.term.rows - 1)); }catch(e){}
+  if(s.ws && s.ws.readyState === 1){
+    try{ s.ws.send(JSON.stringify({t: 'resize', cols: s.term.cols, rows: s.term.rows})); }catch(e){}
+  }
+  if(focus !== false) setTimeout(() => { try{ if(termSess === s) s.term.focus(); }catch(e){} }, 30);
+  termFloatSync();
+}
+
+// 切走的标签：解绑输入、收键盘、停惯性；会话本身不动
+function termPause(s){
+  if(!s) return;
+  const box = $('#termBox');
+  termTouchBind(s, box, false);
+  termImeBind(s, false);
+  termFlingStop(s);
+  s.mod = null;
+  try{ s.term && s.term.blur(); }catch(e){}
+  if(s.box) s.box.hidden = true;
+}
+
+// 顶栏跟着当前会话走：名字、SSH 标记、状态
+function termTitle(s){
+  const n = $('#tvName');
+  if(n) n.textContent = (s && s.name) || '';
+  const m = $('#tvMode');
+  if(m) m.hidden = !s || s.mode !== 'ssh';
+  const j = $('#tvJoin');
+  if(j) j.hidden = !s || s.mode !== 'ssh';
+  const st = $('#tvState');
+  if(st) st.textContent = (s && s.state) || '';
 }
 
 function termDrop(ws){
@@ -188,7 +285,7 @@ function termDrop(ws){
 function termConnect(s, protos, resuming){
   termDrop(s.ws);
   s.ws = null;
-  termState(resuming ? '重连中' : '连接中');
+  termState(resuming ? '重连中' : '连接中', s);
   let ws;
   try{ ws = new WebSocket(termWSURL(s.term.cols, s.term.rows, s.wsPath), protos); }
   catch(e){ return termRetry(s); }
@@ -199,8 +296,8 @@ function termConnect(s, protos, resuming){
   ws.onopen = () => {
     if(s.ws !== ws) return;
     s.lastRx = Date.now();
-    if(!resuming){ s.tries = 0; termState(''); }
-    try{ s.term.focus(); }catch(e){}
+    if(!resuming){ s.tries = 0; termState('', s); }
+    if(termSess === s) try{ s.term.focus(); }catch(e){}
   };
   ws.onmessage = ev => {
     if(s.ws !== ws) return;
@@ -209,18 +306,24 @@ function termConnect(s, protos, resuming){
     if(fresh && !(c0 && termCtlMsg(ev.data))){
       fresh = false;
       s.tries = 0;
-      termState('');
+      termState('', s);
       // 续连：服务端先回放最近输出，清屏后照着重画
       if(resuming) try{ s.term.reset(); }catch(e){}
     }
     if(typeof ev.data === 'string'){
       const c = termCtl(ev.data);
-      if(c && c.t === 'sess' && c.id){ s.token = c.id; termSave(s); return; }
+      if(c && c.t === 'sess' && c.id){ s.token = c.id; termSave(); return; }
       const m = termCtlMsg(ev.data);
       if(m){
         s.over = true;
         termForget();
-        termState(m);
+        termState(m, s);
+        // 刷新页面接回时，会话早就不在了：这个标签直接拿掉
+        if(s.boot){
+          s.boot = false;
+          termDropTab(s, false);
+          return;
+        }
         if(m !== '已退出' && m !== '已断开') toast(m, true);
       }
       return;
@@ -239,15 +342,15 @@ function termEnd(s){
   s.over = true;
   clearTimeout(s.timer);
   termForget();
-  const st = $('#tvState').textContent;
-  if(!st || st === '连接中' || st === '重连中') termState('已断开');
+  const st = s.state;
+  if(!st || st === '连接中' || st === '重连中') termState('已断开', s);
   try{ s.term.write('\r\n\x1b[90m[已断开]\x1b[0m\r\n'); }catch(e){}
 }
 
 function termRetry(s){
-  if(s.closed || s.over || termSess !== s) return;
+  if(!s || s.closed || s.over) return;
   if(s.tries >= TERM_MAX_TRIES) return termEnd(s);
-  termState('重连中');
+  termState('重连中', s);
   clearTimeout(s.timer);
   s.timer = 0;
   if(termHidden()) return; // 回到前台再连
@@ -255,13 +358,17 @@ function termRetry(s){
   s.tries++;
   s.timer = setTimeout(() => {
     s.timer = 0;
-    if(termSess === s && !s.ws && !s.closed && !s.over) termConnect(s, termResumeProtocols(s.token, s.proto), true);
+    if(!s.closed && !s.over && !s.ws) termConnect(s, termResumeProtocols(s.token, s.proto), true);
   }, d);
 }
 
-// 回到前台 / 网络恢复 / 定时检查：连接没了或僵了就马上续连
-function termWake(){
-  const s = termSess;
+// 回到前台 / 网络恢复 / 定时检查：所有标签里连接没了或僵了的马上续连（后台的也接着保活）
+function termWake(one){
+  const list = one ? [one] : termTabs.slice();
+  list.forEach(s => termWakeOne(s));
+}
+
+function termWakeOne(s){
   if(!s || s.closed || s.over || !s.token || termHidden()) return;
   if(s.ws && s.ws.readyState === 0) return;
   if(s.ws && s.ws.readyState === 1 && Date.now() - s.lastRx < TERM_STALE) return;
@@ -272,51 +379,139 @@ function termWake(){
 }
 
 function termOnVisible(){
-  const s = termSess;
-  if(!s || termHidden()) return;
-  if(s.timer){ clearTimeout(s.timer); s.timer = 0; }
+  if(termHidden()) return;
+  termTabs.forEach(s => {
+    if(s.timer){ clearTimeout(s.timer); s.timer = 0; }
+  });
   termWake();
 }
 
-// 点关闭：真关，服务端杀掉整个会话；连接不在就另开一条去关
-function termKill(tok){
+// 点关闭：真关，服务端杀掉这个会话；连接不在就另开一条去关
+function termKill(s){
+  if(!s || !s.token) return;
   let ws;
-  const s = termSess;
-  try{ ws = new WebSocket(termWSURL(80, 24, s && s.wsPath), termResumeProtocols(tok, s && s.proto)); }catch(e){ return; }
+  try{ ws = new WebSocket(termWSURL(80, 24, s.wsPath), termResumeProtocols(s.token, s.proto)); }catch(e){ return; }
   ws.onopen = () => { try{ ws.send(JSON.stringify({t: 'close'})); }catch(e){} };
   ws.onmessage = ev => { if(typeof ev.data === 'string') try{ ws.close(); }catch(e){} };
   ws.onerror = () => {};
 }
 
-function termClose(){
-  const s = termSess;
-  termSess = null;
-  if(s){
-    s.closed = true;
-    clearTimeout(s.timer);
-    clearInterval(s.tick);
-    if(s.token && !s.over){
-      if(s.ws && s.ws.readyState === 1){
-        try{ s.ws.send(JSON.stringify({t: 'close'})); }catch(e){}
-      }else termKill(s.token);
-    }
-    termDrop(s.ws);
-    s.ws = null;
-    clearTimeout(s.fitT);
-    termWatchViewport(false);
-    const box = $('#termBox');
-    if(box && box.removeEventListener && s.onUp) box.removeEventListener('pointerup', s.onUp);
-    termTouchBind(s, box, false);
-    termImeBind(s, false);
-    termFlingStop(s);
-    try{ s.term.dispose(); }catch(e){}
+// 顶栏「关闭」：只关当前这一个标签，接着切到旁边的
+function termCloseTab(s){
+  if(s) termDropTab(s, true);
+}
+
+// 拿掉一个标签（kill = 通知服务端把会话也关掉）
+function termDropTab(s, kill){
+  const i = termTabs.indexOf(s);
+  if(i < 0) return;
+  termTabs.splice(i, 1);
+  const wasActive = termSess === s;
+  s.closed = true;
+  clearTimeout(s.timer);
+  clearInterval(s.tick);
+  clearTimeout(s.fitT);
+  if(kill && s.token && !s.over){
+    if(s.ws && s.ws.readyState === 1){
+      try{ s.ws.send(JSON.stringify({t: 'close'})); }catch(e){}
+    }else termKill(s);
   }
-  termForget();
-  termCloseSheets();
+  termDrop(s.ws);
+  s.ws = null;
+  const box = $('#termBox');
+  termTouchBind(s, box, false);
+  termImeBind(s, false);
+  termFlingStop(s);
+  if(s.box && s.box.remove) try{ s.box.remove(); }catch(e){}
+  s.box = null;
+  try{ s.term && s.term.dispose(); }catch(e){}
+  s.term = null;
+  if(wasActive) termSess = null;
+  termSave();
+  termTabsRender();
+  if(!termTabs.length) return termViewHide();
+  if(wasActive) termActivate(termTabs[Math.min(i, termTabs.length - 1)], true);
+}
+
+// 全部关掉（离开终端工作区）
+function termClose(){
+  termTabs.slice().forEach(s => termDropTab(s, true));
+  termViewHide();
+}
+
+// 展开 / 收起：收起只是藏起来，所有会话继续在后台连着
+function termViewShow(){
+  const v = $('#termView');
+  if(v) v.hidden = false;
+  termCoverModals(true);
+  termLockPage(true);
+  termVVMax = 0;
+  termFitView();
+  termFloatSync();
+}
+
+function termViewHide(){
   const v = $('#termView');
   if(v) v.hidden = true;
   termLockPage(false);
   termCoverModals(false);
+  termWatchViewport(false);
+  termCloseSheets();
+  termFloatSync();
+}
+
+// 收起终端回到面板：会话都留着，右下角浮出「终端」按钮点回来
+function termCollapse(){
+  if(!termTabs.length) return termClose();
+  termViewHide();
+}
+
+function termReopen(){
+  if(!termTabs.length) return;
+  termViewShow();
+  termActivate(termSess || termTabs[0], true);
+}
+
+// 已连着同一台机器（SSH 看机器 id）：列表上标「已连接」、给「切回」
+function termOnline(mode, hostID){
+  if(!hostID) return null;
+  return termTabs.find(s => s.mode === (mode || 'ssh') && s.hostID === hostID && !s.over && !s.closed) || null;
+}
+
+// 标签条：每台一个，点一下切过去，✕ 只关这个；SSH 模式带「＋」去 SSH 列表再连一台
+function termTabChipHTML(s){
+  const on = s === termSess ? ' on' : '';
+  return '<button type="button" class="termtab' + on + '" data-termtab="' + s.id + '" title="' + esc(s.name || '终端') + '">'
+    + (s.mode === 'ssh' ? '<span class="ttk">SSH</span>' : '')
+    + '<span class="ttn">' + esc(s.name || '终端') + '</span>'
+    + '<span class="ttx" data-termtabx="' + s.id + '" title="关闭这个">✕</span></button>';
+}
+
+function termTabsRender(){
+  const bar = $('#tvTabs');
+  if(!bar) return;
+  const show = termTabs.length > 0;
+  bar.hidden = !show;
+  bar.innerHTML = show
+    ? termTabs.map(termTabChipHTML).join('')
+      + '<button type="button" class="termtab add" data-termadd="1" title="再连一台">＋</button>'
+    : '';
+  termFloatSync();
+  // SSH 机器列表开着的话，把「已连接」跟着刷新
+  if(typeof renderSSHBox === 'function' && typeof sshHosts !== 'undefined'){
+    const box = $('#sshbox');
+    if(box && box.classList && box.classList.contains('open')) renderSSHBox();
+  }
+}
+
+function termFloatSync(){
+  const f = $('#termFloat');
+  if(!f) return;
+  const v = $('#termView');
+  const on = !!v && !!v.hidden && termTabs.length > 0;
+  f.hidden = !on;
+  const n = $('#termFloatN');
+  if(n) n.textContent = termTabs.length > 1 ? String(termTabs.length) : '';
 }
 
 // 从 VPS 弹窗等处开终端：开着的弹窗先藏起来（不关），关终端后原样回来，不会先跳回上一级
@@ -342,15 +537,24 @@ function termLockPage(on){
   }
 }
 
-// 页面被系统回收后重新加载：接回原来的会话
-function termResumeSaved(){
+// 页面被系统回收后重新加载：把所有标签都接回去（已经不在了的自动拿掉）
+async function termResumeSaved(){
+  if(termTabs.length) return;
   const st = termStore();
-  if(!st || termSess) return;
+  if(!st) return;
   let d = null;
   try{ d = JSON.parse(st.getItem(TERM_SAVE) || 'null'); }catch(e){}
-  if(!d || !d.token) return;
-  termTarget = d.server || 'local';
-  openTerm('', d.name || srvName(termTarget), {token: d.token, reload: true}, {mode: d.mode === 'ssh' ? 'ssh' : 'term'});
+  if(!d) return;
+  const list = Array.isArray(d.tabs) && d.tabs.length ? d.tabs : (d.token ? [d] : []);
+  if(!list.length) return;
+  let active = null;
+  for(const t of list){
+    if(!t || !t.token) continue;
+    const s = await openTerm('', t.name || srvName(t.server || 'local'), {token: t.token, reload: true},
+      {mode: t.mode === 'ssh' ? 'ssh' : 'term', server: t.server || 'local', hostID: t.host || ''});
+    if(s && t.token === d.token) active = s;
+  }
+  if(active && !active.closed) termActivate(active, false);
 }
 
 /* ---- 终端下方快捷键栏（v1.7.6）----
@@ -805,6 +1009,16 @@ function termOnRotate(){
 function termWatchViewport(on){
   if(typeof window === 'undefined' || !window.addEventListener) return;
   const f = on ? 'addEventListener' : 'removeEventListener';
+  // 先摘再挂：反复调不会叠出一堆监听
+  if(on && window.removeEventListener){
+    window.removeEventListener('resize', termOnWinResize);
+    window.removeEventListener('orientationchange', termOnRotate);
+    const v0 = window.visualViewport;
+    if(v0 && v0.removeEventListener){
+      v0.removeEventListener('resize', termOnViewport);
+      v0.removeEventListener('scroll', termOnViewport);
+    }
+  }
   window[f]('resize', termOnWinResize);
   window[f]('orientationchange', termOnRotate);
   const vv = window.visualViewport;
@@ -817,7 +1031,11 @@ function termWatchViewport(on){
 // 终端只从 VPS 页各台卡片上的「终端」、SSH 列表的「连接」进入（顶部不再有终端按钮）。
 function initTerm(){
   const c = $('#tvClose');
-  if(c) c.onclick = termClose;
+  if(c) c.onclick = () => termCloseTab(termSess);   // 只关当前这个，其他照旧连着
+  const m = $('#tvMin');
+  if(m) m.onclick = termCollapse;                   // 收起：会话都留着，回面板
+  const fl = $('#termFloat');
+  if(fl) fl.onclick = termReopen;
   const j = $('#tvJoin');
   if(j) j.onclick = termSendJoin;
   const keys = $('#termKeys');
@@ -831,6 +1049,23 @@ function initTerm(){
       window.addEventListener('online', termOnVisible);
       window.addEventListener('pageshow', termOnVisible);
     }
+  }
+  if(typeof document !== 'undefined' && document.addEventListener){
+    document.addEventListener('click', ev => {
+      const t = ev.target && ev.target.closest ? ev.target : null;
+      if(!t) return;
+      let b;
+      if((b = t.closest('[data-termtabx]'))){
+        const id = +b.dataset.termtabx;
+        termCloseTab(termTabs.find(s => s.id === id));
+      }else if((b = t.closest('[data-termtab]'))){
+        const id = +b.dataset.termtab;
+        termActivate(termTabs.find(s => s.id === id));
+      }else if(t.closest('[data-termadd]')){
+        // 再连一台：打开 SSH 机器列表（列表里每台有「连接」/「切回」）
+        if(typeof openSSHBox === 'function') openSSHBox();
+      }
+    });
   }
   setTimeout(termResumeSaved, 0);
 }
@@ -1087,5 +1322,6 @@ function termTouchBind(s, box, on){
     box.removeEventListener('touchcancel', s.onTE, {capture: true});
     termTouchUntarget(s);
     s.touch = null;
+    s.touchBox = null;
   }
 }

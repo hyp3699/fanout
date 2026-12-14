@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -815,6 +816,22 @@ func newFakeSSHServer(t *testing.T, user, pass string) *fakeSSHServer {
 										return
 									}
 								}
+							}
+							// v1.7.22：文件管理走 SFTP 子系统（就这么一台真协议的假服务器）
+							if req.Type == "subsystem" {
+								var sub struct{ Name string }
+								_ = ssh.Unmarshal(req.Payload, &sub)
+								sftpOK := sub.Name == "sftp"
+								if req.WantReply {
+									_ = req.Reply(sftpOK, nil)
+								}
+								if sftpOK {
+									if srv, err := sftp.NewServer(ch); err == nil {
+										_ = srv.Serve()
+										_ = srv.Close()
+									}
+								}
+								return
 							}
 							if req.WantReply {
 								_ = req.Reply(true, nil)

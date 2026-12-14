@@ -152,12 +152,12 @@ func registerUnlockRoutes(mux *http.ServeMux, a *Auth) {
 			"passkey":  false,
 		}
 		// 通行密钥能不能用：绑过 + 当前访问方式符合 WebAuthn（域名 + HTTPS）。
-		if rpID, _, err := a.passkeyRP(r); err == nil {
-			if n := a.passkeyCount(rpID); n > 0 {
-				out["passkey"] = true
-			}
-		} else {
+		// 这里只能做不看 Origin 头的只读判定：GET 请求浏览器不带 Origin，
+		// 用 passkeyRP 判会恒失败，前端就退回口令框了（v1.7.22 修）。
+		if host, err := a.passkeyHostOK(r); err != nil {
 			out["passkey_hint"] = passkeyErrText(err)
+		} else if n := a.passkeyCount(host); n > 0 {
+			out["passkey"] = true
 		}
 		writeJSON(w, http.StatusOK, out)
 	})

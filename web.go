@@ -759,7 +759,7 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div id="sshList"></div>
-      <div class="hint" id="sshEmpty" hidden>还没有保存的 SSH 机器。点下面的「添加 VPS」填一台：密码与私钥都在主面板服务端加密保存，网页拿不到原文。</div>
+      <div class="hint" id="sshEmpty" hidden></div>
     </div>
     <div class="foot">
       <button class="primary" id="sshAddOpen">添加 VPS</button>
@@ -1493,10 +1493,14 @@ const indexTemplate = `<!DOCTYPE html>
     <span class="spacer"></span>
     <button id="tvJoin" hidden>发送加入命令</button>
     <button id="tvFiles">文件</button>
-    <button class="icon" id="tvClose" title="关闭">
+    <button class="icon" id="tvMin" title="收起（会话都留着）">
+      <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+    </button>
+    <button class="icon" id="tvClose" title="关闭这个终端">
       <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
     </button>
   </div>
+  <div class="termtabs" id="tvTabs" hidden></div>
   <div class="termbox" id="termBox"></div>
   <div class="termkeys" id="termKeys"></div>
   <div class="termsheet" id="termCopy" hidden>
@@ -1508,6 +1512,8 @@ const indexTemplate = `<!DOCTYPE html>
     <textarea id="tpText" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="在此粘贴"></textarea>
   </div>
 </div>
+
+<button class="termfloat" id="termFloat" hidden>终端<span id="termFloatN"></span></button>
 
 <div class="toast" id="toast"></div>
 

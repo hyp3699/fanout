@@ -1,17 +1,22 @@
 /* 文件管理（v1.7.17）：终端标题栏「文件」打开，管当前终端那台 VPS 的文件。
    请求一律发给主面板 /api/term/files/<op>?server=<id>（子机由主面板转发）。
+   v1.7.22：SSH 标签走 /api/ssh/files/<op>?ssh=<会话令牌>（面板经那条 SSH 连接的 SFTP 子系统）。
    依赖 app.js 的 $ / esc / toast / openModal / closeModal / fmtBytes，
    admin.js 的 postJSON / confirmBox / promptBox，term.js 的 termSess / termTarget。 */
 
-var fm = {server: 'local', name: '', path: '/root', entries: [], busy: false, edit: null};
+var fm = {server: 'local', ssh: '', name: '', path: '/root', entries: [], busy: false, edit: null, lastKey: ''};
 var FM_UPLOAD_MAX = 100 * 1024 * 1024;
 var FM_PAGE = 200;            // 大目录分批渲染，手机上不卡
 var FM_BLOB_MAX = 50 * 1024 * 1024; // 这以内的下载先取回再存，能看到出错原因
 
+// 当前标签是 SSH 终端就走远程文件（api/ssh/files，用那条 SSH 会话传），否则走面板 / 子机
 function fmURL(op, q){
-  const p = new URLSearchParams(Object.assign({server: fm.server}, q || {}));
-  return 'api/term/files/' + op + '?' + p.toString();
+  const o = fm.ssh ? Object.assign({ssh: fm.ssh}, q || {}) : Object.assign({server: fm.server}, q || {});
+  return (fm.ssh ? 'api/ssh/files/' : 'api/term/files/') + op + '?' + new URLSearchParams(o).toString();
 }
+
+// 切标签后回来别把上一台机器的目录带过来
+function fmKey(){ return fm.ssh ? 'ssh:' + fm.ssh : 'term:' + fm.server; }
 
 function fmJoin(dir, name){ return (dir === '/' ? '' : dir) + '/' + name; }
 
@@ -35,14 +40,18 @@ function fmPost(op, body){ return postJSON('/' + fmURL(op), body, 'local'); }
 
 function fmOpen(){
   const s = typeof termSess !== 'undefined' ? termSess : null;
+  // SSH 标签：会话还没拿到令牌就开文件会落到别的机器上，先等等
+  if(s && s.mode === 'ssh' && !s.token) return toast('这台的 SSH 会话还没连上，稍等一下再开', true);
+  fm.ssh = (s && s.mode === 'ssh' && s.token) ? s.token : '';
   fm.server = (s && s.server) || (typeof termTarget !== 'undefined' ? termTarget : 'local') || 'local';
   fm.name = (s && s.name) || '';
   $('#fmTitle').textContent = '文件' + (fm.name ? ' · ' + fm.name : '');
   $('#fmList').innerHTML = '';
   fmState('');
   openModal('fmbox');
-  fmLoad(fm.server === fm.lastServer && fm.path ? fm.path : '/root', true);
-  fm.lastServer = fm.server;
+  const key = fmKey();
+  fmLoad(key === fm.lastKey && fm.path ? fm.path : '/root', true);
+  fm.lastKey = key;
 }
 
 function fmState(t, bad){

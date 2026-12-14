@@ -8,6 +8,7 @@ require (
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/hashicorp/yamux v0.1.2
+	github.com/pkg/sftp v1.13.10
 	golang.org/x/crypto v0.43.0
 	golang.org/x/sys v0.37.0
 )
@@ -18,5 +19,6 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.0 // indirect
 	github.com/google/go-tpm v0.9.6 // indirect
 	github.com/google/uuid v1.6.0 // indirect
+	github.com/kr/fs v0.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 )

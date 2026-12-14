@@ -46,11 +46,13 @@ const (
 	sshHostsFile     = "sshhosts.json"
 	sshMasterKeyFile = "sshhosts.key"
 	sshMaxHosts      = 200
-	sshMaxSessions   = 3
-	sshTicketTTL     = 60 * time.Second
-	sshSubproto      = "fanout-ssh"
-	sshDefaultPort   = 22
-	sshDefaultUser   = "root"
+	// v1.7.22：可以同时连着多台 VPS，每台也能开几个。总共 6 条、单台 3 条（跟网页终端同量级）。
+	sshMaxSessions = 6
+	sshMaxPerHost  = 3
+	sshTicketTTL   = 60 * time.Second
+	sshSubproto    = "fanout-ssh"
+	sshDefaultPort = 22
+	sshDefaultUser = "root"
 )
 
 // 变量：单测里调短 / 放行 127.0.0.1（测试用的 SSH 服务器在本机）。
@@ -482,6 +484,7 @@ type sshHub struct {
 	mu      sync.Mutex
 	pending map[string]sshPending
 	sess    map[string]*sshSess
+	hosts   map[string]int // 每台机器几个活会话（v1.7.22：多台并存，单台上限）
 	active  int
 }
 
@@ -491,7 +494,7 @@ func newSSHHub(dir string, auth *Auth) (*sshHub, error) {
 		return nil, err
 	}
 	return &sshHub{store: st, auth: auth, now: time.Now,
-		pending: map[string]sshPending{}, sess: map[string]*sshSess{}}, nil
+		pending: map[string]sshPending{}, sess: map[string]*sshSess{}, hosts: map[string]int{}}, nil
 }
 
 // putPending 把刚连上的会话挂成待接管（票据 60 秒内有效）。
@@ -569,6 +572,33 @@ func (h *sshHub) release() {
 	h.mu.Unlock()
 }
 
+// acquireHost 单台机器最多 sshMaxPerHost 条；释放时在 sshSess.end 里调 releaseHost。
+func (h *sshHub) acquireHost(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.hosts == nil {
+		h.hosts = map[string]int{}
+	}
+	if h.hosts[id] >= sshMaxPerHost {
+		return false
+	}
+	h.hosts[id]++
+	return true
+}
+
+func (h *sshHub) releaseHost(id string) {
+	if id == "" {
+		return
+	}
+	h.mu.Lock()
+	if n := h.hosts[id]; n > 1 {
+		h.hosts[id] = n - 1
+	} else {
+		delete(h.hosts, id)
+	}
+	h.mu.Unlock()
+}
+
 func (h *sshHub) put(s *sshSess) {
 	h.mu.Lock()
 	h.sess[s.token] = s
@@ -593,6 +623,27 @@ func (h *sshHub) lookup(tok, sess string) *sshSess {
 		return nil
 	}
 	return s
+}
+
+// lookupAny 文件管理用：已挂上浏览器的会话，或者刚连上、还没被终端接管的（pending）都算。
+// 反正都要过同一个登录会话的令牌校验。
+func (h *sshHub) lookupAny(tok, sess string) *sshSess {
+	if s := h.lookup(tok, sess); s != nil {
+		return s
+	}
+	if tok == "" {
+		return nil
+	}
+	h.mu.Lock()
+	p, ok := h.pending[tok]
+	h.mu.Unlock()
+	if !ok || !p.sess.live() {
+		return nil
+	}
+	if subtle.ConstantTimeCompare(p.sess.owner[:], sha256Sum(sess)) != 1 {
+		return nil
+	}
+	return p.sess
 }
 
 // ---- 拨号（TOFU 在这里） ----
@@ -732,13 +783,14 @@ var sshUpgrader = websocket.Upgrader{
 
 // sshSess 一条 SSH 终端会话：断线保留 termDetachGrace，重连带令牌续连（与网页终端一致）。
 type sshSess struct {
-	token string
-	owner [32]byte
-	hub   *sshHub
-	name  string
-	ip    string
-	start time.Time
-	endc  chan struct{}
+	token  string
+	owner  [32]byte
+	hub    *sshHub
+	name   string
+	hostID string // v1.7.22：哪台机器（标签条 / 「已连接」/ 单台上限）
+	ip     string
+	start  time.Time
+	endc   chan struct{}
 
 	client  *ssh.Client
 	session *ssh.Session
@@ -897,6 +949,7 @@ func (s *sshSess) end(why string) {
 	}
 	s.hub.drop(s.token)
 	s.hub.release()
+	s.hub.releaseHost(s.hostID)
 	close(s.endc)
 	dur := time.Since(s.start).Round(time.Second)
 	recordOp("SSH 会话关闭", fmt.Sprintf("%s %s %v（%s）", s.name, s.ip, dur, why), nil)
@@ -1068,10 +1121,16 @@ func registerSSHRoutes(mux *http.ServeMux, h *sshHub) {
 			c.fail(http.StatusForbidden, "同时最多 %d 个 SSH 会话", sshMaxSessions)
 			return
 		}
+		if !h.acquireHost(rec.ID) {
+			h.release()
+			c.fail(http.StatusForbidden, "这台机器最多 %d 个会话", sshMaxPerHost)
+			return
+		}
 		// 先在这里连上：连不上的原因（认证失败、指纹变了、超时）直接回给界面
 		client, ss, stdin, stdout, err := h.dial(rec, 24, 80)
 		if err != nil {
 			h.release()
+			h.releaseHost(rec.ID)
 			recordOp("SSH 连接失败", rec.Name+" "+rec.addr(), err)
 			c.fail(http.StatusOK, "%s", err.Error())
 			return
@@ -1081,11 +1140,12 @@ func registerSSHRoutes(mux *http.ServeMux, h *sshHub) {
 			_ = ss.Close()
 			_ = client.Close()
 			h.release()
+			h.releaseHost(rec.ID)
 			c.fail(http.StatusInternalServerError, "生成票据失败")
 			return
 		}
 		sc := &sshSess{token: tok, owner: sha256.Sum256([]byte(sess)), hub: h, name: rec.Name,
-			ip: h.auth.clientIP(c.r), start: time.Now(), endc: make(chan struct{}),
+			hostID: rec.ID, ip: h.auth.clientIP(c.r), start: time.Now(), endc: make(chan struct{}),
 			client: client, session: ss, stdin: stdin, out: stdout}
 		h.putPending(tok, sc)
 		sc.run() // 先读起来：登录横幅先进环形缓冲，浏览器挂上来时回放
@@ -1095,6 +1155,7 @@ func registerSSHRoutes(mux *http.ServeMux, h *sshHub) {
 	}))
 
 	mux.HandleFunc("/api/ssh/ws", h.handleWS)
+	mux.HandleFunc("/api/ssh/files/", h.handleFiles)
 }
 
 // sshWSSub 从子协议里取 t.<票据> / r.<续连令牌>。
