@@ -2972,6 +2972,7 @@ function renderSystem(){
   $('#firewall').innerHTML = '<div class="card"><div class="top"><span class="name">已放行端口</span>'
     // v1.7.4：没开拦截（input 策略不是 drop）就报红色「未拦截」，不能是绿色的「未拦截」
     + (fw.available ? (fw.policy === 'drop' ? tag('warn', '防火墙已开启') : tag('bad', '防火墙未拦截')) : tag('bad', '没有 nft'))
+    + '<button class="fwmgrbtn" data-fwmgr="1">防火墙管理</button>'
     + '</div>'
     + '<div class="dlist" style="margin-top:9px">'
     + (allowed.map(p => {

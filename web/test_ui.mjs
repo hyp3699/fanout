@@ -3034,6 +3034,47 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   ctx.fetch = realFetch;
 }
 
+
+// ---- v1.7.17：文件管理 / 防火墙管理 ----
+{
+  const webGo17 = fs.readFileSync('web.go', 'utf8');
+  assert(webGo17.includes('id="tvFiles"') && webGo17.includes('id="fmbox"') && webGo17.includes('id="fmedit"'), '终端标题栏有「文件」按钮与文件管理弹窗');
+  assert(webGo17.includes('{{JS7}}') && webGo17.includes('{{JS8}}'), '文件管理 / 防火墙管理脚本内联进页面');
+  const realFetch = ctx.fetch;
+  const calls = [];
+  ctx.fetch = async (url, opts) => {
+    calls.push({url, opts});
+    if (String(url).startsWith('api/term/files/list')) return {ok: true, status: 200, json: async () => ({path: '/root', parent: '/', entries: [
+      {name: 'etc', dir: true, size: 4096, mode: 'rwxr-xr-x', mtime: 1700000000},
+      {name: 'a <b>.txt', dir: false, size: 2048, mode: 'rw-r--r--', mtime: 1700000000}]})};
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  ctx.termSess = {server: 'ab12', name: '东京'};
+  ctx.fmOpen();
+  await flush(10);
+  assert(el('#fmTitle').textContent === '文件 · 东京', '文件管理标题带 VPS 名');
+  const lu = calls.find(c => String(c.url).startsWith('api/term/files/list'));
+  assert(lu && lu.url.includes('server=ab12') && lu.url.includes('path=%2Froot') && !((lu.opts || {}).headers || {})['X-Fanout-Server'], '列目录发给主面板、带 server 与 /root');
+  const fh = el('#fmList').innerHTML;
+  assert(fh.includes('a &lt;b&gt;.txt') && !fh.includes('a <b>.txt'), '文件名转义');
+  assert(fh.indexOf('etc') < fh.indexOf('a &lt;b&gt;'), '目录在前');
+  assert(fh.split('data-fmdl=').length - 1 === 1 && fh.split('data-fmrm=').length - 1 === 2, '目录没有下载，都能删');
+  assert(el('#fmPath').value === '/root', '路径框显示当前目录');
+  assert(ctx.fmURL('download', {path: '/root/x y'}) === 'api/term/files/download?server=ab12&path=%2Froot%2Fx+y', '下载地址');
+  // 防火墙管理
+  ctx.srvCur = 'local';
+  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'api/fwmgr'
+    ? {nft: true, status: '运行中', mode: '开启', pm: true, pm_count: 1, ssh: '22', nat: ['8443 -> 10.0.0.2:443'], f2b: true, f2b_run: false,
+       limits: [{port: 443, quota: '1024', rate: '5mbit', used: 1048576, monthly: true, blocked: false}]} : {})});
+  await ctx.openFwMgr();
+  await flush(10);
+  const wh = el('#fwmgrBody').innerHTML;
+  for (const k of ['开启拦截', '关闭拦截', '安装更新', '停止运行', '程序重启', '清理未运行端口', '修改端口', '密钥登录', '封禁 IP', '启动 / 配置'])
+    assert(wh.includes('>' + k + '<'), '防火墙管理有「' + k + '」');
+  assert(wh.includes(':443') && wh.includes('1024MB') && wh.includes('5Mbps') && wh.includes('每月') && wh.includes('8443 -&gt; 10.0.0.2:443'), '限速与转发显示');
+  ctx.fetch = realFetch;
+}
+
 // ---- v1.7.12：按钮反馈（withBusy / postJSON 网络错误）+ masqRead 四种形态 ----
 {
   const btn = el('#busyTestBtn');

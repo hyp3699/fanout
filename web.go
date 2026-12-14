@@ -887,6 +887,64 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="fwmgr">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fwmgrTitle">防火墙管理</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwmgr" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="fwmgrBody"></div>
+  </div>
+</div>
+
+<div class="modal" id="fwpm">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fwpmTitle">端口限制</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwpm" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>端口</span><input id="fwpmPort" type="text" inputmode="numeric" maxlength="5"></label>
+      <label class="field"><span>流量上限（MB）</span><input id="fwpmQuota" type="text" inputmode="numeric" placeholder="不限"></label>
+      <label class="field"><span>网速上限（Mbps）</span><input id="fwpmRate" type="text" inputmode="numeric" placeholder="不限"></label>
+      <label class="chk"><input id="fwpmMonthly" type="checkbox"> 每月 1 日重置</label>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="fwpm">取消</button>
+      <button class="primary" id="fwpmGo">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="fwf2b">
+  <div class="sheet">
+    <div class="head">
+      <h2>Fail2ban</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwf2b" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>统计时间（分钟）</span><input id="fwf2bFind" type="text" inputmode="numeric"></label>
+      <label class="field"><span>失败次数</span><input id="fwf2bRetry" type="text" inputmode="numeric"></label>
+      <label class="field"><span>封禁时间（分钟）</span><input id="fwf2bBan" type="text" inputmode="numeric"></label>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="fwf2b">取消</button>
+      <button class="primary" id="fwf2bGo">启动</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="submgr">
   <div class="sheet">
     <div class="head">

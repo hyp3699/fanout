@@ -255,7 +255,7 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 .fmname svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--dim);stroke-width:2}
 .fmname.dir svg{stroke:var(--accent)}
 .fmname:hover span{color:var(--accent)}
-.fmmeta{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+.fmmeta{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .fmacts{display:flex;gap:4px;margin-left:auto}
 .fmacts button{font-size:11px;padding:3px 8px}
 .fmacts button.danger{color:#e58e8a}
@@ -267,3 +267,14 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
   .fmmeta{flex:1}
   #fmeText{font-size:16px}
 }
+
+/* v1.7.17 防火墙管理 */
+.card .top .fwmgrbtn{margin-left:auto;font-size:11px;padding:4px 9px}
+.fwsec{margin-top:16px}
+.fwsec h3{font-size:12px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.fwbtns{display:flex;flex-wrap:wrap;gap:6px}
+.fwbtns button{font-size:11px;padding:5px 10px}
+#fwmgrBody .drow button{font-size:11px;padding:3px 8px}
+#fwpm .sheet,#fwf2b .sheet{width:min(420px,calc(100vw - 48px))}
+@media (min-width:641px){ #fwpm .sheet,#fwf2b .sheet{min-height:0} }
+@media (max-width:640px){ .fwbtns button{flex:1 1 calc(50% - 6px)} }
