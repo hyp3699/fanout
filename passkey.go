@@ -48,6 +48,8 @@ const (
 	passkeyCookieReg = "fanout_pk_reg"
 	passkeyCookieLog = "fanout_pk_login"
 	passkeyCookieTrm = "fanout_pk_term"
+	// 12 小时安全验证锁（unlock.go）：已登录会话再验一次通行密钥
+	passkeyCookieUnlk = "fanout_pk_unlock"
 )
 
 // passkeyFailDelay 验证失败后拖一下，拖慢暴力尝试（测试里设 0）。
@@ -442,7 +444,8 @@ func (a *Auth) passkeyFinishReg(w http.ResponseWriter, r *http.Request, sess str
 }
 
 // passkeyBeginLogin 开始验证。kind=login：登录页，不限定凭据（可发现凭据）；
-// kind=term：已登录会话开终端前再验一次，只列本域名下的凭据。
+// kind=term：已登录会话开终端前再验一次，只列本域名下的凭据；
+// kind=unlock：「VPS / 设置」的 12 小时安全验证（同 term，绑定当前会话）。
 func (a *Auth) passkeyBeginLogin(w http.ResponseWriter, r *http.Request, kind, sess string) (*protocol.CredentialAssertion, error) {
 	rpID, origin, err := a.passkeyRP(r)
 	if err != nil {
@@ -465,8 +468,13 @@ func (a *Auth) passkeyBeginLogin(w http.ResponseWriter, r *http.Request, kind, s
 		sd        *webauthn.SessionData
 		cookie    = passkeyCookieLog
 	)
-	if kind == "term" {
+	switch kind {
+	case "term":
 		cookie = passkeyCookieTrm
+	case "unlock":
+		cookie = passkeyCookieUnlk
+	}
+	if kind == "term" || kind == "unlock" {
 		assertion, sd, err = wa.BeginLogin(user, webauthn.WithUserVerification(protocol.VerificationRequired))
 	} else {
 		assertion, sd, err = wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
@@ -487,8 +495,11 @@ func (a *Auth) passkeyBeginLogin(w http.ResponseWriter, r *http.Request, kind, s
 // 通过后记下最后使用时间和新计数。返回所用密钥的名字。
 func (a *Auth) passkeyFinishLogin(w http.ResponseWriter, r *http.Request, kind, sess string, raw []byte) (string, error) {
 	cookie := passkeyCookieLog
-	if kind == "term" {
+	switch kind {
+	case "term":
 		cookie = passkeyCookieTrm
+	case "unlock":
+		cookie = passkeyCookieUnlk
 	}
 	rec, err := a.takePending(w, r, cookie, kind, sess)
 	if err != nil {
@@ -510,7 +521,7 @@ func (a *Auth) passkeyFinishLogin(w http.ResponseWriter, r *http.Request, kind, 
 		}
 		var cred *webauthn.Credential
 		var verr error
-		if kind == "term" {
+		if kind == "term" || kind == "unlock" {
 			if !bytes.Equal(rec.session.UserID, d.UserID) {
 				return errPasskeyFail
 			}
@@ -563,6 +574,21 @@ type passkeyView struct {
 }
 
 func passkeyIDString(id []byte) string { return base64.RawURLEncoding.EncodeToString(id) }
+
+// passkeyCount 某个 RP ID 下有几把通行密钥：验证窗据此决定默认走通行密钥还是口令。
+func (a *Auth) passkeyCount(rpID string) int {
+	d, err := a.pkStore().load()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, k := range d.Keys {
+		if strings.EqualFold(k.RPID, rpID) {
+			n++
+		}
+	}
+	return n
+}
 
 func (a *Auth) passkeyList() ([]passkeyView, error) {
 	d, err := a.pkStore().load()

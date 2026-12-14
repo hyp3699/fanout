@@ -43,6 +43,8 @@ type Auth struct {
 	proxyKey string
 	mu       sync.RWMutex
 	sessions map[string]time.Time
+	// unlock 是「VPS / 设置」的 12 小时安全验证状态：登录会话 token → 解锁到期时间（unlock.go）
+	unlock map[string]time.Time
 	// 按来源 IP 记录登录失败，挡低速凭据喷洒
 	fails map[string]*loginFails
 	// usedTOTP 记下已用过的验证码（密钥 SHA256 + 时间步），防窗口内重放（L1-4）
@@ -252,11 +254,17 @@ func (a *Auth) SetUsername(u string) error {
 }
 
 // RevokeOthers 踢掉除 keep 以外的所有会话（改口令/用户名/两步验证后用）。
+// 被踢会话的安全验证状态一起清掉。
 func (a *Auth) RevokeOthers(keep string) {
 	a.mu.Lock()
 	for k := range a.sessions {
 		if k != keep {
 			delete(a.sessions, k)
+		}
+	}
+	for k := range a.unlock {
+		if k != keep {
+			delete(a.unlock, k)
 		}
 	}
 	a.mu.Unlock()
@@ -402,6 +410,8 @@ func (a *Auth) SetPassword(pw string) error {
 	}
 	a.mu.Lock()
 	a.password = pw
+	// 旧口令换来的 12 小时解锁不再算数：别的会话本来就被踢了，当前这个也要重新验一次
+	a.unlock = nil
 	a.mu.Unlock()
 	return nil
 }
@@ -598,6 +608,7 @@ func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		a.mu.Lock()
 		delete(a.sessions, c.Value)
+		delete(a.unlock, c.Value)
 		a.mu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})

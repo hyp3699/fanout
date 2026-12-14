@@ -58,6 +58,9 @@ const localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
 };
 const responses = {};
+// v1.7.21：「VPS / 设置」的 12 小时安全验证锁默认当已解锁，锁相关用例自己改
+// （不这样的话点 VPS / 设置会先弹验证窗）
+responses['api/unlock'] = {ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false};
 const fetch = async (url) => ({
   ok: true,
   status: 200,
@@ -98,12 +101,14 @@ function load(path) {
 }
 
 load('web/passkey.js');
+load('web/unlock.js');
 load('web/app.js');
 load('web/servers.js');
 load('web/term.js');
 load('web/xusers.js');
 load('web/files.js');
 load('web/fw.js');
+load('web/ssh.js');
 load('web/admin.js');
 
 function assert(cond, msg) {
@@ -1255,7 +1260,7 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
 // 加入同一组豁免；六个 id 共用一条合并的居中规则。
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 4, '手机端豁免的弹窗是 confirmbox、logbox、updbox 与 CF 子弹窗组');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 5, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组与安全验证窗（v1.7.21）');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
@@ -3432,4 +3437,222 @@ async function run(name, want, fn){
     }
     fs.rmSync(dir, {recursive: true, force: true});
   }
+}
+
+// ---- v1.7.21：VPS / 设置 12 小时安全验证锁 ----
+{
+  const webGo21 = fs.readFileSync('web.go', 'utf8');
+  assert(webGo21.includes('id="unlockbox"') && webGo21.includes('id="unlockPkGo"') && webGo21.includes('id="unlockGo"')
+    && webGo21.includes('id="unlockPwSwap"') && webGo21.includes('id="unlockPkSwap"'), '验证弹窗：通行密钥主按钮 + 改用密码 / 改用通行密钥');
+  assert(webGo21.includes('id="sshbox"') && webGo21.includes('id="sshedit"') && webGo21.includes('id="srvSshOpen"'), 'VPS 弹窗底部有 SSH 入口，带机器列表与编辑弹窗');
+  assert(webGo21.includes('id="tvJoin"') && webGo21.includes('id="tvMode"'), '终端顶栏有「发送加入命令」与 SSH 标记');
+  assert(webGo21.includes('{{JS9}}') && webGo21.includes('{{JS10}}'), '验证锁与 SSH 脚本内联进页面');
+  // 手机上验证窗居中、不铺满
+  assert(adminCss.includes('#unlockbox.modal{padding:20px') && adminCss.includes('#unlockbox .sheet{height:auto'), '验证窗在手机端居中小框');
+
+  // 默认已解锁：点 VPS 直接开，不弹验证窗
+  responses['api/unlock'] = { ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false };
+  ctx.unlockReset();
+  ctx.initServers();
+  el('#srvbox').classList.remove('open');
+  await ctx.unlockState(true);
+  await el('#srvBtn').onclick();
+  await flush(10);
+  assert(el('#srvbox').classList.contains('open') && !el('#unlockbox').classList.contains('open'), '12 小时内点 VPS 直接打开，不再验证');
+
+  // 锁上以后点 VPS：先弹验证窗，不打开 VPS（点击不会返回，验证完才继续）
+  responses['api/unlock'] = { ok: true, unlocked: false, left: 0, ttl: 43200, passkey: false, totp: false };
+  ctx.unlockReset();
+  el('#srvbox').classList.remove('open');
+  el('#unlockbox').classList.remove('open');
+  el('#srvBtn').onclick();
+  await flush(10);
+  assert(el('#unlockbox').classList.contains('open') && !el('#srvbox').classList.contains('open'), '未验证：先弹验证窗，VPS 不打开');
+  // 没绑通行密钥：直接给口令框
+  assert(el('#unlockPw').hidden === false && el('#unlockPk').hidden === true, '没通行密钥：直接显示口令框');
+  assert(el('#unlockPkSwapWrap').hidden === true, '没通行密钥：不显示「改用通行密钥」');
+  // 口令验证：请求发给主面板（不带 X-Fanout-Server），验证完自动打开 VPS
+  const fetch0 = ctx.fetch;
+  let unlockReq = null;
+  responses['api/unlock/password'] = { ok: true, left: 43200 };
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('api/unlock/password')) unlockReq = { url: String(url), opts };
+    if (String(url) === 'api/unlock') return { ok: true, status: 200, json: async () => responses['api/unlock'] };
+    return fetch0(url, opts);
+  };
+  el('#unlockPass').value = 'secret123';
+  responses['api/servers'] = { servers: [{ id: 'local', name: '本机', online: true }] };
+  await ctx.unlockByPassword();
+  await flush(12);
+  assert(unlockReq && unlockReq.url === 'api/unlock/password', '口令验证走 api/unlock/password');
+  assert(!(unlockReq.opts.headers || {})['X-Fanout-Server'], '验证请求发给主面板，不转给子机');
+  assert(JSON.parse(unlockReq.opts.body).password === 'secret123', '带上口令');
+  assert(!el('#unlockbox').classList.contains('open'), '验证通过关掉验证窗');
+  assert(el('#srvbox').classList.contains('open'), '验证通过后自动打开原本要打开的 VPS');
+  assert(el('#toast').textContent.includes('已验证'), '提示已验证');
+  ctx.fetch = fetch0;
+
+  // 绑了通行密钥：默认先给通行密钥（主按钮），可切到口令
+  responses['api/unlock'] = { ok: true, unlocked: false, left: 0, ttl: 43200, passkey: true, totp: false };
+  ctx.unlockReset();
+  el('#unlockbox').classList.remove('open');
+  await ctx.unlockState(true);
+  ctx.openUnlockBox();
+  await flush(5);
+  assert(el('#unlockPk').hidden === false && el('#unlockPw').hidden === true, '有通行密钥：默认显示通行密钥验证');
+  assert(el('#unlockHint').textContent.includes('通行密钥'), '提示说明用通行密钥');
+  ctx.unlockShow('pw');
+  assert(el('#unlockPw').hidden === false && el('#unlockPk').hidden === true, '「改用密码验证」切到口令框');
+  assert(el('#unlockPkSwapWrap').hidden === false, '口令框下方能切回通行密钥');
+  ctx.unlockShow('pk');
+  ctx.unlockDone(false);
+
+  // 开了两步验证：口令框多一个验证码输入
+  responses['api/unlock'] = { ok: true, unlocked: false, left: 0, ttl: 43200, passkey: false, totp: true };
+  ctx.unlockReset();
+  await ctx.unlockState(true);
+  ctx.openUnlockBox();
+  await flush(5);
+  assert(el('#unlockCodeWrap').hidden === false, '开了两步验证：口令框带验证码');
+  ctx.unlockDone(false);
+
+  // 通行密钥验证：调用 WebAuthn 断言接口
+  const f2 = ctx.fetch;
+  const pkCalls = [];
+  responses['api/unlock/passkey/begin'] = { publicKey: { challenge: 'Y2g', rpId: 'panel.example.com', allowCredentials: [] } };
+  responses['api/unlock/passkey/finish'] = { ok: true, left: 43200 };
+  ctx.fetch = async (url, opts) => {
+    pkCalls.push(String(url));
+    if (String(url).startsWith('login/')) return { ok: false, status: 404, json: async () => ({ error: 'no' }) };
+    return { ok: true, status: 200, json: async () => responses[String(url)] };
+  };
+  ctx.navigator = ctx.navigator || {};
+  ctx.navigator.credentials = {
+    get: async () => ({
+      id: 'cred1', rawId: new Uint8Array([1, 2]).buffer, type: 'public-key',
+      getClientExtensionResults: () => ({}),
+      response: { clientDataJSON: new Uint8Array([1]).buffer, authenticatorData: new Uint8Array([1]).buffer, signature: new Uint8Array([1]).buffer },
+    }),
+  };
+  responses['api/unlock'] = { ok: true, unlocked: false, left: 0, ttl: 43200, passkey: true, totp: false };
+  ctx.unlockReset();
+  await ctx.unlockState(true);
+  el('#unlockbox').classList.remove('open');
+  ctx.openUnlockBox();
+  await flush(5);
+  await ctx.unlockByPasskey();
+  await flush(10);
+  assert(pkCalls.includes('api/unlock/passkey/begin') && pkCalls.includes('api/unlock/passkey/finish'), '通行密钥验证走 begin / finish');
+  assert(!el('#unlockbox').classList.contains('open'), '通行密钥验证通过关掉验证窗');
+  ctx.fetch = f2;
+}
+
+// ---- v1.7.21：SSH 机器列表 / 表单 / 连接 / 发送加入命令 ----
+{
+  responses['api/unlock'] = { ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false };
+  ctx.unlockReset();
+  ctx.sshHosts = [
+    { id: 'h1', name: '备份机', host: '1.2.3.4', port: 2222, user: 'root', auth: 'password', has_pass: true, has_key: false, host_fp: 'SHA256:abcdefghijklmnop' },
+    { id: 'h2', name: '新机器', host: 'ssh.example.com', port: 22, user: 'deploy', auth: 'key', has_pass: false, has_key: true, key_id: 'local|SHA256:x', key_name: 'fanout-20261214' },
+  ];
+  const list = ctx.sshHosts.map(ctx.sshRowHTML).join('');
+  assert(list.includes('备份机') && list.includes('root@1.2.3.4:2222'), '列表显示名称与 用户名@地址:端口');
+  assert(list.includes('>密码<') || list.includes('密码'), '显示认证方式：密码');
+  assert(list.includes('私钥 · fanout-20261214'), '认证方式：私钥 + 面板密钥名');
+  assert(list.includes('指纹 OK') && list.includes('abc'), '已记录的主机指纹有标记');
+  assert(list.includes('首次连接记录指纹'), '没记录过指纹的机器提示首次连接记录');
+  assert(list.includes('data-sshconn="h1"') && list.includes('data-sshedit="h1"') && list.includes('data-sshdel="h1"'), '每台有连接 / 编辑 / 删除');
+  assert(list.includes('data-sshfp="h1"') && !list.includes('data-sshfp="h2"'), '只有记过指纹的才有重置指纹');
+  assert(!list.includes('>hunter'), '列表不带任何明文');
+  assert(ctx.sshRowHTML({ id: 'x', name: '<b>', host: 'a"><b>', port: 22, user: 'root', auth: 'password' }).indexOf('a"><b>') < 0, '名称与地址转义');
+  assert(ctx.sshAuthText({ auth: 'key', has_key: false }) === '私钥（缺失）', '私钥没了要显示出来');
+  assert(ctx.sshAddrText({ user: 'u', host: 'h', port: 2200 }) === 'u@h:2200', '地址格式');
+
+  // 表单：默认 22 / root，编辑时回填、清空密码框
+  ctx.sshKeys = [{ id: 'local|SHA256:x', server: '本机', fp: 'SHA256:x', name: 'fanout-20261214' }];
+  ctx.openSSHEdit('');
+  assert(el('#sshPort').value === '22' && el('#sshUser').value === 'root' && el('#sshName').value === '', '添加表单：端口 22、用户名 root');
+  assert(el('#sshKeyPick').innerHTML.includes('local|SHA256:x') && el('#sshKeyPick').innerHTML.includes('fanout-20261214'), '下拉列出面板密钥管理里的私钥');
+  ctx.openSSHEdit('h1');
+  assert(el('#sshName').value === '备份机' && el('#sshHost').value === '1.2.3.4' && el('#sshPort').value === '2222', '编辑回填');
+  assert(el('#sshPass').value === '' && el('#sshEditHint').textContent.includes('留空就是不改'), '编辑时密码留空 = 不改');
+  ctx.sshAuthView('key');
+  assert(el('#sshKeyPane').hidden === false && el('#sshPwPane').hidden === true, '切到私钥：显示私钥区、收起密码');
+  ctx.sshAuthView('password');
+  assert(el('#sshPwPane').hidden === false && el('#sshKeyPane').hidden === true, '切回密码');
+
+  // 保存：发给主面板、私钥认证带 key_id
+  const f3 = ctx.fetch;
+  let saveReq = null;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('api/ssh/save')) saveReq = { url: String(url), opts, body: JSON.parse(opts.body) };
+    return { ok: true, status: 200, json: async () => ({ host: {} }) };
+  };
+  ctx.sshHosts = [{ id: 'h1', name: '备份机', host: '1.2.3.4', port: 2222, user: 'root', auth: 'password', has_pass: true }];
+  ctx.openSSHEdit('h1');
+  el('#sshPass').value = '';
+  await ctx.sshSave();
+  await flush(5);
+  assert(saveReq && saveReq.url === 'api/ssh/save' && !(saveReq.opts.headers || {})['X-Fanout-Server'], '保存发给主面板');
+  assert(saveReq.body.id === 'h1' && saveReq.body.password === '' && saveReq.body.port === 2222, '编辑留空密码照原值（由服务端保持）');
+  ctx.fetch = f3;
+
+  // 连接：先换票据；开着 SSH 模式的全屏终端（顶栏给「发送加入命令」、不显示「文件」）
+  class FakeWS2 {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; }
+    send(d) { this.sent.push(d); }
+    close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+    msg(d) { if (this.onmessage) this.onmessage({ data: d }); }
+  }
+  class FakeTerm2 {
+    constructor() { this.cols = 80; this.rows = 24; this.out = []; }
+    loadAddon() {} open() {} focus() {} dispose() {} onResize() {}
+    write(d) { this.out.push(d); } reset() {} onData(fn) { this.dataFn = fn; }
+  }
+  const socks2 = [];
+  Object.assign(ctx, { WebSocket: function (u, p) { const w = new FakeWS2(u, p); socks2.push(w); return w; }, Terminal: FakeTerm2,
+    FitAddon: { FitAddon: class { fit() {} } }, TextEncoder });
+  Object.assign(win, { Terminal: FakeTerm2, FitAddon: { FitAddon: class { fit() {} } }, innerWidth: 1000 });
+  const f4 = ctx.fetch;
+  let ticketReq = null;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('api/ssh/ticket')) { ticketReq = { url: String(url), opts, body: JSON.parse(opts.body) }; return { ok: true, status: 200, json: async () => ({ ticket: 'TK9', name: '备份机' }) }; }
+    return { ok: true, status: 200, json: async () => ({ hosts: [] }) };
+  };
+  ctx.sshHosts = [{ id: 'h1', name: '备份机', host: '1.2.3.4', port: 2222, user: 'root', auth: 'password', has_pass: true }];
+  await ctx.sshConnect('h1');
+  await flush(10);
+  assert(ticketReq && ticketReq.body.id === 'h1' && !(ticketReq.opts.headers || {})['X-Fanout-Server'], '连接先向主面板换票据');
+  assert(socks2.length === 1 && socks2[0].protos[0] === 'fanout-ssh' && socks2[0].protos[1] === 't.TK9', 'SSH 用 fanout-ssh 子协议带票据');
+  assert(String(socks2[0].url).includes('api/ssh/ws'), 'SSH 连 api/ssh/ws');
+  assert(ctx.termSess && ctx.termSess.mode === 'ssh', '终端以 SSH 模式打开');
+  assert(el('#tvMode').hidden === false && el('#tvJoin').hidden === false, 'SSH 模式：顶栏显示 SSH 标记与「发送加入命令」');
+  assert(el('#tvFiles').hidden === true, 'SSH 模式不显示面板自己的「文件」（对 SSH 机不适用）');
+  assert(el('#tvName').textContent === '备份机', '标题是机器名');
+
+  // 发送加入命令：生成 → 确认 → 写进当前会话
+  ctx.confirmBox = async () => true;
+  let joinReq = null;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('api/servers/join/urls')) return { ok: true, status: 200, json: async () => ({ urls: ['https://p.example.com:2053'] }) };
+    if (String(url).includes('api/servers/join')) { joinReq = JSON.parse(opts.body); return { ok: true, status: 200, json: async () => ({ cmd: 'curl -fsSL https://x/install.sh | bash -s -- --join TOKEN' }) }; }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  socks2[0].open();
+  clearToast();
+  await ctx.termSendJoin();
+  await flush(10);
+  assert(joinReq && joinReq.urls[0] === 'https://p.example.com:2053', '用当前访问地址生成加入命令');
+  const sentAll = socks2[0].sent.map(x => (typeof x === 'string' ? x : new TextDecoder().decode(x))).join('');
+  assert(sentAll.includes('--join TOKEN') && sentAll.endsWith('\r'), '命令直接写进当前 SSH 会话执行');
+  assert(el('#toast').textContent.includes('已发送'), '提示已发送');
+
+  // 普通终端模式：没有「发送加入命令」，保留「文件」
+  ctx.termTarget = 'local';
+  await ctx.openTerm('tkz', '本机');
+  await flush(5);
+  assert(el('#tvJoin').hidden === true && el('#tvFiles').hidden === false && el('#tvMode').hidden === true, '普通终端：没有发送加入命令，有文件按钮');
+  ctx.termClose();
+  ctx.fetch = f4;
 }

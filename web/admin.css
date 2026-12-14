@@ -291,3 +291,23 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 #fwpm .sheet,#fwf2b .sheet{width:min(420px,calc(100vw - 48px))}
 @media (min-width:641px){ #fwpm .sheet,#fwf2b .sheet{min-height:0} }
 @media (max-width:640px){ .fwbtns button{flex:1 1 calc(50% - 6px)} #fwkeysBody .fwbtns button{flex:0 0 auto} }
+
+/* v1.7.21：「VPS / 设置」的 12 小时安全验证窗（小、居中；手机上也不占满屏） */
+#unlockbox.modal{padding:20px;align-items:center;justify-content:center}
+#unlockbox .sheet{height:auto;max-height:78vh;min-height:0;width:min(380px,calc(100vw - 40px));border-radius:6px;border:1px solid var(--line)}
+#unlockbox .sheet .body{flex:none}
+#unlockbox .sheet .foot{border-radius:0 0 6px 6px}
+#unlockbox .hint{margin:0 0 14px}
+.pkst{color:var(--dim);font-size:11px;text-align:center;margin-top:8px}
+.unlockalt{margin-top:10px;text-align:center}
+.linkbtn{background:none;border:0;color:var(--accent);font-size:11px;padding:4px;cursor:pointer}
+.linkbtn:active{opacity:.7}
+button.wide{width:100%;justify-content:center;padding:9px}
+.unlockerr{color:var(--bad);font-size:11px;min-height:14px;margin-top:10px}
+
+/* v1.7.21：SSH 机器卡片（跟 VPS 卡片同一个 .card 底子，地址一行等宽） */
+.sshrow{margin-bottom:8px}
+.sshrow .addr{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;
+  color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:6px}
+/* SSH 模式标记固定宽度，名字再长先省略名字，按钮不被挤走 */
+.termbar #tvMode{flex:0 0 auto}

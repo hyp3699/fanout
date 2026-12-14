@@ -102,3 +102,10 @@ async function pkRegister(name, password, code){
   return pkPost('api/settings/passkeys/finish', pkCredJSON(c));
 }
 
+// 「VPS / 设置」的 12 小时安全验证（v1.7.21）：已登录会话再验一次通行密钥
+async function pkUnlock(){
+  const o = await pkPost('api/unlock/passkey/begin');
+  const c = await navigator.credentials.get(pkGetOpts(o));
+  return pkPost('api/unlock/passkey/finish', pkCredJSON(c));
+}
+

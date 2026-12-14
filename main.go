@@ -141,6 +141,12 @@ func main() {
 	seedTermDefault(*workDir, pwCreated)
 	termEnabledHere = func() bool { return termLocalOn(*workDir) }
 	registerTermRoutes(mux, newTermHub(*workDir, auth, store))
+	// SSH 客户端（v1.7.21）：加密保存的机器清单 + 全屏终端里连，见 ssh.go
+	sshH, err := newSSHHub(*workDir, auth)
+	if err != nil {
+		log.Fatal(err)
+	}
+	registerSSHRoutes(mux, sshH)
 	registerVendorRoutes(mux)
 	xm, err := newXUserMgr(*workDir, store)
 	if err != nil {
@@ -153,7 +159,8 @@ func main() {
 	go xm.loop()
 
 	// 反向连接入口 /_fo/rev 在最外层：门签名 + 里层 mTLS 自带认证，不走登录 / HTTPS 检查
-	srv := newWebServer(revEndpoint(store, httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux))))))
+	// unlockGate：VPS / 终端 / SSH / 防火墙 / 设置这些敏感接口要先过 12 小时安全验证（unlock.go）
+	srv := newWebServer(revEndpoint(store, httpsOnly(auth, StripBasePath(auth.Wrap(unlockGate(auth, serverProxy(store, mux)))))))
 	registerSettingsRoutes(mux, auth, srv)
 
 	log.Printf("管理界面只监听 %s，经 nginx HTTPS 反代访问（路径 %s/）", webCfg.listenAddrString(), currentBasePath())
@@ -282,6 +289,8 @@ func registerSettingsRoutes(mux *http.ServeMux, auth *Auth, srv *webServer) {
 	mux.HandleFunc("/api/settings/sessions", apiSessions(auth))
 	mux.HandleFunc("/api/settings/passkeys", apiPasskeys(auth))
 	mux.HandleFunc("/api/settings/passkeys/", apiPasskeys(auth))
+	// 「VPS / 设置」的 12 小时安全验证（本身不受解锁限制，否则没法解锁）
+	registerUnlockRoutes(mux, auth)
 	registerUpdateRoutes(mux)
 }
 

@@ -4,23 +4,32 @@
 // ---- 小工具 ----
 
 async function postJSON(path, body, server){
-  // 界面挂在随机前缀下，请求必须用相对路径（与 app.js 的 api() 一致）
-  // server 指定发给哪台 VPS，不给就是当前选中的
-  // 网络异常也转成 {error} 返回：调用方普遍只处理 d.error，抛错会被吞掉，
-  // 界面零反馈（按钮像没点、disabled 的按钮还永远恢复不了）。
-  let r;
-  try{
-    r = await fetch(path.replace(/^\//, ''), srvOpts({
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body || {})
-    }, server));
-  }catch(e){
-    return {error: '网络错误：' + String((e && e.message) || e)};
+  const send = async () => {
+    // 界面挂在随机前缀下，请求必须用相对路径（与 app.js 的 api() 一致）
+    // server 指定发给哪台 VPS，不给就是当前选中的
+    // 网络异常也转成 {error} 返回：调用方普遍只处理 d.error，抛错会被吞掉，
+    // 界面零反馈（按钮像没点、disabled 的按钮还永远恢复不了）。
+    let r;
+    try{
+      r = await fetch(path.replace(/^\//, ''), srvOpts({
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body || {})
+      }, server));
+    }catch(e){
+      return {error: '网络错误：' + String((e && e.message) || e)};
+    }
+    if(r.status === 401){ location.reload(); return {error: '登录已过期'}; }
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok && !d.error) return {error: 'HTTP ' + r.status};
+    return d;
+  };
+  let d = await send();
+  // v1.7.21：12 小时安全验证过期了：弹一次验证窗，验过了把这次请求重发一遍
+  if(d && d.need_unlock && typeof requireUnlock === 'function'){
+    if(typeof unlockReset === 'function') unlockReset();
+    if(await requireUnlock()) d = await send();
   }
-  if(r.status === 401){ location.reload(); return {error: '登录已过期'}; }
-  const d = await r.json().catch(() => ({}));
-  if(!r.ok && !d.error) return {error: 'HTTP ' + r.status};
   return d;
 }
 
@@ -3692,6 +3701,8 @@ function initAdmin(){
   if(typeof initTerm === 'function') initTerm();
   if(typeof initFiles === 'function') initFiles();
   if(typeof initFw === 'function') initFw();
+  if(typeof initUnlock === 'function') initUnlock();
+  if(typeof initSSH === 'function') initSSH();
 }
 
 let adminInited = false;

@@ -408,7 +408,10 @@ function ncResultHTML(res){
 
 function initServers(){
   const b = $('#srvBtn');
-  if(b) b.onclick = openSrvBox;
+  // v1.7.21：点「VPS」先过 12 小时安全验证，验完自动打开（已验过就直接开）
+  if(b) b.onclick = async () => {
+    if(await requireUnlock()) openSrvBox();
+  };
   const open = $('#srvAddOpen');
   if(open) open.onclick = () => openSrvAdd('');
   const add = $('#srvAdd');

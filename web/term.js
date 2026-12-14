@@ -41,7 +41,8 @@ async function termLoadLib(){
   await termAsset('script', {src: 'vendor/addon-fit.js'});
 }
 
-// v1.7.17：开终端不再重新验证，登录着就直接换一次性票据
+// v1.7.17：开终端不再重新验证，登录着就直接换一次性票据；
+// v1.7.21：票据接口也要过 12 小时安全验证，没验过就先弹验证窗，验完自动接着开。
 var termOpening = false;
 async function openTermAuth(id){
   termTarget = id || srvCur || 'local';
@@ -51,22 +52,28 @@ async function openTermAuth(id){
   try{ d = await postJSON('/api/term/ticket', {server: termTarget}, 'local'); }
   catch(e){ d = {error: '请求失败'}; }
   finally{ termOpening = false; }
+  if(d && d.need_unlock){
+    unlockReset();
+    if(await requireUnlock()) return openTermAuth(id);
+    return;
+  }
   if(!d || d.error || !d.ticket) return toast((d && d.error) || '失败', true);
   openTerm(d.ticket, d.name || srvName(termTarget));
 }
 
 // 票据不进 URL（会落进 nginx 访问日志 / 浏览器历史），放在 WebSocket 子协议里。
-function termWSURL(cols, rows){
-  const u = new URL('api/term/ws', location.href);
+// path 默认网页终端，SSH 传 'api/ssh/ws'。
+function termWSURL(cols, rows, path){
+  const u = new URL(path || 'api/term/ws', location.href);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   u.hash = '';
   u.search = new URLSearchParams({cols: String(cols), rows: String(rows)}).toString();
   return u.toString();
 }
 
-function termProtocols(ticket){ return ['fanout-term', 't.' + ticket]; }
+function termProtocols(ticket, proto){ return [proto || 'fanout-term', 't.' + ticket]; }
 // 续连：令牌同样只放子协议
-function termResumeProtocols(tok){ return ['fanout-term', 'r.' + tok]; }
+function termResumeProtocols(tok, proto){ return [proto || 'fanout-term', 'r.' + tok]; }
 
 function termState(t){
   const el = $('#tvState');
@@ -98,7 +105,7 @@ function termStore(){
 
 function termSave(s){
   const st = termStore();
-  if(st && s.token) try{ st.setItem(TERM_SAVE, JSON.stringify({server: s.server, name: s.name, token: s.token})); }catch(e){}
+  if(st && s.token) try{ st.setItem(TERM_SAVE, JSON.stringify({server: s.server, name: s.name, token: s.token, mode: s.mode})); }catch(e){}
 }
 
 function termForget(){
@@ -124,7 +131,8 @@ function termKeyEvent(s, e){
   return true;
 }
 
-async function openTerm(ticket, name, resume){
+async function openTerm(ticket, name, resume, opts){
+  opts = opts || {};
   try{ await termLoadLib(); }catch(e){ return toast('终端组件加载失败', true); }
   termClose();
   termCoverModals(true);
@@ -133,6 +141,11 @@ async function openTerm(ticket, name, resume){
   termVVMax = 0;
   termFitView();
   $('#tvName').textContent = name;
+  // SSH 模式：标题栏标一下 SSH、给「发送加入命令」，文件管理是面板自己的（对 SSH 机器不适用）不显示
+  const sshMode = opts.mode === 'ssh';
+  if($('#tvMode')) $('#tvMode').hidden = !sshMode;
+  if($('#tvJoin')) $('#tvJoin').hidden = !sshMode;
+  if($('#tvFiles')) $('#tvFiles').hidden = sshMode;
   const small = window.innerWidth < 600;
   const term = new Terminal({cursorBlink: true, fontSize: small ? 12 : 14, scrollback: 5000,
     fontFamily: 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace', theme: {background: '#0b0e12'}});
@@ -142,6 +155,8 @@ async function openTerm(ticket, name, resume){
   try{ fit.fit(); }catch(e){}
   const enc = new TextEncoder();
   const s = termSess = {term, fit, enc, ws: null, name, server: termTarget, token: (resume && resume.token) || '',
+    mode: sshMode ? 'ssh' : 'term', proto: sshMode ? 'fanout-ssh' : 'fanout-term',
+    wsPath: sshMode ? 'api/ssh/ws' : 'api/term/ws',
     closed: false, over: false, tries: 0, timer: 0, lastRx: Date.now(), mod: null, fitT: 0,
     touch: null, fling: null, flingRaf: 0, vvDirty: false,
     imeComposing: false, imeConfirmEnter: false, imeBase: null, imeHandled: false, imeTimer: 0, wheeling: false};
@@ -160,8 +175,8 @@ async function openTerm(ticket, name, resume){
   term.onResize(sz => { if(s.ws && s.ws.readyState === 1) s.ws.send(JSON.stringify({t: 'resize', cols: sz.cols, rows: sz.rows})); });
   termWatchViewport(true);
   s.tick = setInterval(termWake, 15000);
-  if(s.token) termConnect(s, termResumeProtocols(s.token), true);
-  else termConnect(s, termProtocols(ticket), false);
+  if(s.token) termConnect(s, termResumeProtocols(s.token, s.proto), true);
+  else termConnect(s, termProtocols(ticket, s.proto), false);
 }
 
 function termDrop(ws){
@@ -175,7 +190,7 @@ function termConnect(s, protos, resuming){
   s.ws = null;
   termState(resuming ? '重连中' : '连接中');
   let ws;
-  try{ ws = new WebSocket(termWSURL(s.term.cols, s.term.rows), protos); }
+  try{ ws = new WebSocket(termWSURL(s.term.cols, s.term.rows, s.wsPath), protos); }
   catch(e){ return termRetry(s); }
   ws.binaryType = 'arraybuffer';
   s.ws = ws;
@@ -240,7 +255,7 @@ function termRetry(s){
   s.tries++;
   s.timer = setTimeout(() => {
     s.timer = 0;
-    if(termSess === s && !s.ws && !s.closed && !s.over) termConnect(s, termResumeProtocols(s.token), true);
+    if(termSess === s && !s.ws && !s.closed && !s.over) termConnect(s, termResumeProtocols(s.token, s.proto), true);
   }, d);
 }
 
@@ -253,7 +268,7 @@ function termWake(){
   if(!s.ws && s.timer) return; // 已在退避等待
   clearTimeout(s.timer);
   s.timer = 0;
-  termConnect(s, termResumeProtocols(s.token), true);
+  termConnect(s, termResumeProtocols(s.token, s.proto), true);
 }
 
 function termOnVisible(){
@@ -266,7 +281,8 @@ function termOnVisible(){
 // 点关闭：真关，服务端杀掉整个会话；连接不在就另开一条去关
 function termKill(tok){
   let ws;
-  try{ ws = new WebSocket(termWSURL(80, 24), termResumeProtocols(tok)); }catch(e){ return; }
+  const s = termSess;
+  try{ ws = new WebSocket(termWSURL(80, 24, s && s.wsPath), termResumeProtocols(tok, s && s.proto)); }catch(e){ return; }
   ws.onopen = () => { try{ ws.send(JSON.stringify({t: 'close'})); }catch(e){} };
   ws.onmessage = ev => { if(typeof ev.data === 'string') try{ ws.close(); }catch(e){} };
   ws.onerror = () => {};
@@ -334,7 +350,7 @@ function termResumeSaved(){
   try{ d = JSON.parse(st.getItem(TERM_SAVE) || 'null'); }catch(e){}
   if(!d || !d.token) return;
   termTarget = d.server || 'local';
-  openTerm('', d.name || srvName(termTarget), {token: d.token, reload: true});
+  openTerm('', d.name || srvName(termTarget), {token: d.token, reload: true}, {mode: d.mode === 'ssh' ? 'ssh' : 'term'});
 }
 
 /* ---- 终端下方快捷键栏（v1.7.6）----
@@ -391,6 +407,27 @@ function termSend(s, d){
   if(!s || !d || !s.ws || s.ws.readyState !== 1) return false;
   s.ws.send(s.enc.encode(d));
   return true;
+}
+
+/* 标准 SSH 会话的顶栏「发送加入命令」（v1.7.21）：
+   生成一条一次有效的主面板反向加入命令，确认后直接写进当前 SSH 会话执行。 */
+async function termSendJoin(){
+  const s = termSess;
+  if(!s || s.mode !== 'ssh') return;
+  let u;
+  try{ u = await postJSON('/api/servers/join/urls', {origin: (typeof location !== 'undefined' && location.origin) || ''}, 'local'); }
+  catch(e){ u = {error: '请求失败'}; }
+  if(u && u.need_unlock){ unlockReset(); if(await requireUnlock()) return termSendJoin(); return; }
+  if(!u || u.error || !Array.isArray(u.urls) || !u.urls.length) return toast((u && u.error) || '没有可用的主面板地址', true);
+  let g;
+  try{ g = await postJSON('/api/servers/join', {urls: u.urls}, 'local'); }
+  catch(e){ g = {error: '请求失败'}; }
+  if(g && g.need_unlock){ unlockReset(); if(await requireUnlock()) return termSendJoin(); return; }
+  if(!g || g.error || !g.cmd) return toast((g && g.error) || '生成命令失败', true);
+  if(!(await confirmBox('在这台 SSH 机器上执行加入命令？\n一次有效，1 小时内；执行后它会出现在 VPS 列表里。'))) return;
+  if(!termSend(s, g.cmd + '\r')) return toast('终端没连上，稍后再试', true);
+  toast('已发送');
+  try{ s.term.focus(); }catch(e){}
 }
 
 // 键盘 / 软键盘 / 粘贴进来的数据都走这里（term.onData → WebSocket 前的唯一出口）
@@ -777,10 +814,12 @@ function termWatchViewport(on){
   }
 }
 
-// 终端只从 VPS 页各台卡片上的「终端」进入（顶部不再有终端按钮）。
+// 终端只从 VPS 页各台卡片上的「终端」、SSH 列表的「连接」进入（顶部不再有终端按钮）。
 function initTerm(){
   const c = $('#tvClose');
   if(c) c.onclick = termClose;
+  const j = $('#tvJoin');
+  if(j) j.onclick = termSendJoin;
   const keys = $('#termKeys');
   if(keys) keys.innerHTML = termBarHTML();
   [['#tcAll', termCopyAll], ['#tcSel', termCopyPicked], ['#tcClose', termCloseCopy],

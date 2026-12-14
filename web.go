@@ -43,6 +43,16 @@ var fwJS string
 //go:embed web/passkey.js
 var passkeyJS string
 
+// 「VPS / 设置」的 12 小时安全验证（v1.7.21）
+//
+//go:embed web/unlock.js
+var unlockJS string
+
+// SSH 客户端列表与表单（v1.7.21）
+//
+//go:embed web/ssh.js
+var sshJS string
+
 // indexHTML 是拼好的页面。{{CSS}} / {{JS}} 在启动时换掉。
 var indexHTML = strings.NewReplacer(
 	"{{CSS}}", appCSS,
@@ -55,6 +65,8 @@ var indexHTML = strings.NewReplacer(
 	"{{JS6}}", passkeyJS,
 	"{{JS7}}", filesJS,
 	"{{JS8}}", fwJS,
+	"{{JS9}}", unlockJS,
+	"{{JS10}}", sshJS,
 ).Replace(indexTemplate)
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -632,6 +644,7 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="foot">
       <button class="primary" id="srvAddOpen">添加 VPS</button>
+      <button id="srvSshOpen" title="SSH 客户端">SSH</button>
       <span class="spacer"></span>
       <button data-close="srvbox">关闭</button>
     </div>
@@ -697,6 +710,98 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button data-close="srvedit">取消</button>
       <button class="primary" id="seSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="unlockbox">
+  <div class="sheet">
+    <div class="head">
+      <h2>安全验证</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="unlockbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="hint" id="unlockHint">打开「VPS」和「设置」前先验证身份。</div>
+      <div id="unlockPk" hidden>
+        <div class="rowbtn"><button class="primary wide" id="unlockPkGo">使用通行密钥验证</button></div>
+        <div class="pkst" id="unlockPkState" hidden></div>
+        <div class="unlockalt"><button class="linkbtn" id="unlockPwSwap">改用密码验证</button></div>
+      </div>
+      <div id="unlockPw" hidden>
+        <label class="field"><span>面板口令</span>
+          <input id="unlockPass" type="password" autocomplete="current-password" spellcheck="false"></label>
+        <label class="field" id="unlockCodeWrap" hidden><span>两步验证码</span>
+          <input id="unlockCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+        <div class="rowbtn"><button class="primary wide" id="unlockGo">验证</button></div>
+        <div class="unlockalt" id="unlockPkSwapWrap" hidden><button class="linkbtn" id="unlockPkSwap">改用通行密钥验证</button></div>
+      </div>
+      <div class="unlockerr" id="unlockErr"></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="unlockbox">取消</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="sshbox">
+  <div class="sheet">
+    <div class="head">
+      <h2>SSH</h2>
+      <span class="count" id="sshCount"></span>
+      <span class="spacer"></span>
+      <button class="icon" data-close="sshbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div id="sshList"></div>
+      <div class="hint" id="sshEmpty" hidden>还没有保存的 SSH 机器。点下面的「添加 VPS」填一台：密码与私钥都在主面板服务端加密保存，网页拿不到原文。</div>
+    </div>
+    <div class="foot">
+      <button class="primary" id="sshAddOpen">添加 VPS</button>
+      <span class="spacer"></span>
+      <button data-close="sshbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="sshedit">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="sshEditTitle">添加 SSH 机器</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="sshedit" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>名称</span><input id="sshName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="比如 备份机"></label>
+      <label class="field"><span>主机（IP 或域名）</span><input id="sshHost" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1.2.3.4"></label>
+      <div class="row2">
+        <label class="field"><span>端口</span><input id="sshPort" type="text" inputmode="numeric" autocomplete="off" value="22"></label>
+        <label class="field"><span>用户名</span><input id="sshUser" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" value="root"></label>
+      </div>
+      <div class="field"><span>认证方式</span>
+        <div class="tabs" id="sshAuthTabs" style="border-bottom:0;padding:0"><button id="sshAuthPw" class="on">密码</button><button id="sshAuthKey">私钥</button></div>
+      </div>
+      <div id="sshPwPane">
+        <label class="field"><span>密码</span><input id="sshPass" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空则不改"></label>
+      </div>
+      <div id="sshKeyPane" hidden>
+        <label class="field"><span>面板密钥管理里的私钥</span><select id="sshKeyPick"></select></label>
+        <label class="field"><span>或粘贴私钥</span><textarea id="sshKeyText" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></label>
+        <div class="hint">选了面板里的私钥就不用再粘贴；两样都给时以粘贴的为准。</div>
+      </div>
+      <div class="hint" id="sshEditHint"></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="sshedit">取消</button>
+      <button class="primary" id="sshSave">保存</button>
     </div>
   </div>
 </div>
@@ -1383,8 +1488,10 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="termview" id="termView" hidden>
   <div class="termbar">
     <strong id="tvName"></strong>
+    <span class="dim badge acc" id="tvMode" hidden>SSH</span>
     <span class="dim" id="tvState"></span>
     <span class="spacer"></span>
+    <button id="tvJoin" hidden>发送加入命令</button>
     <button id="tvFiles">文件</button>
     <button class="icon" id="tvClose" title="关闭">
       <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -1405,12 +1512,14 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script nonce="{{NONCE}}">{{JS6}}</script>
+<script nonce="{{NONCE}}">{{JS9}}</script>
 <script nonce="{{NONCE}}">{{JS}}</script>
 <script nonce="{{NONCE}}">{{JS3}}</script>
 <script nonce="{{NONCE}}">{{JS4}}</script>
 <script nonce="{{NONCE}}">{{JS5}}</script>
 <script nonce="{{NONCE}}">{{JS7}}</script>
 <script nonce="{{NONCE}}">{{JS8}}</script>
+<script nonce="{{NONCE}}">{{JS10}}</script>
 <script nonce="{{NONCE}}">{{JS2}}</script>
 </body>
 </html>`

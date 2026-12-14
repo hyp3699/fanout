@@ -30,6 +30,8 @@ async function api(path, opts){
   const r = await fetch(path.replace(/^\//, ''), srvOpts(opts));
   if(r.status === 401){ location.reload(); throw new Error('登录已过期'); }
   const d = await r.json().catch(()=>({}));
+  // v1.7.21：12 小时安全验证过期了：只清本地缓存，不在后台轮询里弹窗（点按钮时自然再弹）
+  if(r.status === 403 && d && d.need_unlock && typeof unlockReset === 'function') unlockReset();
   if(!r.ok) throw new Error(d.error || ('HTTP '+r.status));
   return d;
 }
@@ -999,6 +1001,8 @@ $('#logoutBtn').onclick = async () => {
 };
 
 $('#settingsBtn').onclick = async () => {
+  // v1.7.21：点「设置」先过 12 小时安全验证，验完自动打开（已验过就直接开）
+  if(!(await requireUnlock())) return;
   $('#setPw').value = '';
   $('#setPath').value = '';
   $('#setPathHint').textContent = '读取中…';

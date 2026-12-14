@@ -159,6 +159,7 @@ func panelOnlyPath(p string) bool {
 	case p == "/login", strings.HasPrefix(p, "/login/"), p == "/logout",
 		p == "/api/settings", strings.HasPrefix(p, "/api/settings/"),
 		p == "/api/servers", strings.HasPrefix(p, "/api/servers/"),
+		p == "/api/ssh", strings.HasPrefix(p, "/api/ssh/"),
 		p == "/api/xusers", strings.HasPrefix(p, "/api/xusers/"),
 		p == "/api/term", strings.HasPrefix(p, "/api/term/"):
 		return true
