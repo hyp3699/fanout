@@ -648,11 +648,25 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
+      <div class="tabs" id="srvModeTabs" style="border-bottom:0;padding:0 0 8px"><button id="srvModeRev" class="on">反向</button><button id="srvModeDirect">直连</button></div>
+      <div id="srvRevPane">
+        <div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>主面板地址</h3>
+          <div id="srvRevUrls"></div>
+          <div class="cmdrow"><input id="srvRevCustom" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://域名:端口"><button id="srvRevAdd">添加</button></div>
+        </div>
+        <div class="rowbtn"><button class="primary" id="srvRevGen">生成命令</button></div>
+        <div class="sec" id="srvRevCmdWrap" hidden><h3>子机执行</h3>
+          <div class="cmdrow"><code class="mono" id="srvRevCmd"></code><button data-copy-id="srvRevCmd">复制</button></div>
+          <div class="dim" id="srvRevExp"></div>
+        </div>
+      </div>
+      <div id="srvDirectPane" hidden>
       <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
       <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
       <div class="sec" id="srvAddCmdWrap"><h3>子机安装</h3>
         <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh) --agent</code><button data-copy-id="srvCmdInstall">复制</button></div>
         <div class="cmdrow"><code class="mono" id="srvCmdInfo">fanout agent info</code><button data-copy-id="srvCmdInfo">复制</button></div>
+      </div>
       </div>
     </div>
     <div class="foot">
@@ -679,9 +693,32 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="foot">
       <button id="seRepair">更新连接串</button>
+      <button id="seRev">反向</button>
       <span class="spacer"></span>
       <button data-close="srvedit">取消</button>
       <button class="primary" id="seSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="srvrev">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="srTitle">反向</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="srvrev" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div id="srUrls"></div>
+      <div class="cmdrow"><input id="srCustom" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://域名:端口"><button id="srAdd">添加</button></div>
+    </div>
+    <div class="foot">
+      <button class="danger" id="srOff">关闭反向</button>
+      <span class="spacer"></span>
+      <button data-close="srvrev">取消</button>
+      <button class="primary" id="srOn">开启</button>
     </div>
   </div>
 </div>

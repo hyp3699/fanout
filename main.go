@@ -152,7 +152,8 @@ func main() {
 	go store.heartbeat()
 	go xm.loop()
 
-	srv := newWebServer(httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux)))))
+	// 反向连接入口 /_fo/rev 在最外层：门签名 + 里层 mTLS 自带认证，不走登录 / HTTPS 检查
+	srv := newWebServer(revEndpoint(store, httpsOnly(auth, StripBasePath(auth.Wrap(serverProxy(store, mux))))))
 	registerSettingsRoutes(mux, auth, srv)
 
 	log.Printf("管理界面只监听 %s，经 nginx HTTPS 反代访问（路径 %s/）", webCfg.listenAddrString(), currentBasePath())

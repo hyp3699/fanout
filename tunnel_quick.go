@@ -221,7 +221,8 @@ func quickDomainFromLog(path string) string {
 	return strings.TrimPrefix(all[len(all)-1], "https://")
 }
 
-// quickInstallCloudflared 下载 cloudflared（脚本 qt_install_cloudflared 的 Go 版）。
+// quickInstallCloudflared 装 cloudflared：已有能跑的就用；否则下官方最新版并校验 SHA256
+// （Release 正文 / API digest）与版本号，跟「更新 cloudflared」同一套（v1.7.19 起首次安装也校验）。
 func quickInstallCloudflared() error {
 	lp := panelPaths()
 	if pathExists(lp.QuickBin) {
@@ -229,29 +230,19 @@ func quickInstallCloudflared() error {
 			return nil
 		}
 	}
-	arch := ""
-	switch machineArch() {
-	case "x86_64", "amd64":
-		arch = "amd64"
-	case "aarch64", "arm64":
-		arch = "arm64"
-	case "armv7l", "armv7":
-		arch = "arm"
-	case "i386", "i686":
-		arch = "386"
-	default:
-		return fmt.Errorf("不支持的架构：%s", machineArch())
-	}
-	url := "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-" + arch
-	tmp := lp.QuickBin + ".tmp"
-	if out, err := adminExec("curl", "-fSL", "--connect-timeout", "10", "--max-time", "180", "-o", tmp, url); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("cloudflared 下载失败：%s", trimOut(out))
-	}
-	if err := os.Chmod(tmp, 0755); err != nil {
+	tmp, err := os.MkdirTemp("", "cloudflared-install-")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, lp.QuickBin); err != nil {
+	defer os.RemoveAll(tmp)
+	bin, err := fetchVerifiedCloudflared(tmp, nil, nil)
+	if err != nil {
+		return fmt.Errorf("cloudflared 安装失败：%w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lp.QuickBin), 0755); err != nil {
+		return err
+	}
+	if err := replaceBinaryAtomic(bin, lp.QuickBin); err != nil {
 		return err
 	}
 	if out, err := adminExec(lp.QuickBin, "--version"); err != nil {

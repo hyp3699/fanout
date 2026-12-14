@@ -2063,6 +2063,16 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(remoteOn.includes('data-term="ab12"'), '子机终端开着有终端按钮');
   const offline = ctx.srvRowHTML({id: 'ab12', name: '东京', online: false, info: {terminal: true}});
   assert(!offline.includes('data-term="ab12"'), '离线不给终端按钮');
+  // v1.7.19：卡片显示当前走直连还是反向
+  assert(ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, via: 'rev', info: {}}).includes('>反向<'), '卡片显示反向');
+  assert(ctx.srvRowHTML({id: 'ab12', name: '东京', online: true, via: 'direct', info: {}}).includes('>直连<'), '卡片显示直连');
+  assert(!ctx.srvRowHTML({id: 'ab12', name: '东京', online: false, via: 'rev', info: {}}).includes('>反向<'), '离线不显示路径');
+  assert(!ctx.srvRowHTML({id: 'local', name: '本机', online: true, via: 'direct', info: {}}).includes('>直连<'), '本机不显示路径');
+  const rows = ctx.srvUrlRows(['https://p.example.com:2053', 'https://1.2.3.4:2053'], 'srvRevUrl');
+  assert(rows.includes('value="https://p.example.com:2053" checked') && rows.includes('1.2.3.4'), '主面板地址默认全选');
+  assert(!ctx.srvUrlRows(['https://x"><b>'], 'n').includes('"><b>'), '地址转义');
+  const webGoRev = fs.readFileSync('web.go', 'utf8');
+  assert(webGoRev.includes('id="srvrev"') && webGoRev.includes('id="seRev"') && webGoRev.includes('id="srvRevGen"') && webGoRev.includes('data-copy-id="srvRevCmd"'), '反向：生成命令 + 复制、修改里可开反向');
 }
 
 // ---- v1.7.5 终端断线续连 ----
@@ -2914,6 +2924,11 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   };
   ctx.openSrvAdd('');
   assert(el('#srvAddTitle').textContent === '添加 VPS' && el('#srvAddCmdWrap').hidden === false, '添加模式');
+  assert(el('#srvRevPane').hidden === false && el('#srvDirectPane').hidden === true && el('#srvAdd').hidden === true, '添加默认是反向：一行命令');
+  assert(posts.length === 1 && posts[0].url === 'api/servers/join/urls', '反向页自动读主面板地址');
+  ctx.srvAddMode('direct');
+  assert(el('#srvDirectPane').hidden === false && el('#srvAdd').hidden === false, '切到直连贴连接串');
+  posts = [];
   el('#srvConn').value = 'fanout://x'; el('#srvName').value = '东京';
   const p1 = ctx.srvAdd(); const p2 = ctx.srvAdd();
   assert(posts.length === 1 && el('#srvAdd').disabled === true, '提交中按钮禁用，双击只发一次');

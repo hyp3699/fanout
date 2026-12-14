@@ -41,10 +41,14 @@ type agentServer struct {
 	cert    tls.Certificate
 	certFP  string
 	certMod time.Time
+	certFi  os.FileInfo
+
+	// 反向连接的流交给里层 TLS 服务（rev.go）
+	cfInner *chanListener
 }
 
 func newAgentServer(workDir string, api http.Handler) (*agentServer, error) {
-	a := &agentServer{workDir: workDir, api: api, lim: newPairLimiter()}
+	a := &agentServer{workDir: workDir, api: api, lim: newPairLimiter(), cfInner: newChanListener()}
 	if _, err := a.state(); err != nil {
 		return nil, err
 	}
@@ -82,7 +86,8 @@ func (a *agentServer) certificate() (*tls.Certificate, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.certMod.IsZero() && fi.ModTime().Equal(a.certMod) {
+	// 原子替换会换 inode：同一毫秒内 init --force 的新证书也能认出来
+	if !a.certMod.IsZero() && fi.ModTime().Equal(a.certMod) && a.certFi != nil && os.SameFile(fi, a.certFi) {
 		c := a.cert
 		return &c, nil
 	}
@@ -90,7 +95,7 @@ func (a *agentServer) certificate() (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.cert, a.certFP, a.certMod = c, fp, fi.ModTime()
+	a.cert, a.certFP, a.certMod, a.certFi = c, fp, fi.ModTime(), fi
 	return &c, nil
 }
 
@@ -219,6 +224,10 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleFiles(w, r, p)
 		return
 	}
+	if ok && p == "/api/agent/rev" {
+		a.handleRevSet(w, r)
+		return
+	}
 	if ok && p == "/api/agent/unpair" {
 		a.handleUnpair(w, r)
 		return
@@ -327,6 +336,7 @@ func (a *agentServer) handleUnpair(w http.ResponseWriter, r *http.Request) {
 	st, err := loadAgentState(a.workDir)
 	if err == nil {
 		st.Token, st.MasterFP, st.PairedAt = tok, "", 0
+		st.MasterURLs, st.JoinToken = nil, ""
 		err = saveAgentState(a.workDir, st)
 	}
 	a.stMod = time.Time{}
@@ -556,6 +566,7 @@ func agentRun(workDir string, o agentRunOpts) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // 握手失败不刷屏
 	}
+	a.startInner(srv) // 反向连接（有主面板地址时）
 	log.Printf("fanout agent %s 监听 :%d（%s，%s）", version, st.Port, map[string]string{"relay": "转发本机面板", "standalone": "独立运行"}[mode],
 		map[bool]string{true: "已配对 " + shortFP(st.MasterFP), false: "未配对"}[st.paired()])
 

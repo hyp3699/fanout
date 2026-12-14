@@ -8,13 +8,18 @@ set -euo pipefail
 
 # --agent：装成多 VPS 子机（不装面板），装完打印连接串，贴到主面板「VPS → 添加 VPS」。
 #   bash <(curl -fsSL .../install.sh) --agent [--agent-port=24999]
+# --join '<加入串>'：反向连接（主面板「添加 VPS → 反向」生成整条命令），装子机并主动连主面板，不用开入站端口。
 AGENT=0
 AGENT_PORT="${AGENT_PORT:-}"
-for arg in "$@"; do
-  case "$arg" in
+JOIN=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --agent) AGENT=1 ;;
-    --agent-port=*) AGENT_PORT="${arg#*=}" ;;
+    --agent-port=*) AGENT_PORT="${1#*=}" ;;
+    --join=*) JOIN="${1#*=}"; AGENT=1 ;;
+    --join) shift; JOIN="${1:-}"; AGENT=1 ;;
   esac
+  shift || true
 done
 
 # 记下用户是否显式给了 WEB_PORT：重装时只有显式指定才覆盖已保存的端口
@@ -353,7 +358,7 @@ if [[ "$AGENT" == 1 ]]; then
   chmod 700 "$WORK_DIR"
   [[ -n "${SVC_TMP:-}" ]] && rm -f "$SVC_TMP"
   # init、写 fanout-agent.service、enable --now、放行端口、打印连接串，全在 fanout agent install 里
-  exec "$BIN" agent install --dir "$WORK_DIR" ${AGENT_PORT:+--port "$AGENT_PORT"}
+  exec "$BIN" agent install --dir "$WORK_DIR" ${AGENT_PORT:+--port "$AGENT_PORT"} ${JOIN:+--join "$JOIN"}
 fi
 
 echo "[5/6] 安装服务"

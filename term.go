@@ -674,11 +674,12 @@ func (s *serverStore) dialAgentWS(ctx context.Context, e serverEntry, p string, 
 	}
 	d := websocket.Dialer{
 		Proxy:            nil,
-		HandshakeTimeout: 10 * time.Second,
+		HandshakeTimeout: checkTimeout(e) + 4*time.Second,
 		TLSClientConfig:  agentTLSConfig(e, cert),
-		NetDialContext:   (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ReadBufferSize:   32 << 10,
-		WriteBufferSize:  8 << 10,
+		// 直连 / CDN / 隧道按顺序试（cfpath.go），里层都是钉证书的 mTLS
+		NetDialTLSContext: s.dialer(e, cert).DialTLSContext,
+		ReadBufferSize:    32 << 10,
+		WriteBufferSize:   8 << 10,
 	}
 	u := url.URL{Scheme: "wss", Host: e.addr(), Path: p, RawQuery: q.Encode()}
 	return d.DialContext(ctx, u.String(), hdr)
@@ -697,7 +698,7 @@ func (h *termHub) relay(browser *websocket.Conn, rec *termRec, e serverEntry, co
 	if resume {
 		hdr.Set(termResumeHeader, rec.agentTok)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout(e)+6*time.Second)
 	aws, resp, err := h.store.dialAgentWS(ctx, e, "/api/agent/term", q, hdr)
 	cancel()
 	if err != nil {

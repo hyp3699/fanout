@@ -81,6 +81,8 @@ type serverEntry struct {
 	Port  int    `json:"port"`
 	FP    string `json:"fp"`
 	Added int64  `json:"added"`
+	// Rev 反向连接（v1.7.19）：子机主动连主面板，见 rev.go。跟直连同一配对身份（FP）。
+	Rev bool `json:"rev,omitempty"`
 }
 
 func (e serverEntry) addr() string { return net.JoinHostPort(e.Host, strconv.Itoa(e.Port)) }
@@ -92,6 +94,8 @@ type serverStatus struct {
 	Error     string     `json:"error,omitempty"`
 	Info      *agentInfo `json:"info,omitempty"`
 	Checked   int64      `json:"checked"`
+	// Via 这次走的是 direct（直连）还是 rev（反向）
+	Via string `json:"via,omitempty"`
 }
 
 // serverStore 子机清单 + 状态缓存 + 每台的 HTTP 客户端。
@@ -106,6 +110,10 @@ type serverStore struct {
 	list    []serverEntry
 	status  map[string]serverStatus
 	clients map[string]agentClient
+	via     map[string]*viaState // viaMu 护（client() 持 mu 时也要取）
+	viaMu   sync.Mutex
+	rev     *revHub
+	joinMu  sync.Mutex
 	local   serverStatus
 
 	// onRemove 删除一台后回调（跨 VPS 用户立刻摘掉这台的入站）
@@ -127,7 +135,7 @@ var (
 )
 
 func newServerStore(dir string) (*serverStore, error) {
-	s := &serverStore{dir: dir, status: map[string]serverStatus{}, clients: map[string]agentClient{}}
+	s := &serverStore{dir: dir, status: map[string]serverStatus{}, clients: map[string]agentClient{}, via: map[string]*viaState{}, rev: newRevHub()}
 	b, err := os.ReadFile(filepath.Join(dir, serversFile))
 	if err == nil {
 		if err := json.Unmarshal(b, &s.list); err != nil {
@@ -211,8 +219,9 @@ func (s *serverStore) newAgentClient(e serverEntry) (*http.Client, error) {
 		return nil, fmt.Errorf("主面板证书不可用: %w", err)
 	}
 	tr := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		Proxy: nil,
+		// 反向连着走反向，否则直连（rev.go）；里层都是钉证书的 mTLS
+		DialTLSContext:        s.dialer(e, cert).DialTLSContext,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: proxyTimeout,
 		MaxIdleConnsPerHost:   4,
@@ -232,7 +241,37 @@ type agentClient struct {
 	c   *http.Client
 }
 
-func clientKey(e serverEntry) string { return e.addr() + "#" + strings.ToLower(e.FP) }
+func clientKey(e serverEntry) string {
+	return e.addr() + "#" + strings.ToLower(e.FP) + "|" + strconv.FormatBool(e.Rev)
+}
+
+// viaOf 一台子机的路径状态（没有就建）。
+func (s *serverStore) viaOf(id string) *viaState {
+	s.viaMu.Lock()
+	defer s.viaMu.Unlock()
+	v := s.via[id]
+	if v == nil {
+		v = &viaState{}
+		s.via[id] = v
+	}
+	return v
+}
+
+func (s *serverStore) dialer(e serverEntry, cert tls.Certificate) *pathDialer {
+	v := &viaState{}
+	if e.ID != "" {
+		v = s.viaOf(e.ID)
+	}
+	return &pathDialer{e: e, cert: cert, via: v, hub: s.rev}
+}
+
+// checkTimeout 直连与反向都有时给切换留时间。
+func checkTimeout(e serverEntry) time.Duration {
+	if e.Rev && e.Host != "" && e.Port > 0 {
+		return heartbeatTimeout + directDialTimeout
+	}
+	return heartbeatTimeout
+}
 
 func (s *serverStore) client(e serverEntry) (*http.Client, error) {
 	s.mu.Lock()
@@ -449,10 +488,22 @@ func describeAgentErr(err error) string {
 	if err == nil {
 		return ""
 	}
+	var pe *pathErr
+	if errors.As(err, &pe) {
+		return pe.Error()
+	}
+	return describeOneErr(err)
+}
+
+func describeOneErr(err error) string {
 	var ne net.Error
 	switch {
 	case errors.Is(err, errFPMismatch):
 		return "证书指纹不符"
+	case errors.Is(err, errRevDown):
+		return "反向未连接"
+	case strings.Contains(err.Error(), "no such host"):
+		return "域名解析失败"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return "超时"
 	case strings.Contains(err.Error(), "connection refused"):
@@ -493,7 +544,7 @@ func (s *serverStore) matchLocked(host string, port int, fp, exceptID string) (s
 		if eqFP(strings.ToLower(e.FP), fp) {
 			byFP = e
 		}
-		if strings.EqualFold(e.Host, host) && e.Port == port {
+		if e.Host != "" && strings.EqualFold(e.Host, host) && e.Port == port {
 			byAddr = e
 		}
 	}
@@ -646,12 +697,6 @@ func (s *serverStore) edit(id, name, host string, port int) (serverEntry, error)
 	if name == "" {
 		return serverEntry{}, errors.New("名称不能为空")
 	}
-	if !validServerHost(host) {
-		return serverEntry{}, errors.New("地址无效")
-	}
-	if port < 1 || port > 65535 {
-		return serverEntry{}, errors.New("端口无效")
-	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	s.mu.Lock()
@@ -660,11 +705,18 @@ func (s *serverStore) edit(id, name, host string, port int) (serverEntry, error)
 	if !ok {
 		return serverEntry{}, errors.New("VPS 不存在")
 	}
+	revOnly := cur.Rev && host == "" && port == 0 // 只有反向：地址端口可以空着
+	if !revOnly && !validServerHost(host) {
+		return serverEntry{}, errors.New("地址无效")
+	}
+	if !revOnly && (port < 1 || port > 65535) {
+		return serverEntry{}, errors.New("端口无效")
+	}
 	if s.nameTakenLocked(name, id) {
 		return serverEntry{}, fmt.Errorf("名称 %s 已被占用", name)
 	}
 	for _, x := range s.list {
-		if x.ID != id && strings.EqualFold(x.Host, host) && x.Port == port {
+		if !revOnly && x.ID != id && strings.EqualFold(x.Host, host) && x.Port == port {
 			return serverEntry{}, fmt.Errorf("%s 已经是这个地址", x.Name)
 		}
 	}
@@ -722,6 +774,9 @@ func (s *serverStore) remove(id string) error {
 	delete(s.clients, id)
 	delete(s.status, id)
 	cb := s.onRemove
+	s.viaMu.Lock()
+	delete(s.via, id)
+	s.viaMu.Unlock()
 	s.mu.Unlock()
 	if c.c == nil {
 		c.c, _ = s.newAgentClient(e)
@@ -736,6 +791,7 @@ func (s *serverStore) remove(id string) error {
 		cancel()
 		c.c.CloseIdleConnections()
 	}
+	s.rev.drop(e.FP)
 	if cb != nil {
 		cb(id)
 	}
@@ -748,7 +804,7 @@ func (s *serverStore) check(e serverEntry) serverStatus {
 	st := serverStatus{Checked: time.Now().Unix()}
 	c, err := s.client(e)
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), heartbeatTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout(e))
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+e.addr()+"/api/agent/info", nil)
 		var resp *http.Response
@@ -768,6 +824,9 @@ func (s *serverStore) check(e serverEntry) serverStatus {
 	}
 	if err != nil {
 		st.Error = describeAgentErr(err)
+	}
+	if st.Online || st.PanelDown {
+		st.Via = s.viaOf(e.ID).get()
 	}
 	s.mu.Lock()
 	// 只认清单里现行的那份：探测期间条目被改 / 删了，旧结果作废
@@ -827,6 +886,7 @@ type serverView struct {
 	Name string `json:"name"`
 	Host string `json:"host"`
 	Port int    `json:"port,omitempty"`
+	Rev  bool   `json:"rev,omitempty"`
 	serverStatus
 }
 
@@ -836,7 +896,7 @@ func (s *serverStore) views() []serverView {
 	out := []serverView{{ID: "local", Name: localServerName, serverStatus: s.local}}
 	out[0].Online = true
 	for _, e := range s.list {
-		out = append(out, serverView{ID: e.ID, Name: e.Name, Host: e.Host, Port: e.Port, serverStatus: s.status[e.ID]})
+		out = append(out, serverView{ID: e.ID, Name: e.Name, Host: e.Host, Port: e.Port, Rev: e.Rev, serverStatus: s.status[e.ID]})
 	}
 	sort.SliceStable(out[1:], func(i, j int) bool { return out[1+i].Name < out[1+j].Name })
 	return out
@@ -926,6 +986,7 @@ func registerServerRoutes(mux *http.ServeMux, store *serverStore) {
 		}
 	}
 	mux.HandleFunc("/api/servers/sshkeys", post(store.handleSSHKeys))
+	registerRevRoutes(mux, store)
 	mux.HandleFunc("/api/servers/add", post(func(c *apiCtx) {
 		var b struct{ Conn, Name string }
 		if !c.decode(&b) {

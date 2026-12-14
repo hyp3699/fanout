@@ -65,6 +65,10 @@ type agentState struct {
 	// Terminal 网页终端开关；只能在子机上用 fanout agent terminal on|off 改。
 	// v1.7.1 起新 init 写成关；nil 是 v1.7.0 装的，保持原来的「开」。
 	Terminal *bool `json:"terminal,omitempty"`
+	// v1.7.19 反向连接：主面板地址（按顺序试）。MasterFP 同直连配对，两种方式同一身份。
+	// JoinToken 一次性加入令牌，第一次反向连上即清空。
+	MasterURLs []string `json:"master_urls,omitempty"`
+	JoinToken  string   `json:"join_token,omitempty"`
 }
 
 func (s agentState) terminalOn() bool { return s.Terminal == nil || *s.Terminal }
@@ -251,13 +255,14 @@ var agentPublicHost = func() string {
 // ---- 命令行 ----
 
 const agentUsage = `用法: fanout agent <命令> [--dir 工作目录]
-  install [--port N] [--host H]  初始化、装 fanout-agent 服务、放行端口并打印连接串
+  install [--port N] [--host H] [--join 加入串]  初始化、装 fanout-agent 服务；有加入串时反向连接主面板，否则放行端口并打印连接串
   run                 运行子机服务
   init --port N       初始化（证书/令牌/端口），已有的保留；--force 全部重建
   info [--host H]     打印连接串（已配对时打印地址与证书指纹）
   set-port N          改端口
   reset               换新令牌并解除配对
   terminal on|off     网页终端开关
+  join <加入串>       反向连接主面板（主面板「添加 VPS → 反向」生成）
   status              查看状态`
 
 // agentMain 处理 fanout agent …，返回退出码。
@@ -277,6 +282,7 @@ func agentMain(args []string) int {
 	sbConf := fs.String("singbox-conf", "/etc/sing-box/conf", "sing-box 配置目录")
 	sbService := fs.String("singbox-service", "sing-box", "sing-box 服务名")
 	maxSlots := fs.Int("max", 20, "最多同时运行的隧道数")
+	join := fs.String("join", "", "加入串（反向连接）")
 	// 位置参数可以夹在 flag 前后
 	var pos []string
 	for {
@@ -319,7 +325,7 @@ func agentMain(args []string) int {
 				return fail("端口无效: %d", *port)
 			}
 		}
-		return agentInstall(*workDir, *port, *host)
+		return agentInstall(*workDir, *port, *host, *join)
 	case "info":
 		st, err := loadAgentState(*workDir)
 		if err != nil {
@@ -384,6 +390,7 @@ func agentMain(args []string) int {
 				return fail("生成令牌失败: %v", terr)
 			}
 			st.Token, st.MasterFP, st.PairedAt = tok, "", 0
+			st.MasterURLs, st.JoinToken = nil, ""
 			if err := saveAgentState(*workDir, st); err != nil {
 				return fail("保存失败: %v", err)
 			}
@@ -428,7 +435,10 @@ func agentMain(args []string) int {
 			term = "关"
 		}
 		fmt.Printf("端口 %d\n%s\n终端 %s\n", st.Port, paired, term)
+		fmt.Print(agentRevStatusLine(*workDir, st))
 		return 0
+	case "join":
+		return agentJoinCmd(*workDir, pos)
 	case "help", "-h", "--help":
 		fmt.Println(agentUsage)
 		return 0
@@ -537,7 +547,7 @@ var agentOpenPort = func(port int) error {
 }
 
 // agentInstall 一条命令装好子机：init（已有的保留）→ 写 systemd 单元 → enable --now → 放行端口 → 打印连接串。
-func agentInstall(workDir string, port int, host string) int {
+func agentInstall(workDir string, port int, host, join string) int {
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "需要 root 权限")
 		return 1
@@ -546,6 +556,19 @@ func agentInstall(workDir string, port int, host string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "初始化失败: %v\n", err)
 		return 1
+	}
+	if join = strings.TrimSpace(join); join != "" {
+		// 反向：不放行入站端口，子机主动连主面板
+		j, err := decodeJoin(extractJoin(join))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if st, err = agentJoin(workDir, j); err != nil {
+			fmt.Fprintf(os.Stderr, "保存失败: %v\n", err)
+			return 1
+		}
+		_ = os.Remove(revStatusPath(workDir))
 	}
 	bin, err := os.Executable()
 	if err != nil || bin == "" {
@@ -565,6 +588,9 @@ func agentInstall(workDir string, port int, host string) int {
 		}
 		_ = exec.Command("systemctl", "restart", agentUnit).Run()
 		fmt.Println("已启动 " + agentUnit)
+	}
+	if join != "" {
+		return waitRevConnected(workDir, 20*time.Second)
 	}
 	if err := agentOpenPort(st.Port); err != nil {
 		fmt.Printf("端口 %d 未能自动放行（%v），手动：%s\n", st.Port, err, firewallOpenHint(st.Port))

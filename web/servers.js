@@ -35,6 +35,7 @@ function srvState(s){
 }
 
 // 卡片固定四行：名称+状态 / 服务 / CPU 内存 磁盘 / 网络 流量 运行。不显示地址、主机名、版本。
+var SRV_PATH = {direct: '直连', rev: '反向'};
 var SRV_SVC = ['sing-box', 'nginx', 'fanout', '防火墙'];
 var SRV_FW = ['ufw', 'firewalld', 'nftables', 'iptables', '防火墙'];
 
@@ -86,6 +87,7 @@ function srvRowHTML(s){
   return '<div class="card srvrow' + (s.id === srvCur ? ' cur' : '') + '">'
     + '<div class="srvtop"><span class="dot' + (s.online ? ' up' : (s.panel_down ? ' warn' : '')) + '"></span>'
     + '<strong>' + esc(s.name) + '</strong>'
+    + (!local && s.online && s.via ? '<span class="badge acc">' + esc(SRV_PATH[s.via] || s.via) + '</span>' : '')
     + '<span class="spacer"></span><span class="' + st.cls + '">' + esc(st.text) + '</span></div>'
     + '<div class="srvchips">' + srvChips(s.info) + '</div>' + srvStats(s.info)
     + acts + '</div>';
@@ -144,7 +146,100 @@ function openSrvAdd(id){
   $('#srvName').value = srvAddFor ? srvName(srvAddFor) : '';
   $('#srvAddCmdWrap').hidden = !!srvAddFor;
   $('#srvAdd').disabled = srvPending;
+  const tabs = $('#srvModeTabs');
+  if(tabs) tabs.hidden = !!srvAddFor;
+  srvAddMode(srvAddFor ? 'direct' : 'rev');
   openModal('srvadd');
+}
+
+// 添加 VPS：反向（面板生成一行命令，子机执行即连上）/ 直连（贴连接串）
+var srvMode = 'rev';
+function srvAddMode(m){
+  srvMode = m;
+  const rp = $('#srvRevPane'), dp = $('#srvDirectPane');
+  if(rp) rp.hidden = m !== 'rev';
+  if(dp) dp.hidden = m !== 'direct';
+  if($('#srvModeRev')) $('#srvModeRev').classList.toggle('on', m === 'rev');
+  if($('#srvModeDirect')) $('#srvModeDirect').classList.toggle('on', m === 'direct');
+  if($('#srvAdd')) $('#srvAdd').hidden = m !== 'direct';
+  if(m === 'rev'){
+    if($('#srvRevCmdWrap')) $('#srvRevCmdWrap').hidden = true;
+    if($('#srvRevGen')) $('#srvRevGen').textContent = '生成命令';
+    srvLoadUrls('#srvRevUrls', 'srvRevUrl');
+  }
+}
+
+function srvUrlRows(urls, name){
+  return urls.map(u => '<label class="chk"><input type="checkbox" name="' + name + '" value="' + esc(u) + '" checked> ' + esc(u) + '</label>').join('')
+    || '<div class="dim">无</div>';
+}
+
+async function srvLoadUrls(sel, name){
+  const el = $(sel);
+  if(!el) return;
+  let d;
+  try{ d = await postJSON('/api/servers/join/urls', {origin: (typeof location !== 'undefined' && location.origin) || ''}, 'local'); }
+  catch(e){ d = {error: '请求失败'}; }
+  if(d.error) return toast(d.error, true);
+  el.innerHTML = srvUrlRows(d.urls || [], name);
+}
+
+function srvAddUrl(inputSel, listSel, name){
+  const inp = $(inputSel), list = $(listSel);
+  const v = ((inp && inp.value) || '').trim();
+  if(!v || !list) return;
+  if(!/^https?:\/\/[^\s'"<>]+$/i.test(v) && !/^[a-z0-9.\-\[\]:]+$/i.test(v)) return toast('地址无效', true);
+  const html = list.innerHTML.includes('class="dim"') ? '' : list.innerHTML;
+  list.innerHTML = html + srvUrlRows([v], name);
+  inp.value = '';
+}
+
+function srvPickedUrls(name){
+  return Array.from(document.querySelectorAll('input[name="' + name + '"]')).filter(c => c.checked).map(c => c.value);
+}
+
+async function srvRevGen(btn){
+  const urls = srvPickedUrls('srvRevUrl');
+  if(!urls.length) return toast('至少选一个地址', true);
+  const d = await withBusy(btn, () => postJSON('/api/servers/join', {urls}, 'local'));
+  if(d.error) return toast(d.error, true);
+  $('#srvRevCmd').textContent = d.cmd;
+  const t = new Date((d.expires || 0) * 1000);
+  $('#srvRevExp').textContent = '有效至 ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + ' · 一次';
+  $('#srvRevCmdWrap').hidden = false;
+  if(btn) setTimeout(() => { if(btn.isConnected !== false) btn.textContent = '重新生成'; }, 0);
+}
+
+// 已直连的 VPS：开 / 关反向（同一配对身份，不用重新配对）
+var srvRevID = '';
+function openSrvRev(id){
+  srvRevID = id;
+  const s = srvList.find(x => x.id === id) || {};
+  $('#srTitle').textContent = '反向 · ' + (s.name || '');
+  $('#srOff').hidden = !s.rev || !s.host;
+  $('#srOn').textContent = s.rev ? '更新' : '开启';
+  $('#srUrls').innerHTML = '';
+  openModal('srvrev');
+  srvLoadUrls('#srUrls', 'srvRevSet');
+}
+
+async function srvRevOn(btn){
+  const urls = srvPickedUrls('srvRevSet');
+  if(!urls.length) return toast('至少选一个地址', true);
+  const d = await withBusy(btn, () => postJSON('/api/servers/rev', {id: srvRevID, urls}, 'local'));
+  if(d.error) return toast(d.error, true);
+  closeModal('srvrev');
+  toast(d.connected ? '反向已连接' : '已开启，等待连接', !d.connected);
+  loadServers();
+}
+
+async function srvRevOff(btn){
+  if(!(await confirmBox('关闭反向？'))) return;
+  const d = await withBusy(btn, () => postJSON('/api/servers/rev', {id: srvRevID, off: true}, 'local'));
+  if(d.error) return toast(d.error, true);
+  closeModal('srvrev');
+  toast('已关闭');
+  loadServers();
 }
 
 async function srvAdd(){
@@ -188,7 +283,9 @@ async function srvEditSave(){
   if(btn.disabled) return;
   const name = ($('#seName').value || '').trim(), host = ($('#seHost').value || '').trim();
   const port = Number($('#sePort').value) || 0;
-  if(!name || !host || !port) return toast('名称、地址、端口都要填', true);
+  const cur = srvList.find(x => x.id === srvEditID) || {};
+  if(!name) return toast('名称要填', true);
+  if(!(cur.rev && !host && !port) && (!host || !port)) return toast('名称、地址、端口都要填', true);
   btn.disabled = true;
   let d;
   try{ d = await postJSON('/api/servers/edit', {id: srvEditID, name, host, port}, 'local'); }
@@ -320,6 +417,15 @@ function initServers(){
   if(save) save.onclick = srvEditSave;
   const rp = $('#seRepair');
   if(rp) rp.onclick = () => { closeModal('srvedit'); openSrvAdd(srvEditID); };
+  const sr = $('#seRev');
+  if(sr) sr.onclick = () => { closeModal('srvedit'); openSrvRev(srvEditID); };
+  if($('#srvModeRev')) $('#srvModeRev').onclick = () => srvAddMode('rev');
+  if($('#srvModeDirect')) $('#srvModeDirect').onclick = () => srvAddMode('direct');
+  if($('#srvRevAdd')) $('#srvRevAdd').onclick = () => srvAddUrl('#srvRevCustom', '#srvRevUrls', 'srvRevUrl');
+  if($('#srvRevGen')) $('#srvRevGen').onclick = e => srvRevGen(e.currentTarget);
+  if($('#srAdd')) $('#srAdd').onclick = () => srvAddUrl('#srCustom', '#srUrls', 'srvRevSet');
+  if($('#srOn')) $('#srOn').onclick = e => srvRevOn(e.currentTarget);
+  if($('#srOff')) $('#srOff').onclick = e => srvRevOff(e.currentTarget);
   const sel = $('#srvSel');
   if(sel) sel.onchange = () => srvSwitch(sel.value);
   renderSrvSwitch();
