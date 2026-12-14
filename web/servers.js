@@ -233,7 +233,7 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   else if((b = t.closest('[data-srvren]'))) srvRename(b.dataset.srvren);
   else if((b = t.closest('[data-srvtest]'))) srvTest(b.dataset.srvtest);
   else if((b = t.closest('[data-srvdel]'))) srvDelete(b.dataset.srvdel);
-  else if((b = t.closest('[data-term]'))){ closeModal('srvbox'); openTermAuth(b.dataset.term); }
+  else if((b = t.closest('[data-term]'))) openTermAuth(b.dataset.term); // 不先关 VPS 弹窗：终端直接盖上来，关掉后回到原处
   else if((b = t.closest('[data-termlocal]'))) srvTermLocal(b.dataset.termlocal === '1');
   else if((b = t.closest('[data-copy-id]'))) srvCopy(b.dataset.copyId);
 });

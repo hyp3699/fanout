@@ -44,9 +44,8 @@ var fileProtected = map[string]bool{
 	"/root": true, "/run": true, "/sbin": true, "/srv": true, "/sys": true, "/tmp": true, "/usr": true, "/var": true,
 }
 
-// fileCleanPath 只收绝对路径，规范化后返回。
+// fileCleanPath 只收绝对路径，规范化后返回。不去首尾空格：文件名可以带空格（v1.7.18）。
 func fileCleanPath(p string) (string, error) {
-	p = strings.TrimSpace(p)
 	if p == "" || !strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
 		return "", errors.New("路径必须是绝对路径")
 	}
@@ -55,8 +54,7 @@ func fileCleanPath(p string) (string, error) {
 
 // fileBaseName 新建 / 上传 / 改名用的文件名：不能带斜杠，不能是 . 或 ..
 func fileBaseName(n string) (string, error) {
-	n = strings.TrimSpace(n)
-	if n == "" || n == "." || n == ".." || strings.ContainsAny(n, "/\x00") || len(n) > 255 {
+	if strings.TrimSpace(n) == "" || n == "." || n == ".." || strings.ContainsAny(n, "/\x00") || len(n) > 255 {
 		return "", errors.New("文件名无效")
 	}
 	return n, nil

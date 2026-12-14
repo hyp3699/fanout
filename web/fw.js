@@ -40,6 +40,7 @@ function fwmRender(){
     + fwmKV('流量管控', s.pm ? '运行中 · ' + (s.pm_count || 0) : '未启用')
     + fwmKV('SSH 端口', s.ssh || '22')
     + '</div>';
+  if(s.busy) h += '<div class="hintline">执行中</div>';
   if((s.nat || []).length) h += '<div class="dlist" style="margin-top:8px">' + s.nat.map(n => '<div class="drow"><span class="grow">转发 ' + esc(n) + '</span></div>').join('') + '</div>';
 
   h += '<div class="fwsec"><h3>防火墙</h3><div class="fwbtns">'
@@ -64,7 +65,7 @@ function fwmRender(){
 
   h += '<div class="fwsec"><h3>SSH</h3><div class="fwbtns">'
     + '<button data-fwa="ssh_port">修改端口</button>'
-    + '<button data-fwa="ssh_key">密钥登录</button>'
+    + '<button data-fwkeys="1">密钥登录</button>'
     + '</div></div>';
 
   h += '<div class="fwsec"><h3>Fail2ban ' + (s.f2b ? (s.f2b_run ? tag('ok', '运行中') : tag('bad', '未运行')) : tag('bad', '未安装')) + '</h3><div class="fwbtns">'
@@ -77,12 +78,11 @@ function fwmRender(){
 
 var FWM_CONFIRM = {
   on: '开启拦截？', off: '关闭拦截？', stop: '停止防火墙并清空脚本规则？', restart: '重载防火墙规则？',
-  clean: '清理未运行端口的放行规则？', install: '安装 / 更新 nftables？', f2b_stop: '停止 Fail2ban？', f2b_install: '安装 Fail2ban？',
-  ssh_key: '重新生成密钥并关闭密码登录？'
+  clean: '清理未运行端口的放行规则？', install: '安装 / 更新 nftables？', f2b_stop: '停止 Fail2ban？', f2b_install: '安装 Fail2ban？'
 };
 
 // 输出要整段看的动作：结果放进文本弹窗
-var FWM_SHOW = {f2b_status: 'Fail2ban 状态', f2b_jail: '封禁 IP', ssh_key: 'SSH 私钥', clean: '清理未运行端口'};
+var FWM_SHOW = {f2b_status: 'Fail2ban 状态', f2b_jail: '封禁 IP', clean: '清理未运行端口'};
 
 function fwmShow(title, text){
   $('#logtitle').textContent = title;
@@ -174,6 +174,104 @@ async function fwmF2BSave(){
   if(d && !d.error) closeModal('fwf2b');
 }
 
+// ---- 密钥登录（v1.7.18）：列出目标机 authorized_keys 全部密钥 + 面板保存的私钥；新增 / 删除 / 开关密码登录 ----
+// 接口只在主面板：/api/servers/sshkeys，body 带 server（私钥存主面板，子机只收公钥）
+var fwk = {srv: 'local', d: null};
+
+async function fwkPost(body, btn){
+  let d;
+  await withBusy(btn, async () => { d = await postJSON('/api/servers/sshkeys', Object.assign({server: fwk.srv}, body), 'local'); });
+  return d || {error: '失败'};
+}
+
+async function fwkOpen(){
+  fwk.srv = fwm.srv || srvCur || 'local';
+  $('#fwkeysTitle').textContent = '密钥登录' + (fwk.srv !== 'local' && typeof srvName === 'function' ? ' · ' + srvName(fwk.srv) : '');
+  $('#fwkeysBody').innerHTML = '<div class="hintline">加载中</div>';
+  openModal('fwkeys');
+  fwkShow(await fwkPost({op: 'list'}));
+}
+
+function fwkShow(d){
+  if(d && d.error){
+    if(!fwk.d) $('#fwkeysBody').innerHTML = '<div class="hintline bad">' + esc(/版本过旧/.test(d.error) ? '版本过旧，先更新' : d.error) + '</div>';
+    toast(d.error, true);
+    return;
+  }
+  fwk.d = d;
+  fwkRender();
+}
+
+function fwkShort(fp){ return String(fp || '').replace(/^SHA256:/, '').slice(0, 16); }
+
+function fwkRender(){
+  const d = fwk.d || {};
+  const keys = d.keys || [];
+  const pwOff = d.password === 'no';
+  let h = '<div class="fwsec" style="margin-top:0"><div class="fwbtns">'
+    + '<button class="primary" data-fwkadd="1">新增密钥</button>'
+    + '<span class="grow"></span>'
+    + '<span>密码登录 ' + (d.password ? (pwOff ? tag('bad', '已关闭') : tag('ok', '已开启')) : tag('bad', '未知')) + '</span>'
+    + '<button data-fwkpw="' + (pwOff ? '1' : '0') + '">' + (pwOff ? '开启' : '关闭') + '</button>'
+    + '</div></div>';
+  h += '<div class="dlist" style="margin-top:8px">' + (keys.map((k, i) => '<div class="drow fwkrow">'
+      + '<span class="grow"><b>' + esc(k.comment || k.type) + '</b> <span class="dim">' + esc(fwkShort(k.fp)) + '</span></span>'
+      + (k.installed ? '' : tag('bad', '未安装'))
+      + (k.saved ? '<button data-fwkcopy="' + i + '">复制</button><button data-fwkdl="' + i + '">下载</button>' : '')
+      + '<button class="danger" data-fwkdel="' + i + '">删除</button>'
+      + '</div>').join('') || '<div class="hintline">无</div>')
+    + '</div>';
+  $('#fwkeysBody').innerHTML = h;
+}
+
+async function fwkAdd(btn){
+  if(!(await confirmBox('新增一个密钥？'))) return;
+  const d = await fwkPost({op: 'add'}, btn);
+  if(!d.error) toast('已新增');
+  fwkShow(d);
+}
+
+async function fwkDel(i, btn){
+  const d0 = fwk.d || {}, k = (d0.keys || [])[i];
+  if(!k) return;
+  const left = (d0.keys || []).filter(x => x.installed && x.fp !== k.fp).length;
+  if(k.installed && left === 0 && d0.password === 'no') return toast('密码登录已关闭，不能删除最后一个密钥', true);
+  if(!(await confirmBox('删除密钥 ' + (k.comment || fwkShort(k.fp)) + '？', true))) return;
+  const d = await fwkPost({op: 'del', fp: k.fp}, btn);
+  if(!d.error) toast('已删除');
+  fwkShow(d);
+}
+
+async function fwkPriv(i, dl){
+  const k = ((fwk.d || {}).keys || [])[i];
+  if(!k) return;
+  const d = await fwkPost({op: 'priv', fp: k.fp});
+  if(d.error) return toast(d.error, true);
+  if(!dl) return copy(d.priv);
+  const name = String(d.name || 'fanout').replace(/[^A-Za-z0-9._-]+/g, '_');
+  const u = URL.createObjectURL(new Blob([d.priv], {type: 'application/octet-stream'}));
+  const a = document.createElement('a');
+  a.href = u;
+  a.download = 'id_ed25519_' + name;
+  document.body.appendChild(a);
+  if(a.click) a.click();
+  if(a.remove) a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+
+async function fwkPw(on, btn){
+  const d0 = fwk.d || {};
+  if(!on){
+    const inst = (d0.keys || []).filter(k => k.installed);
+    if(!inst.length) return toast('没有密钥，先新增', true);
+    const msg = inst.some(k => k.saved) ? '关闭密码登录？' : '面板没有保存可用私钥，仍关闭密码登录？';
+    if(!(await confirmBox(msg, true))) return;
+  }else if(!(await confirmBox('开启密码登录？'))) return;
+  const d = await fwkPost({op: 'password', on}, btn);
+  if(!d.error) toast(on ? '密码登录已开启' : '密码登录已关闭');
+  fwkShow(d);
+}
+
 function initFw(){
   const on = (sel, fn) => { const b = $(sel); if(b) b.onclick = fn; };
   on('#fwpmGo', fwmPMSave);
@@ -185,9 +283,18 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   if(!t) return;
   let b;
   if(t.closest('[data-fwmgr]')) return openFwMgr();
+  if(t.closest('#fwkeysBody')){
+    if((b = t.closest('[data-fwkadd]'))) fwkAdd(b);
+    else if((b = t.closest('[data-fwkdel]'))) fwkDel(+b.dataset.fwkdel, b);
+    else if((b = t.closest('[data-fwkcopy]'))) fwkPriv(+b.dataset.fwkcopy, false);
+    else if((b = t.closest('[data-fwkdl]'))) fwkPriv(+b.dataset.fwkdl, true);
+    else if((b = t.closest('[data-fwkpw]'))) fwkPw(b.dataset.fwkpw === '1', b);
+    return;
+  }
   if(!t.closest('#fwmgrBody')) return;
   if((b = t.closest('[data-fwa]'))) fwmAction(b.dataset.fwa, b);
   else if((b = t.closest('[data-fwpm]'))) fwmPMOpen(+b.dataset.fwpm);
   else if((b = t.closest('[data-fwpmdel]'))) fwmPMDel(+b.dataset.fwpmdel, b);
   else if(t.closest('[data-fwf2b]')) fwmF2BOpen();
+  else if(t.closest('[data-fwkeys]')) fwkOpen();
 });

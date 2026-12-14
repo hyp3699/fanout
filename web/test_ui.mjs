@@ -3075,6 +3075,125 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   ctx.fetch = realFetch;
 }
 
+// ---- v1.7.18：密钥登录 / 文件管理分批 + 空格 + 下载出错 / 终端标题栏 / 从 VPS 弹窗直接开终端 ----
+{
+  const realFetch = ctx.fetch, realConfirm = ctx.confirmBox;
+  ctx.confirmBox = async () => true;
+  const webGo18 = fs.readFileSync('web.go', 'utf8');
+  assert(webGo18.includes('id="fwkeys"') && webGo18.includes('id="fwkeysBody"'), '密钥登录弹窗');
+  // 防火墙管理：SSH 段是「密钥登录」入口，不再有一键覆盖的 ssh_key
+  ctx.srvCur = 'local';
+  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'api/fwmgr' ? {nft: true, status: '运行中', mode: '开启', ssh: '22', busy: true} : {})});
+  await ctx.openFwMgr();
+  await flush(10);
+  const wh = el('#fwmgrBody').innerHTML;
+  assert(wh.includes('data-fwkeys="1"') && !wh.includes('ssh_key'), '密钥登录进管理页，不再一键覆盖');
+  assert(wh.includes('执行中'), '动作执行中状态照样显示');
+  // 密钥列表
+  const posts = [];
+  let reply = {keys: [
+    {fp: 'SHA256:aaaaaaaaaaaaaaaaaaaaaaaa', type: 'ssh-ed25519', comment: 'fanout-1', installed: true, saved: true},
+    {fp: 'SHA256:bbbbbbbbbbbbbbbbbbbbbbbb', type: 'ssh-rsa', comment: 'me@laptop <x>', installed: true, saved: false},
+    {fp: 'SHA256:cccccccccccccccccccccccc', type: 'ssh-ed25519', comment: 'fanout-old', installed: false, saved: true}], password: 'yes'};
+  ctx.fetch = async (url, opts) => {
+    const body = JSON.parse((opts && opts.body) || '{}');
+    posts.push({url, body, headers: (opts && opts.headers) || {}});
+    if (body.op === 'priv') return {ok: true, status: 200, json: async () => ({priv: '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n', name: 'fanout-1'})};
+    return {ok: true, status: 200, json: async () => reply};
+  };
+  ctx.fwm.srv = 'ab12';
+  await ctx.fwkOpen();
+  await flush(10);
+  let kh = el('#fwkeysBody').innerHTML;
+  assert(posts[0].url === 'api/servers/sshkeys' && posts[0].body.server === 'ab12' && posts[0].body.op === 'list' && !posts[0].headers['X-Fanout-Server'], '密钥接口发给主面板、带 VPS');
+  assert(kh.includes('新增密钥') && kh.includes('fanout-1') && kh.includes('me@laptop &lt;x&gt;') && kh.includes('fanout-old'), '列出全部密钥（含原有的）');
+  assert(kh.split('data-fwkcopy=').length - 1 === 2 && kh.split('data-fwkdl=').length - 1 === 2 && kh.split('data-fwkdel=').length - 1 === 3, '面板存了私钥的才能复制 / 下载，都能删');
+  assert(kh.includes('未安装') && kh.includes('已开启'), '未安装与密码登录状态');
+  await ctx.fwkAdd(null);
+  await flush(10);
+  assert(posts[posts.length - 1].body.op === 'add', '新增密钥');
+  await ctx.fwkDel(1, null);
+  await flush(10);
+  assert(posts[posts.length - 1].body.op === 'del' && posts[posts.length - 1].body.fp === 'SHA256:bbbbbbbbbbbbbbbbbbbbbbbb', '删除以前的密钥');
+  await ctx.fwkPw(false, null);
+  await flush(10);
+  assert(posts[posts.length - 1].body.op === 'password' && posts[posts.length - 1].body.on === false, '关闭密码登录');
+  // 密码关着：最后一个密钥不许删
+  reply = {keys: [{fp: 'SHA256:z', type: 'ssh-ed25519', comment: 'only', installed: true, saved: true}], password: 'no'};
+  ctx.fwkShow(reply);
+  kh = el('#fwkeysBody').innerHTML;
+  assert(kh.includes('已关闭') && kh.includes('data-fwkpw="1"'), '密码已关时按钮是开启');
+  const n0 = posts.length;
+  await ctx.fwkDel(0, null);
+  assert(posts.length === n0 && el('#toast').textContent.includes('不能删除最后一个'), '密码关着不能删最后一个密钥');
+  // 没有密钥不能关密码
+  ctx.fwkShow({keys: [], password: 'yes'});
+  await ctx.fwkPw(false, null);
+  assert(posts.length === n0 && el('#toast').textContent.includes('先新增'), '没有密钥不能关密码登录');
+
+  // 文件管理：大目录分批渲染
+  const many = [];
+  for (let i = 0; i < 450; i++) many.push({name: 'f' + i, dir: false, size: 1, mtime: 0});
+  ctx.fm.entries = many;
+  ctx.fmRender(false);
+  let lh = el('#fmList').innerHTML;
+  assert(lh.split('class="fmrow"').length - 1 === 200 && lh.includes('data-fmmore') && lh.includes('更多 · 250'), '大目录先渲染 200 行 + 更多');
+  ctx.fmMore();
+  lh = el('#fmList').innerHTML;
+  assert(lh.split('class="fmrow"').length - 1 === 400 && lh.includes('更多 · 50'), '点更多再追加 200 行');
+  ctx.fmMore();
+  lh = el('#fmList').innerHTML;
+  assert(lh.split('class="fmrow"').length - 1 === 450 && lh.indexOf('更多 · 50') < lh.lastIndexOf('f449'), '全部渲染完');
+  // 名字带首尾空格：点进去 / 改名都原样
+  const urls = [];
+  ctx.fetch = async (url, opts) => { urls.push({url, opts}); return {ok: true, status: 200, json: async () => ({path: '/root/ x ', parent: '/root', entries: []})}; };
+  ctx.fm.server = 'local';
+  ctx.fm.path = '/root';
+  ctx.fm.entries = [{name: ' x ', dir: true, size: 0, mtime: 0}];
+  await ctx.fmEnter(0);
+  assert(urls[0].url.includes('path=%2Froot%2F+x+'), '目录名首尾空格不被去掉');
+  el('#fmPath').value = '  /etc  ';
+  ctx.fmGoTyped();
+  await flush(5);
+  assert(urls[urls.length - 1].url.includes('path=%2Fetc&') || urls[urls.length - 1].url.endsWith('path=%2Fetc'), '手输路径才去首尾空格');
+  // 下载：出错的 JSON 不当文件存
+  await flush(20);
+  ctx.fm.path = '/root';
+  ctx.fm.entries = [{name: 'big.bin', dir: false, size: 10, mtime: 0}];
+  let saved = 0;
+  const realSave = ctx.fmSave;
+  ctx.fmSave = () => { saved++; };
+  ctx.fetch = async () => ({ok: false, status: 403, headers: {get: () => 'application/json'}, json: async () => ({error: '终端已关闭'})});
+  await ctx.fmDownload(0);
+  assert(saved === 0 && el('#toast').textContent === '终端已关闭', '下载出错提示原因，不存文件');
+  ctx.fetch = async () => ({ok: true, status: 200, headers: {get: () => 'application/json'}, json: async () => ({error: '不是文件'})});
+  await ctx.fmDownload(0);
+  assert(saved === 0 && el('#toast').textContent === '不是文件', '200 但返回 JSON 错误也不存');
+  ctx.fmSave = realSave;
+
+  // 终端标题栏：名字省略，按钮不被挤出屏幕
+  const css = fs.readFileSync('web/admin.css', 'utf8');
+  assert(/\.termbar #tvName\{[^}]*min-width:0[^}]*text-overflow:ellipsis/.test(css) && /\.termbar button\{flex:0 0 auto\}/.test(css), '终端标题栏长名字省略、按钮固定');
+  // VPS 卡片「终端」：不先关 VPS 弹窗（不跳回上一级），开着的弹窗藏到终端下面，关终端后回来
+  const srvJs = fs.readFileSync('web/servers.js', 'utf8');
+  assert(!/closeModal\('srvbox'\);\s*openTermAuth/.test(srvJs) && /data-term[^\n]*openTermAuth\(b\.dataset\.term\)/.test(srvJs), '点「终端」不先关 VPS 弹窗');
+  const srvbox = el('#srvbox');
+  srvbox.classList.add('modal'); srvbox.classList.add('open');
+  const realQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = (sel) => sel === '.modal.open' ? (srvbox.classList.contains('open') ? [srvbox] : [])
+    : sel === '.modal.underterm' ? (srvbox.classList.contains('underterm') ? [srvbox] : []) : [];
+  ctx.termCoverModals(true);
+  assert(srvbox.classList.contains('underterm') && srvbox.classList.contains('open'), '开终端时 VPS 弹窗藏起来但不关');
+  ctx.termCoverModals(false);
+  assert(!srvbox.classList.contains('underterm') && srvbox.classList.contains('open'), '关终端后回到 VPS 弹窗');
+  assert(/\.modal\.open\.underterm\{display:none\}/.test(css), '藏起来靠 underterm 样式');
+  ctx.document.querySelectorAll = realQSA;
+  srvbox.classList.remove('open');
+
+  ctx.fetch = realFetch;
+  ctx.confirmBox = realConfirm;
+}
+
 // ---- v1.7.12：按钮反馈（withBusy / postJSON 网络错误）+ masqRead 四种形态 ----
 {
   const btn = el('#busyTestBtn');

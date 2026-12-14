@@ -925,6 +925,7 @@ func registerServerRoutes(mux *http.ServeMux, store *serverStore) {
 			fn(c)
 		}
 	}
+	mux.HandleFunc("/api/servers/sshkeys", post(store.handleSSHKeys))
 	mux.HandleFunc("/api/servers/add", post(func(c *apiCtx) {
 		var b struct{ Conn, Name string }
 		if !c.decode(&b) {

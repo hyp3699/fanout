@@ -127,6 +127,7 @@ function termKeyEvent(s, e){
 async function openTerm(ticket, name, resume){
   try{ await termLoadLib(); }catch(e){ return toast('终端组件加载失败', true); }
   termClose();
+  termCoverModals(true);
   $('#termView').hidden = false;
   termLockPage(true);
   termVVMax = 0;
@@ -299,6 +300,14 @@ function termClose(){
   const v = $('#termView');
   if(v) v.hidden = true;
   termLockPage(false);
+  termCoverModals(false);
+}
+
+// 从 VPS 弹窗等处开终端：开着的弹窗先藏起来（不关），关终端后原样回来，不会先跳回上一级
+function termCoverModals(on){
+  if(typeof document === 'undefined' || !document.querySelectorAll) return;
+  const list = document.querySelectorAll(on ? '.modal.open' : '.modal.underterm');
+  for(const m of Array.from(list || [])) m.classList[on ? 'add' : 'remove']('underterm');
 }
 
 // 终端打开时锁住后面的页面：html / body 都不滚，回到原来的滚动位置

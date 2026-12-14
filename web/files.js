@@ -5,6 +5,8 @@
 
 var fm = {server: 'local', name: '', path: '/root', entries: [], busy: false, edit: null};
 var FM_UPLOAD_MAX = 100 * 1024 * 1024;
+var FM_PAGE = 200;            // 大目录分批渲染，手机上不卡
+var FM_BLOB_MAX = 50 * 1024 * 1024; // 这以内的下载先取回再存，能看到出错原因
 
 function fmURL(op, q){
   const p = new URLSearchParams(Object.assign({server: fm.server}, q || {}));
@@ -51,8 +53,11 @@ function fmState(t, bad){
   el.hidden = !t;
 }
 
+// 地址栏手输的路径才去首尾空格；点进来的目录名原样（可能带空格）
+function fmGoTyped(){ fmLoad(String($('#fmPath').value || '').trim()); }
+
 async function fmLoad(path, fallback){
-  path = String(path || '').trim() || '/';
+  path = String(path || '') || '/';
   if(path[0] !== '/') path = fmJoin(fm.path || '/', path);
   fmState('加载中');
   const d = await fmGet('list', {path});
@@ -75,20 +80,38 @@ function fmIcon(e){
     : '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
 }
 
+function fmRowHTML(e, i){
+  const meta = (e.dir ? '' : fmtBytes(e.size) + ' · ') + fmTime(e.mtime) + (e.mode ? ' · ' + e.mode : '') + (e.link ? ' · 链接' : '');
+  return '<div class="fmrow">'
+    + '<button class="fmname' + (e.dir ? ' dir' : '') + '" data-fmo="' + i + '">' + fmIcon(e) + '<span>' + esc(e.name) + '</span></button>'
+    + '<span class="fmmeta">' + esc(meta) + '</span>'
+    + '<span class="fmacts">'
+    + (e.dir ? '' : '<button data-fmdl="' + i + '">下载</button>')
+    + '<button data-fmmv="' + i + '">改名</button>'
+    + '<button class="danger" data-fmrm="' + i + '">删除</button>'
+    + '</span></div>';
+}
+
+// 一批 FM_PAGE 行，后面还有就带「更多」
+function fmBatchHTML(from){
+  const to = Math.min(fm.entries.length, from + FM_PAGE);
+  let h = '';
+  for(let i = from; i < to; i++) h += fmRowHTML(fm.entries[i], i);
+  fm.shown = to;
+  if(to < fm.entries.length) h += '<button class="fmmore" id="fmMore" data-fmmore="1">更多 · ' + (fm.entries.length - to) + '</button>';
+  return h;
+}
+
 function fmRender(more){
-  const rows = fm.entries.map((e, i) => {
-    const meta = (e.dir ? '' : fmtBytes(e.size) + ' · ') + fmTime(e.mtime) + (e.mode ? ' · ' + e.mode : '') + (e.link ? ' · 链接' : '');
-    return '<div class="fmrow">'
-      + '<button class="fmname' + (e.dir ? ' dir' : '') + '" data-fmo="' + i + '">' + fmIcon(e) + '<span>' + esc(e.name) + '</span></button>'
-      + '<span class="fmmeta">' + esc(meta) + '</span>'
-      + '<span class="fmacts">'
-      + (e.dir ? '' : '<button data-fmdl="' + i + '">下载</button>')
-      + '<button data-fmmv="' + i + '">改名</button>'
-      + '<button class="danger" data-fmrm="' + i + '">删除</button>'
-      + '</span></div>';
-  });
-  $('#fmList').innerHTML = rows.join('') || '<div class="hintline">空</div>';
+  fm.shown = 0;
+  $('#fmList').innerHTML = fm.entries.length ? fmBatchHTML(0) : '<div class="hintline">空</div>';
   if(more) fmState('只列出前 5000 项');
+}
+
+function fmMore(){
+  const b = $('#fmMore');
+  if(b && b.remove) b.remove();
+  $('#fmList').insertAdjacentHTML('beforeend', fmBatchHTML(fm.shown || 0));
 }
 
 async function fmEnter(i){
@@ -132,7 +155,7 @@ async function fmEditClose(){
 async function fmNew(dir){
   const n = await promptBox(dir ? '文件夹名' : '文件名', '');
   if(n == null || !String(n).trim()) return;
-  const name = String(n).trim();
+  const name = String(n);
   if(name.includes('/')) return toast('名字不能带 /', true);
   const d = await fmPost(dir ? 'mkdir' : 'touch', {path: fmJoin(fm.path, name)});
   if(d.error) return toast(d.error, true);
@@ -145,8 +168,8 @@ async function fmRename(i){
   if(!e) return;
   const n = await promptBox('新名字', e.name);
   if(n == null) return;
-  const name = String(n).trim();
-  if(!name || name === e.name) return;
+  const name = String(n);
+  if(!name.trim() || name === e.name) return;
   const to = name[0] === '/' ? name : fmJoin(fm.path, name);
   const d = await fmPost('rename', {path: fmJoin(fm.path, e.name), to});
   if(d.error) return toast(d.error, true);
@@ -164,16 +187,41 @@ async function fmDelete(i){
   fmLoad(fm.path);
 }
 
-function fmDownload(i){
-  const e = fm.entries[i];
-  if(!e || e.dir) return;
+function fmSave(href, name){
   const a = document.createElement('a');
-  a.href = fmURL('download', {path: fmJoin(fm.path, e.name)});
-  a.download = e.name;
+  a.href = href;
+  a.download = name;
   a.rel = 'noopener';
   document.body.appendChild(a);
   if(a.click) a.click();
   if(a.remove) a.remove();
+}
+
+// 先看响应：出错（JSON / 非 200）就提示，不把错误当文件存下来
+async function fmDownload(i){
+  const e = fm.entries[i];
+  if(!e || e.dir) return;
+  const url = fmURL('download', {path: fmJoin(fm.path, e.name)});
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let r;
+  try{ r = await fetch(url, ac ? {signal: ac.signal} : {}); }
+  catch(err){ return toast('网络错误', true); }
+  if(r.status === 401){ location.reload(); return; }
+  const ct = String((r.headers && r.headers.get && r.headers.get('Content-Type')) || '');
+  if(!r.ok || /application\/json/i.test(ct)){
+    const d = await r.json().catch(() => ({}));
+    return toast(d.error || ('HTTP ' + r.status), true);
+  }
+  if(e.size <= FM_BLOB_MAX && r.blob && typeof URL !== 'undefined' && URL.createObjectURL){
+    let blob;
+    try{ blob = await r.blob(); }catch(err){ return toast('下载中断', true); }
+    const u = URL.createObjectURL(blob);
+    fmSave(u, e.name);
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+    return;
+  }
+  if(ac) ac.abort();
+  fmSave(url, e.name);
 }
 
 async function fmUpload(files){
@@ -224,7 +272,7 @@ function initFiles(){
   const on = (sel, fn) => { const b = $(sel); if(b) b.onclick = fn; };
   on('#tvFiles', fmOpen);
   on('#fmUp', fmParent);
-  on('#fmGo', () => fmLoad($('#fmPath').value));
+  on('#fmGo', fmGoTyped);
   on('#fmRefresh', () => fmLoad(fm.path));
   on('#fmNewFile', () => fmNew(false));
   on('#fmNewDir', () => fmNew(true));
@@ -234,7 +282,7 @@ function initFiles(){
   const f = $('#fmFile');
   if(f && f.addEventListener) f.addEventListener('change', () => fmUpload(f.files));
   const p = $('#fmPath');
-  if(p && p.addEventListener) p.addEventListener('keydown', e => { if(e.key === 'Enter') fmLoad(p.value); });
+  if(p && p.addEventListener) p.addEventListener('keydown', e => { if(e.key === 'Enter') fmGoTyped(); });
   const t = $('#fmeText');
   if(t && t.addEventListener) t.addEventListener('keydown', e => {
     if((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')){ e.preventDefault(); fmEditSave(); }
@@ -245,7 +293,8 @@ if(typeof document !== 'undefined') document.addEventListener('click', e => {
   const t = e.target && e.target.closest ? e.target : null;
   if(!t || !t.closest('#fmList')) return;
   let b;
-  if((b = t.closest('[data-fmo]'))) fmEnter(+b.dataset.fmo);
+  if(t.closest('[data-fmmore]')) fmMore();
+  else if((b = t.closest('[data-fmo]'))) fmEnter(+b.dataset.fmo);
   else if((b = t.closest('[data-fmdl]'))) fmDownload(+b.dataset.fmdl);
   else if((b = t.closest('[data-fmmv]'))) fmRename(+b.dataset.fmmv);
   else if((b = t.closest('[data-fmrm]'))) fmDelete(+b.dataset.fmrm);

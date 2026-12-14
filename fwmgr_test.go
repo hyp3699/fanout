@@ -36,7 +36,7 @@ func TestFwMgrScriptSyntaxAndFuncs(t *testing.T) {
 		// 菜单 12 的 3–12
 		"fw_status", "fw_intercept_on", "fw_intercept_off", "fw_install", "fw_stop", "fw_restart",
 		"fw_pm_install", "fw_pm_list", "fw_pm_set", "fw_pm_del", "fw_pm_refresh", "fw_clean",
-		"fw_ssh_port", "fw_ssh_key", "fw_f2b_install", "fw_f2b_status", "fw_f2b_jail", "fw_f2b_config", "fw_f2b_stop",
+		"fw_ssh_port", "fw_pw_on", "fw_pw_off", "fw_keep_allow", "fw_keep_check", "fw_keep_has", "fw_f2b_install", "fw_f2b_status", "fw_f2b_jail", "fw_f2b_config", "fw_f2b_stop",
 	} {
 		if !strings.Contains(string(out), "declare -f "+fn+"\n") {
 			t.Errorf("缺函数 %s", fn)

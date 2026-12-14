@@ -198,6 +198,13 @@ details.cfonce[open] summary{margin-bottom:10px}
 .termview[hidden]{display:none}
 .termbar{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);flex:0 0 auto}
 .termbar .dim{font-size:11px}
+/* v1.7.18：名字太长省略，「文件」「关闭」始终在屏幕内 */
+.termbar #tvName{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.termbar #tvState{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.termbar .spacer{flex:1 1 0;min-width:0}
+.termbar button{flex:0 0 auto}
+/* 从别的弹窗里开终端：那个弹窗先藏起来，关终端后原样回来 */
+.modal.open.underterm{display:none}
 .termbox{flex:1;min-height:0;padding:4px 6px;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 /* v1.7.9：有字的行也不交给浏览器 / xterm 自己滚；行里的 span 会被重绘换掉，不让它们当触摸目标 */
 .termbox .xterm,.termbox .xterm-screen,.termbox .xterm-viewport,.termbox .xterm-rows,.termbox .xterm-rows *,.termbox canvas,.termbox .xterm-helper-textarea{touch-action:none}
@@ -250,8 +257,10 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 .fmlist{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .fmrow{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .fmrow:last-child{border-bottom:0}
+.fmrow{content-visibility:auto;contain-intrinsic-size:auto 44px}
+.fmmore{display:block;width:100%;margin:6px 0;font-size:12px}
 .fmname{display:flex;align-items:center;gap:6px;flex:1 1 200px;min-width:0;background:transparent;border:0;padding:2px 0;text-align:left;color:var(--text);cursor:pointer}
-.fmname span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fmname span{overflow:hidden;text-overflow:ellipsis;white-space:pre}
 .fmname svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--dim);stroke-width:2}
 .fmname.dir svg{stroke:var(--accent)}
 .fmname:hover span{color:var(--accent)}
@@ -274,7 +283,11 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 .fwsec h3{font-size:12px;font-weight:600;margin:0 0 8px;display:flex;align-items:center;gap:8px}
 .fwbtns{display:flex;flex-wrap:wrap;gap:6px}
 .fwbtns button{font-size:11px;padding:5px 10px}
-#fwmgrBody .drow button{font-size:11px;padding:3px 8px}
+#fwmgrBody .drow button,#fwkeysBody .drow button{font-size:11px;padding:3px 8px}
+#fwkeysBody .fwbtns{align-items:center}
+#fwkeysBody .fwbtns .grow{flex:1 1 0}
+#fwkeysBody .drow .danger{color:#e58e8a}
+#fwkeysBody .drow b{font-weight:600}
 #fwpm .sheet,#fwf2b .sheet{width:min(420px,calc(100vw - 48px))}
 @media (min-width:641px){ #fwpm .sheet,#fwf2b .sheet{min-height:0} }
-@media (max-width:640px){ .fwbtns button{flex:1 1 calc(50% - 6px)} }
+@media (max-width:640px){ .fwbtns button{flex:1 1 calc(50% - 6px)} #fwkeysBody .fwbtns button{flex:0 0 auto} }

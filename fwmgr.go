@@ -15,9 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 //go:embed fwmgr/script_funcs.sh
@@ -38,7 +40,12 @@ var (
 	fwPMConfDir     = "/etc/port_manager"
 )
 
-var fwMgrMu sync.Mutex
+// fwMgrMu 串行化动作；状态读取用 fwStatusMu，不等动作锁（v1.7.18：动作跑着时状态页不再卡「加载中」）。
+var (
+	fwMgrMu    sync.Mutex
+	fwStatusMu sync.Mutex
+	fwBusy     atomic.Bool
+)
 
 const fwHeader = `export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export DEBIAN_FRONTEND=noninteractive
@@ -108,6 +115,8 @@ type fwStatus struct {
 	F2BRetry    string    `json:"f2b_maxretry,omitempty"`
 	F2BBan      string    `json:"f2b_bantime,omitempty"`
 	Limits      []fwLimit `json:"limits"`
+	Busy        bool      `json:"busy,omitempty"`
+	Keep        []int     `json:"keep"`
 }
 
 func parseFwStatus(out string) fwStatus {
@@ -192,6 +201,87 @@ func fwSnapshot() fwStatus {
 	return st
 }
 
+// fwListenPorts 从 `ss -H -lntp` 输出里挑出指定进程在非回环地址上监听的 TCP 端口。
+func fwListenPorts(out string, procs map[string]bool) []int {
+	set := map[int]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		// 带表头 / 不带 -H 两种都认：本地地址是第一个形如 地址:端口 的字段
+		local := ""
+		for _, x := range f[1:] {
+			if i := strings.LastIndex(x, ":"); i > 0 && i < len(x)-1 {
+				if _, err := strconv.Atoi(x[i+1:]); err == nil {
+					local = x
+					break
+				}
+			}
+		}
+		if local == "" {
+			continue
+		}
+		m := ssProcRe.FindStringSubmatch(line)
+		if m == nil || !procs[m[1]] {
+			continue
+		}
+		i := strings.LastIndex(local, ":")
+		host := strings.Trim(local[:i], "[]")
+		if j := strings.Index(host, "%"); j >= 0 {
+			host = host[:j]
+		}
+		if strings.HasPrefix(host, "127.") || host == "::1" || host == "localhost" {
+			continue
+		}
+		if p, err := strconv.Atoi(local[i+1:]); err == nil && validPort(p) {
+			set[p] = true
+		}
+	}
+	return fwSortedPorts(set)
+}
+
+func fwSortedPorts(set map[int]bool) []int {
+	out := make([]int, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// fwKeepPorts fanout 自己要用、开启拦截 / 清理 / 重载时一律放行的 TCP 端口：
+// SSH、子机 agent 端口（20000-59999 随机）、面板 / nginx 对外监听的端口，装了 nginx 再加 80 / 443。
+// 之前用 ufw / firewalld 放行过、或「停止运行」清空过脚本规则，开启拦截后都不会再断连。
+var fwKeepPorts = func() []int {
+	set := map[int]bool{}
+	listeners, _ := ssListeners()
+	for _, p := range sshPortsFrom(listeners) {
+		set[p] = true
+	}
+	if st, err := loadAgentState(fanoutWorkDir()); err == nil && validPort(st.Port) {
+		set[st.Port] = true
+	}
+	if out, err := adminExec("ss", "-H", "-lntp"); err == nil {
+		for _, p := range fwListenPorts(out, map[string]bool{"fanout": true, "nginx": true}) {
+			set[p] = true
+		}
+	}
+	if haveCmd("nginx") {
+		set[80] = true
+		set[443] = true
+	}
+	return fwSortedPorts(set)
+}
+
+func fwKeepEnv(ports []int) []string {
+	s := make([]string, 0, len(ports))
+	for _, p := range ports {
+		s = append(s, strconv.Itoa(p))
+	}
+	return []string{"FW_KEEP=" + strings.Join(s, " ")}
+}
+
 // fwEnsurePM 写 port_menu.sh 与 port_manager.service（内容同脚本），再走脚本的安装步骤。
 func fwEnsurePM() (string, error) {
 	if err := os.MkdirAll(filepath.Dir(fwPortMenuPath), 0755); err != nil {
@@ -228,7 +318,7 @@ type fwMgrReq struct {
 var fwActionNames = map[string]string{
 	"on": "开启拦截", "off": "关闭拦截", "install": "安装更新", "stop": "停止运行", "restart": "程序重启",
 	"clean": "清理未运行端口", "pm_set": "端口限速", "pm_del": "删除端口限速", "pm_refresh": "刷新端口限速",
-	"ssh_port": "修改 SSH 端口", "ssh_key": "SSH 密钥登录", "f2b_install": "安装 Fail2ban",
+	"ssh_port": "修改 SSH 端口", "f2b_install": "安装 Fail2ban",
 	"f2b_config": "配置 Fail2ban", "f2b_stop": "停止 Fail2ban", "f2b_status": "Fail2ban 状态", "f2b_jail": "Fail2ban 封禁 IP",
 }
 
@@ -251,7 +341,7 @@ func fwDo(b fwMgrReq) (string, error) {
 	}
 	switch b.Action {
 	case "on":
-		return fwRun("check_rule_files\nfw_intercept_on", nil, false)
+		return fwRun("check_rule_files\nfw_intercept_on", fwKeepEnv(fwKeepPorts()), false)
 	case "off":
 		return fwRun("check_rule_files\nfw_intercept_off", nil, false)
 	case "install":
@@ -259,9 +349,9 @@ func fwDo(b fwMgrReq) (string, error) {
 	case "stop":
 		return fwRun("fw_stop", nil, false)
 	case "restart":
-		return fwRun("check_rule_files\nfw_restart", nil, false)
+		return fwRun("check_rule_files\nfw_restart", fwKeepEnv(fwKeepPorts()), false)
 	case "clean":
-		return fwRun("check_rule_files\nfw_clean", nil, false)
+		return fwRun("check_rule_files\nfw_clean", fwKeepEnv(fwKeepPorts()), false)
 	case "pm_set", "pm_del", "pm_refresh":
 		env := []string{}
 		if b.Action != "pm_refresh" {
@@ -300,8 +390,6 @@ func fwDo(b fwMgrReq) (string, error) {
 			return "", err
 		}
 		return fwRun("check_rule_files\nfw_ssh_port", env, false)
-	case "ssh_key":
-		return fwRun("fw_ssh_key", nil, false)
 	case "f2b_install":
 		return fwRun("fw_f2b_install", nil, false)
 	case "f2b_status":
@@ -343,9 +431,11 @@ func fwLastLine(out string) string {
 func handleFwMgr(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		fwMgrMu.Lock()
+		fwStatusMu.Lock()
 		st := fwSnapshot()
-		fwMgrMu.Unlock()
+		fwStatusMu.Unlock()
+		st.Busy = fwBusy.Load()
+		st.Keep = fwKeepPorts()
 		writeJSON(w, http.StatusOK, st)
 	case http.MethodPost:
 		c := newAPICtx(w, r)
@@ -359,7 +449,9 @@ func handleFwMgr(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fwMgrMu.Lock()
+		fwBusy.Store(true)
 		out, err := fwDo(b)
+		fwBusy.Store(false)
 		fwMgrMu.Unlock()
 		invalidateServiceCaches()
 		detail := ""

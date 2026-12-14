@@ -900,6 +900,19 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal" id="fwkeys">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fwkeysTitle">密钥登录</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="fwkeys" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body" id="fwkeysBody"></div>
+  </div>
+</div>
+
 <div class="modal" id="fwpm">
   <div class="sheet">
     <div class="head">

@@ -1,6 +1,40 @@
 # 面板「防火墙管理」的动作：逐条照搬 sing-box-08.sh 主菜单 12（iptables_ssl）的 3–12，
 # 交互输入改成环境变量（FW_*），提示改成纯文本输出，失败返回非零。
 
+# ---- fanout 自用端口（面板加，脚本没有）----
+# FW_KEEP：SSH、子机 agent、面板 / nginx 对外端口。开启拦截 / 重载时一律放行，清理时跳过。
+fw_keep_has() {
+    case " $FW_KEEP " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+fw_keep_allow() {
+    local port h
+    while read -r h; do
+        [ -n "$h" ] && nft delete rule inet filter script_input handle "$h" 2>/dev/null
+    done < <(nft -a list chain inet filter script_input 2>/dev/null | awk '/comment "Fanout_Keep"/ {for (i=1;i<=NF;i++) if ($i=="handle") print $(i+1)}')
+    for port in $FW_KEEP; do
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        while read -r h; do
+            [ -n "$h" ] && nft delete rule inet filter script_blocked handle "$h" 2>/dev/null
+        done < <(nft -a list chain inet filter script_blocked 2>/dev/null | awk -v p="$port" '$0 ~ "tcp dport " p " drop" {for (i=1;i<=NF;i++) if ($i=="handle") print $(i+1)}')
+        nft insert rule inet filter script_input tcp dport "$port" accept comment "Fanout_Keep" 2>/dev/null
+    done
+}
+
+# 有端口没放行返回非零
+fw_keep_check() {
+    local port bad=0
+    for port in $FW_KEEP; do
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        if ! nft list chain inet filter script_input 2>/dev/null | grep -Eq "tcp dport $port([ ;,]|$).*accept"; then
+            red "错误：面板端口 $port 未放行，取消开启拦截（未改策略）。"
+            bad=1
+        fi
+    done
+    return $bad
+}
+
 # ---- 状态（菜单头部）----
 fw_status() {
     local svc_status pm_status policy rule_count
@@ -100,7 +134,9 @@ fw_intercept_on() {
             nft insert rule inet filter script_input udp dport $pm_p accept comment "PortManager" 2>/dev/null
         fi
     done
+    fw_keep_allow
     local intercept_abort=0
+    fw_keep_check || intercept_abort=1
     if ! nft list chain inet filter input 2>/dev/null | grep -q 'comment "System-lo"'; then
         red "错误：缺少 lo 放行规则，取消开启拦截。"
         intercept_abort=1
@@ -126,7 +162,7 @@ fw_intercept_on() {
     nft chain inet filter input '{ policy drop; }' 2>/dev/null
     ensure_he_protocol41
     save_nft_rules
-    green "开启拦截成功！(已自动放行 SSH[端口: $(echo $ssh_ports)])"
+    green "开启拦截成功！(已自动放行 SSH[端口: $(echo $ssh_ports)]，面板端口: $(echo $FW_KEEP))"
 }
 
 # ---- 4. 关闭拦截 ----
@@ -173,6 +209,9 @@ fw_restart() {
     systemctl start nftables >/dev/null 2>&1
     if [ -f "/etc/nftables.conf" ]; then
         nft -f /etc/nftables.conf && green " (/etc/nftables.conf) 防火墙规则已重载。"
+    fi
+    if [ "$(nft list chain inet filter input 2>/dev/null | awk '/policy/ {print $NF}' | tr -d ';')" == "drop" ]; then
+        fw_keep_allow
     fi
     if ensure_he_protocol41; then
         save_nft_rules
@@ -287,6 +326,9 @@ fw_clean() {
         [[ "$family $table $chain" == "inet filter script_input" ]] || continue
         [[ "$port" =~ ^[0-9]+$ ]] || continue
         [[ "$handle" =~ ^[0-9]+$ ]] || continue
+        if [[ "$type" == "tcp" ]] && fw_keep_has "$port"; then
+            continue
+        fi
         if [[ "$table" == "hysteria_nat" ]]; then
             yellow "跳过 Hy2 端口跳跃规则: $family $table $chain $type $port"
             continue
@@ -429,9 +471,119 @@ fw_ssh_port() {
     fi
 }
 
-# ---- 11. VPS 开启秘钥登录 ----
-fw_ssh_key() {
-    setup_ssh_key_only
+# ---- 11. 密钥登录 ----
+# 密钥增删在面板 Go 里做（追加 / 删除 authorized_keys 单行，不覆盖原有密钥），这里只管开关密码登录。
+# 关闭部分取自 setup_ssh_key_only 的 [3/8]–[8/8]（备份、改配置、检查、重载、验证、失败回滚）。
+_fw_pw_backup() {
+    local backup_dir="/root/ssh-config-backup" f
+    mkdir -p "$backup_dir"
+    FW_PW_TS="$(date +%Y%m%d_%H%M%S)"
+    cp -a /etc/ssh/sshd_config "$backup_dir/sshd_config.$FW_PW_TS"
+    for f in /etc/ssh/sshd_config.d/*.conf; do
+        [ -f "$f" ] || continue
+        cp -a "$f" "$backup_dir/$(basename "$f").$FW_PW_TS"
+    done
+}
+
+_fw_pw_rollback() {
+    local backup_dir="/root/ssh-config-backup" bf
+    echo "正在回滚 SSH 配置..."
+    rm -f /etc/ssh/sshd_config.d/99-key-only.conf /etc/ssh/sshd_config.d/00-fanout-password.conf
+    [ -f "$backup_dir/sshd_config.$FW_PW_TS" ] && cp -a "$backup_dir/sshd_config.$FW_PW_TS" /etc/ssh/sshd_config
+    for bf in "$backup_dir"/*.conf."$FW_PW_TS"; do
+        [ -f "$bf" ] || continue
+        cp -a "$bf" "/etc/ssh/sshd_config.d/$(basename "$bf" ".$FW_PW_TS")"
+    done
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || rc-service sshd reload 2>/dev/null
+    echo "已恢复原 SSH 配置"
+}
+
+_fw_ssh_reload() {
+    local ssh_service=""
+    if systemctl list-unit-files 2>/dev/null | grep -q '^ssh.service'; then
+        ssh_service="ssh"
+    elif systemctl list-unit-files 2>/dev/null | grep -q '^sshd.service'; then
+        ssh_service="sshd"
+    fi
+    if [ -n "$ssh_service" ]; then
+        systemctl reload "$ssh_service" 2>/dev/null || systemctl restart "$ssh_service"
+    elif command -v rc-service >/dev/null 2>&1; then
+        rc-service sshd reload
+    else
+        echo "错误：无法找到 SSH 服务"
+        return 1
+    fi
+}
+
+fw_pw_off() {
+    local config_dir="/etc/ssh/sshd_config.d"
+    local config_file="$config_dir/99-key-only.conf"
+    if [ "$(id -u)" != "0" ]; then echo "错误：必须使用 root 执行"; return 1; fi
+    if sshd -T 2>/dev/null | grep -qE '^permitrootlogin no$'; then
+        echo "错误：当前 SSH 设置为 PermitRootLogin no，root 密钥无法登录，关闭密码后会失联，已中止"
+        return 1
+    fi
+    if ! grep -qE '(ssh-|ecdsa-|sk-)' /root/.ssh/authorized_keys 2>/dev/null; then
+        echo "错误：authorized_keys 里没有密钥，已中止"
+        return 1
+    fi
+    mkdir -p "$config_dir"
+    _fw_pw_backup
+    rm -f "$config_dir/00-fanout-password.conf"
+    find /etc/ssh/sshd_config.d -type f -name '*.conf' -print0 2>/dev/null | while IFS= read -r -d '' f; do
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+.*/PasswordAuthentication no/' "$f"
+        sed -i -E 's/^[[:space:]]*KbdInteractiveAuthentication[[:space:]]+.*/KbdInteractiveAuthentication no/' "$f"
+        sed -i -E 's/^[[:space:]]*ChallengeResponseAuthentication[[:space:]]+.*/ChallengeResponseAuthentication no/' "$f"
+    done
+    sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+    sed -i -E 's/^[[:space:]]*KbdInteractiveAuthentication[[:space:]]+.*/KbdInteractiveAuthentication no/' /etc/ssh/sshd_config
+    sed -i -E 's/^[[:space:]]*ChallengeResponseAuthentication[[:space:]]+.*/ChallengeResponseAuthentication no/' /etc/ssh/sshd_config
+    printf '%s\n' "PubkeyAuthentication yes" "PasswordAuthentication no" "KbdInteractiveAuthentication no" "ChallengeResponseAuthentication no" > "$config_file"
+    if ! sshd -t 2>/dev/null; then
+        echo "错误：SSH 配置检查失败"
+        _fw_pw_rollback; return 1
+    fi
+    if ! _fw_ssh_reload; then
+        echo "错误：SSH 服务重启失败"
+        _fw_pw_rollback; return 1
+    fi
+    local final_config
+    final_config="$(sshd -T 2>/dev/null)"
+    if ! echo "$final_config" | grep -q '^pubkeyauthentication yes$' || ! echo "$final_config" | grep -q '^passwordauthentication no$' || ! echo "$final_config" | grep -q '^kbdinteractiveauthentication no$'; then
+        echo "错误：SSH 最终配置验证失败"
+        _fw_pw_rollback; return 1
+    fi
+    echo "密码登录已关闭"
+}
+
+fw_pw_on() {
+    local config_dir="/etc/ssh/sshd_config.d"
+    if [ "$(id -u)" != "0" ]; then echo "错误：必须使用 root 执行"; return 1; fi
+    _fw_pw_backup
+    rm -f "$config_dir/99-key-only.conf"
+    find /etc/ssh/sshd_config.d -type f -name '*.conf' -print0 2>/dev/null | while IFS= read -r -d '' f; do
+        sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+.*/PasswordAuthentication yes/' "$f"
+    done
+    sed -i -E 's/^[[:space:]]*PasswordAuthentication[[:space:]]+.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+    if ! sshd -T 2>/dev/null | grep -q '^passwordauthentication yes$'; then
+        mkdir -p "$config_dir"
+        echo "PasswordAuthentication yes" > "$config_dir/00-fanout-password.conf"
+        grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || \
+            sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+    fi
+    if ! sshd -t 2>/dev/null; then
+        echo "错误：SSH 配置检查失败"
+        _fw_pw_rollback; return 1
+    fi
+    if ! _fw_ssh_reload; then
+        echo "错误：SSH 服务重启失败"
+        _fw_pw_rollback; return 1
+    fi
+    if ! sshd -T 2>/dev/null | grep -q '^passwordauthentication yes$'; then
+        echo "错误：密码登录仍未开启"
+        _fw_pw_rollback; return 1
+    fi
+    echo "密码登录已开启"
 }
 
 # ---- 12. fail2ban ----

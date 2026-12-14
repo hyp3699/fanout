@@ -201,6 +201,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/system/oplog", handleOPLog)
 	mux.HandleFunc("/api/firewall", handleFirewall)
 	mux.HandleFunc("/api/fwmgr", handleFwMgr)
+	mux.HandleFunc("/api/fwmgr/keys", handleFwKeys)
 }
 
 // safeErrText 去掉可能出现在错误里的敏感串（Token 之类）。
