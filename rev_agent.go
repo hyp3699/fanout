@@ -117,6 +117,8 @@ func agentJoin(workDir string, j joinInfo) (agentState, error) {
 	st.Token = "" // 直连配对令牌作废：已经认定这台主面板
 	st.JoinToken = j.Token
 	st.MasterURLs = j.URLs
+	on := true // 面板生成的反向命令：终端默认开
+	st.Terminal = &on
 	return st, saveAgentState(workDir, st)
 }
 

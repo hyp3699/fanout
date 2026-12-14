@@ -283,8 +283,13 @@ EOF
 
 # 带补丁构建的 Release：SINGBOX_TAG 可直接指定完整 tag（如 v1.14.7-xhttp-limiter）；
 # SINGBOX_VERSION=1.14.7 会拼成 v1.14.7-xhttp-limiter。
-SB_TAG="${SINGBOX_TAG:-v1.14.7-xhttp-limiter}"
+SB_TAG="${SINGBOX_TAG:-}"
 if [[ -n "${SINGBOX_VERSION:-}" ]]; then SB_TAG="v${SINGBOX_VERSION#v}-xhttp-limiter"; fi
+if [[ -z "$SB_TAG" ]]; then
+  SB_TAG=$(curl -fsSL "https://api.github.com/repos/hyp3699/sssssssssssiiii/releases?per_page=30" 2>/dev/null \
+    | grep -o '"tag_name": *"v[0-9][^"]*-xhttp-limiter"' | head -1 | sed 's/.*"\(v[^"]*\)"/\1/')
+  [[ -z "$SB_TAG" ]] && SB_TAG=v1.14.9-xhttp-limiter
+fi
 SB_ASSET="sing-box-linux-${GOARCH}.tar.gz"
 SB_URL="https://github.com/hyp3699/sssssssssssiiii/releases/download/${SB_TAG}/${SB_ASSET}"
 if [[ -x "$SINGBOX_BIN" ]] && singbox_supports_vless_enc "$SINGBOX_BIN"; then
@@ -293,7 +298,10 @@ else
   [[ -x "$SINGBOX_BIN" ]] && echo "      已有 sing-box 不支持 VLESS 加密，换成带补丁的构建"
   echo "      下载 sing-box ${SB_TAG} (${SB_ASSET})"
   ST=$(mktemp -d)
-  if curl -fsSL "$SB_URL" -o "$ST/sb.tar.gz" && tar xzf "$ST/sb.tar.gz" -C "$ST"; then
+  SB_SUM=$(curl -fsSL "https://github.com/hyp3699/sssssssssssiiii/releases/download/${SB_TAG}/checksums.txt" 2>/dev/null | awk -v f="$SB_ASSET" '$2==f||$2=="*"f{print $1;exit}')
+  if curl -fsSL "$SB_URL" -o "$ST/sb.tar.gz" \
+    && { [[ -z "$SB_SUM" ]] || echo "$SB_SUM  $ST/sb.tar.gz" | sha256sum -c - >/dev/null 2>&1 || { echo "      校验和不符" >&2; false; }; } \
+    && tar xzf "$ST/sb.tar.gz" -C "$ST"; then
     SB_SRC=$(find "$ST" -type f -name sing-box | head -1)
     if [[ -n "$SB_SRC" ]]; then
       install -m 755 "$SB_SRC" "$SINGBOX_BIN"
