@@ -2223,6 +2223,45 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   g2.drop();
   assert(t9.resets === 1 && state() === '已断开', '续连回 gone：不清屏，已断开');
   ctx.termClose();
+
+  // v1.7.24：续连时对面刚重启过（gone + new）：同一标签换票据开新会话，旧输出留着
+  {
+    const rf = ctx.fetch;
+    let tReq = null;
+    ctx.fetch = async (url, opts) => {
+      if (String(url).includes('api/term/ticket')) { tReq = JSON.parse(opts.body); return {ok: true, status: 200, json: async () => ({ticket: 'TK-N'})}; }
+      return {ok: true, status: 200, json: async () => ({})};
+    };
+    await ctx.openTerm('tk6', '东京', null, {mode: 'term', server: 'ab12'});
+    await flush(5);
+    const a = socks[socks.length - 1];
+    const sx = ctx.termSess;
+    a.open();
+    a.msg('{"t":"sess","id":"R6"}');
+    a.msg(new Uint8Array([97]).buffer);
+    a.drop();
+    const b = socks[socks.length - 1];
+    assert(b.protos[1] === 'r.R6' && state() === '重连中', '被控重启：先带令牌续连');
+    b.open();
+    b.msg('{"t":"gone","new":true}');
+    await flush(10);
+    const c = socks[socks.length - 1];
+    assert(tReq && tReq.server === 'ab12' && c.protos[1] === 't.TK-N', '刚重启回 gone+new：换新票据开新会话');
+    assert(ctx.termSess === sx && ctx.termTabs.includes(sx) && state() === '重连中' && !sx.over, '同一个标签，显示重连中');
+    c.open();
+    c.msg('{"t":"sess","id":"R7"}');
+    c.msg(new Uint8Array([98]).buffer);
+    assert(sx.token === 'R7' && state() === '' && sx.term.resets === 0, '新会话连上：不清屏，令牌换新');
+    // 不是刚重启（没有 new）：仍然已断开
+    c.drop();
+    const d2 = socks[socks.length - 1];
+    d2.open();
+    d2.msg('{"t":"gone"}');
+    d2.drop();
+    assert(state() === '已断开' && socks[socks.length - 1] === d2, '普通 gone 不自动开新会话');
+    ctx.termClose();
+    ctx.fetch = rf;
+  }
 }
 
 // ---- v1.7.6 终端快捷键栏 / 复制 / 粘贴 / 软键盘 ----

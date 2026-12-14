@@ -105,11 +105,12 @@ func startPTY(cols, rows uint16) (*ptySess, error) {
 	shell, home := rootShell()
 	id, _ := randomToken(8)
 	mark := "FANOUT_TERM=" + id
+	unit := termUnitEnv + "=" + termUnitName()
 	mk := func() *exec.Cmd {
 		cmd := exec.Command(shell)
 		cmd.Args = []string{"-" + filepath.Base(shell)}
 		cmd.Dir = home
-		cmd.Env = append(termEnv(shell, home), mark)
+		cmd.Env = append(termEnv(shell, home), mark, unit)
 		return cmd
 	}
 	cmd := mk()

@@ -454,15 +454,27 @@ func envOr(k, def string) string {
 }
 
 // restartAgentIfActive 子机服务在跑时重启它，让新端口生效。
-func restartAgentIfActive() {
+// 在被控自己的网页终端里跑：改成几秒后重启（否则当前 shell 立刻被杀），返回 true。
+// FANOUT_AGENT_NORESTART=1：调用方（脚本）最后自己重启，这里不动。
+func restartAgentIfActive() bool {
+	if os.Getenv("FANOUT_AGENT_NORESTART") == "1" {
+		return false
+	}
 	if !hasCmd("systemctl") || !dirExists("/run/systemd/system") {
-		return
+		return false
 	}
 	if exec.Command("systemctl", "is-active", "--quiet", agentUnit).Run() == nil {
+		if inUnitTerm(agentUnit) {
+			if deferUnitAction("restart", agentUnit) == nil {
+				fmt.Println(deferRestartMsg)
+				return true
+			}
+		}
 		if err := exec.Command("systemctl", "restart", agentUnit).Run(); err == nil {
 			fmt.Println("已重启 " + agentUnit)
 		}
 	}
+	return false
 }
 
 var errAgentUninit = errors.New("未初始化，先运行 fanout agent init --port N")
@@ -582,12 +594,24 @@ func agentInstall(workDir string, port int, host, join string) int {
 			return 1
 		}
 		_ = exec.Command("systemctl", "daemon-reload").Run()
-		if err := exec.Command("systemctl", "enable", "--now", agentUnit).Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "启动 %s 失败: %v\n", agentUnit, err)
-			return 1
+		deferred := false
+		if inUnitTerm(agentUnit) && exec.Command("systemctl", "is-active", "--quiet", agentUnit).Run() == nil {
+			_ = exec.Command("systemctl", "enable", agentUnit).Run()
+			if deferUnitAction("restart", agentUnit) == nil {
+				fmt.Println(deferRestartMsg)
+				deferred = true
+			}
 		}
-		_ = exec.Command("systemctl", "restart", agentUnit).Run()
-		fmt.Println("已启动 " + agentUnit)
+		if !deferred {
+			if err := exec.Command("systemctl", "enable", "--now", agentUnit).Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "启动 %s 失败: %v\n", agentUnit, err)
+				return 1
+			}
+			_ = exec.Command("systemctl", "restart", agentUnit).Run()
+			fmt.Println("已启动 " + agentUnit)
+		} else if join != "" {
+			return 0
+		}
 	}
 	if join != "" {
 		return waitRevConnected(workDir, 20*time.Second)

@@ -393,7 +393,7 @@ func (h *termHub) resumeWS(w http.ResponseWriter, r *http.Request, sess, tok str
 	gone := func() { (&wsWriter{c: ws}).closeWith(termCtl{T: "gone"}) }
 	rec := h.lookupRec(tok, sess)
 	if rec == nil {
-		gone()
+		(&wsWriter{c: ws}).closeWith(goneCtl())
 		return
 	}
 	_, e, err := h.target(rec.server)
@@ -450,7 +450,11 @@ type termCtl struct {
 	Rows int    `json:"rows,omitempty"`
 	Msg  string `json:"msg,omitempty"`
 	ID   string `json:"id,omitempty"`
+	New  bool   `json:"new,omitempty"` // gone 时：本进程刚重启过，浏览器可直接开新会话
 }
+
+// goneCtl 续连找不到会话：进程刚起来就带 new，让浏览器自动换新会话。
+func goneCtl() termCtl { return termCtl{T: "gone", New: justStarted()} }
 
 func ctlJSON(c termCtl) []byte {
 	b, _ := json.Marshal(c)
@@ -973,7 +977,7 @@ func (a *agentServer) handleTerm(w http.ResponseWriter, r *http.Request) {
 		ws.SetReadLimit(termMaxMsg)
 		s := agentPTYs.get(tok)
 		if s == nil {
-			(&wsWriter{c: ws}).closeWith(termCtl{T: "gone"})
+			(&wsWriter{c: ws}).closeWith(goneCtl())
 			return
 		}
 		log.Printf("agent: 终端重连（来源 %s）", src)

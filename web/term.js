@@ -284,10 +284,10 @@ function termDrop(ws){
   try{ ws.close(); }catch(e){}
 }
 
-function termConnect(s, protos, resuming){
+function termConnect(s, protos, resuming, renew){
   termDrop(s.ws);
   s.ws = null;
-  termState(resuming ? '重连中' : '连接中', s);
+  termState(resuming || renew ? '重连中' : '连接中', s);
   let ws;
   try{ ws = new WebSocket(termWSURL(s.term.cols, s.term.rows, s.wsPath), protos); }
   catch(e){ return termRetry(s); }
@@ -315,6 +315,13 @@ function termConnect(s, protos, resuming){
     if(typeof ev.data === 'string'){
       const c = termCtl(ev.data);
       if(c && c.t === 'sess' && c.id){ s.token = c.id; termSave(); return; }
+      // v1.7.24：续连时对面刚重启过（被控 / 面板更新），旧会话没了：同一标签直接开新会话
+      if(c && c.t === 'gone' && c.new && resuming && s.mode === 'term' && !s.boot){
+        termDrop(ws);
+        s.ws = null;
+        termRenew(s);
+        return;
+      }
       const m = termCtlMsg(ev.data);
       if(m){
         s.over = true;
@@ -338,6 +345,24 @@ function termConnect(s, protos, resuming){
     if(s.over || !s.token) return termEnd(s);
     termRetry(s);
   };
+}
+
+// 换一张票据在同一个标签里开新会话（旧输出留着）；票据拿不到就按已断开收尾。
+async function termRenew(s){
+  if(!s || s.closed || s.renewing) return;
+  s.renewing = true;
+  s.token = '';
+  termSave();
+  termState('重连中', s);
+  let d;
+  try{ d = await postJSON('/api/term/ticket', {server: s.server}, 'local'); }
+  catch(e){ d = null; }
+  s.renewing = false;
+  if(s.closed) return;
+  if(!d || d.error || d.need_unlock || !d.ticket) return termEnd(s);
+  s.tries = 0;
+  try{ s.term.write('\r\n'); }catch(e){}
+  termConnect(s, termProtocols(d.ticket, s.proto), false, true);
 }
 
 function termEnd(s){

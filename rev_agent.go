@@ -236,7 +236,9 @@ func agentJoinCmd(workDir string, pos []string) int {
 		fmt.Println("已改为配对新的主面板")
 	}
 	_ = os.Remove(revStatusPath(workDir))
-	restartAgentIfActive()
+	if restartAgentIfActive() {
+		return 0
+	}
 	return waitRevConnected(workDir, 20*time.Second)
 }
 
