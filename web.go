@@ -32,6 +32,12 @@ var termJS string
 //go:embed web/xusers.js
 var xusersJS string
 
+//go:embed web/files.js
+var filesJS string
+
+//go:embed web/fw.js
+var fwJS string
+
 // 通行密钥的前端（主页面和登录页共用）
 //
 //go:embed web/passkey.js
@@ -47,6 +53,8 @@ var indexHTML = strings.NewReplacer(
 	"{{JS4}}", termJS,
 	"{{JS5}}", xusersJS,
 	"{{JS6}}", passkeyJS,
+	"{{JS7}}", filesJS,
+	"{{JS8}}", fwJS,
 ).Replace(indexTemplate)
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -1221,26 +1229,46 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
-<div class="modal" id="termauth">
+<div class="modal" id="fmbox">
   <div class="sheet">
     <div class="head">
-      <h2 id="taTitle">终端</h2>
+      <h2 id="fmTitle">文件</h2>
       <span class="spacer"></span>
-      <button class="icon" data-close="termauth" title="关闭">
+      <button class="icon" data-close="fmbox" title="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
     <div class="body">
-      <label class="field"><span>面板口令</span><input id="taPw" type="password" autocomplete="current-password"></label>
-      <label class="field" id="taCodeRow" hidden><span>两步验证码</span><input id="taCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+      <div class="fmbar">
+        <button id="fmUp" title="上级">上级</button>
+        <input id="fmPath" type="text" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <button id="fmGo">前往</button>
+      </div>
+      <div class="fmbar">
+        <button id="fmNewFile">新建文件</button>
+        <button id="fmNewDir">新建文件夹</button>
+        <button id="fmUpload">上传</button>
+        <span class="spacer"></span>
+        <button id="fmRefresh">刷新</button>
+        <input id="fmFile" type="file" multiple hidden>
+      </div>
+      <div class="hintline" id="fmState" hidden></div>
+      <div class="fmlist" id="fmList"></div>
     </div>
-    <div class="foot">
-      <button id="taPk" hidden>通行密钥</button>
-      <span class="dim" id="taPkState" hidden></span>
+  </div>
+</div>
+
+<div class="modal" id="fmedit">
+  <div class="sheet">
+    <div class="head">
+      <h2 id="fmeTitle">编辑</h2>
       <span class="spacer"></span>
-      <button data-close="termauth">取消</button>
-      <button class="primary" id="taGo">打开</button>
+      <button class="primary" id="fmeSave">保存</button>
+      <button class="icon" id="fmeClose" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
     </div>
+    <div class="body"><textarea id="fmeText" class="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea></div>
   </div>
 </div>
 
@@ -1249,6 +1277,7 @@ const indexTemplate = `<!DOCTYPE html>
     <strong id="tvName"></strong>
     <span class="dim" id="tvState"></span>
     <span class="spacer"></span>
+    <button id="tvFiles">文件</button>
     <button class="icon" id="tvClose" title="关闭">
       <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
     </button>
@@ -1272,6 +1301,8 @@ const indexTemplate = `<!DOCTYPE html>
 <script nonce="{{NONCE}}">{{JS3}}</script>
 <script nonce="{{NONCE}}">{{JS4}}</script>
 <script nonce="{{NONCE}}">{{JS5}}</script>
+<script nonce="{{NONCE}}">{{JS7}}</script>
+<script nonce="{{NONCE}}">{{JS8}}</script>
 <script nonce="{{NONCE}}">{{JS2}}</script>
 </body>
 </html>`

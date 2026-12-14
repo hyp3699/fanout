@@ -237,3 +237,33 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 .cmdrow code{flex:1;min-width:0;font-size:11px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;overflow-wrap:anywhere;word-break:break-all}
 .cmdrow button{flex:none;font-size:11px;padding:4px 9px}
 #settings .foot .danger{color:var(--bad)}
+
+/* v1.7.17 文件管理（终端标题栏「文件」）：电脑上大弹窗，手机上满屏（沿用 .sheet 手机规则） */
+.termbar button:not(.icon){font-size:11px;padding:3px 10px}
+@media (min-width:641px){
+  #fmbox .sheet,#fmedit .sheet{width:min(900px,calc(100vw - 48px));height:min(86vh,900px)}
+}
+#fmbox .sheet .body{display:flex;flex-direction:column;min-height:0;flex:1}
+.fmbar{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.fmbar input[type=text]{flex:1;min-width:0}
+.fmbar button{font-size:11px;padding:4px 10px}
+.fmlist{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:6px}
+.fmrow{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.fmrow:last-child{border-bottom:0}
+.fmname{display:flex;align-items:center;gap:6px;flex:1 1 200px;min-width:0;background:transparent;border:0;padding:2px 0;text-align:left;color:var(--text);cursor:pointer}
+.fmname span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fmname svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--dim);stroke-width:2}
+.fmname.dir svg{stroke:var(--accent)}
+.fmname:hover span{color:var(--accent)}
+.fmmeta{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums}
+.fmacts{display:flex;gap:4px;margin-left:auto}
+.fmacts button{font-size:11px;padding:3px 8px}
+.fmacts button.danger{color:#e58e8a}
+#fmedit .sheet .body{display:flex;flex:1;min-height:0;padding:0}
+#fmeText{flex:1;width:100%;min-height:0;height:auto;resize:none;border:0;border-radius:0;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre;tab-size:4}
+.hintline.bad{color:var(--bad)}
+@media (max-width:640px){
+  .fmname{flex-basis:100%}
+  .fmmeta{flex:1}
+  #fmeText{font-size:16px}
+}

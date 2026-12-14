@@ -3689,6 +3689,8 @@ function initAdmin(){
   $('#cfBtn').onclick = openCFManage;
   if(typeof initServers === 'function') initServers();
   if(typeof initTerm === 'function') initTerm();
+  if(typeof initFiles === 'function') initFiles();
+  if(typeof initFw === 'function') initFw();
 }
 
 let adminInited = false;

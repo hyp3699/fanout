@@ -188,7 +188,12 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.deny(w, http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, agentMaxBody)
+	// 文件管理上传走自己的上限（fileUploadMax），其余请求 16MB
+	if strings.HasPrefix(r.URL.Path, "/api/agent/files/") {
+		r.Body = http.MaxBytesReader(w, r.Body, fileUploadMax+2<<20)
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, agentMaxBody)
+	}
 	peer := certFP(r.TLS.PeerCertificates[0].Raw)
 	st, err := a.state()
 	if err != nil {
@@ -208,6 +213,10 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, ok := cleanAPIPath(r.URL.Path)
 	if ok && p == "/api/agent/term" {
 		a.handleTerm(w, r)
+		return
+	}
+	if ok && strings.HasPrefix(p, "/api/agent/files/") {
+		a.handleFiles(w, r, p)
 		return
 	}
 	if ok && p == "/api/agent/unpair" {

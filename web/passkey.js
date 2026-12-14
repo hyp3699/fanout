@@ -102,9 +102,3 @@ async function pkRegister(name, password, code){
   return pkPost('api/settings/passkeys/finish', pkCredJSON(c));
 }
 
-// 终端：拿一份断言，随票据请求一起发
-async function pkTermAssert(){
-  const o = await pkPost('api/term/passkey');
-  const c = await navigator.credentials.get(pkGetOpts(o));
-  return pkCredJSON(c);
-}

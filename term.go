@@ -7,13 +7,11 @@ package main
 //	本机：主面板进程自己开 PTY。
 //
 // 安全要点：
-//   - 开终端前要重新输入面板口令（开了两步验证还要验证码，验证码用过即作废），
-//     换一张 60 秒有效、只能用一次、绑定当前会话与目标 VPS 的票据。
+//   - 开终端只要有效的面板登录会话（v1.7.17 起不再重新输入口令 / 验证码），
+//     面板自动换一张 60 秒有效、只能用一次、绑定当前会话与目标 VPS 的票据。
 //     票据不绑来源 IP：套 Cloudflare 或双栈切换时，验证请求与 WS 握手的
 //     回源 IP 会变，强绑会让终端直接 403「已断开」。
 //   - 没有会话 cookie 的请求（本机脚本令牌 X-Fanout-Local）一律不能开终端。
-//   - 重新验证失败按来源 IP 节流（同 IP 10 分钟错 5 次锁定，全局错 20 次锁 30 分钟），
-//     同时计入登录失败。
 //   - 子机的终端开关只能在子机上用 fanout agent terminal on|off 改，主面板改不了，
 //     关着就拒绝；本机开关在面板里（<workdir>/terminal，默认开）。
 //   - 每台 VPS 同时最多 3 个终端（断线保留中的也算）；30 分钟没有输入自动断开；
@@ -84,27 +82,6 @@ func seedTermDefault(workDir string, fresh bool) {
 
 // termEnabledHere 心跳信息里报告的终端开关：面板读 <workdir>/terminal，子机读 agent.json。
 var termEnabledHere = func() bool { return termLocalOn(fanoutWorkDir()) }
-
-// ---- 重新验证 ----
-
-// reauth 开终端前的重新验证：口令 + 两步验证码（开了才要，用过即作废）。
-func (a *Auth) reauth(pw, code string) bool {
-	a.mu.RLock()
-	secret := a.totpSecret
-	a.mu.RUnlock()
-	okPw := a.check(pw)
-	step, okCode := int64(0), true
-	if secret != "" {
-		step, okCode = totpMatchStep(secret, code)
-	}
-	if !(okPw && okCode) {
-		return false
-	}
-	if secret != "" && !a.totpConsume(secret, step) {
-		return false
-	}
-	return true
-}
 
 // ---- 票据与并发 ----
 
@@ -231,8 +208,8 @@ func termSession(r *http.Request) (string, bool) {
 func registerTermRoutes(mux *http.ServeMux, h *termHub) {
 	mux.HandleFunc("/api/term/local", h.handleLocal)
 	mux.HandleFunc("/api/term/ticket", h.handleTicket)
-	mux.HandleFunc("/api/term/passkey", h.handlePasskeyBegin)
 	mux.HandleFunc("/api/term/ws", h.handleWS)
+	mux.HandleFunc("/api/term/files/", h.handleFiles)
 }
 
 func (h *termHub) handleLocal(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +243,9 @@ func (h *termHub) handleLocal(w http.ResponseWriter, r *http.Request) {
 	c.ok(map[string]any{"on": b.On})
 }
 
+// handleTicket 开终端换票据（v1.7.17）：不再重新输入口令 / 验证码 / 通行密钥，
+// 有效的面板登录会话（cookie，本机脚本令牌不行）即可；票据仍是 60 秒、一次性、
+// 绑定当前会话与目标 VPS。老前端带来的 password / code / passkey 字段直接忽略。
 func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -277,41 +257,16 @@ func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Server   string          `json:"server"`
+		Server string `json:"server"`
+		// 老前端还会带这几个字段：收下不用
 		Password string          `json:"password"`
 		Code     string          `json:"code"`
-		Passkey  json.RawMessage `json:"passkey"` // 通行密钥断言：代替口令 + 验证码
+		Passkey  json.RawMessage `json:"passkey"`
 	}
 	if !c.decode(&b) {
 		return
 	}
 	ip := h.auth.clientIP(r)
-	if !h.lim.allowed(ip) || h.auth.blocked(ip) {
-		recordOp("终端验证", ip, errors.New("尝试过多，已锁定"))
-		c.fail(http.StatusTooManyRequests, "尝试过多，稍后再试")
-		return
-	}
-	okAuth := false
-	if len(b.Passkey) > 0 && string(b.Passkey) != "null" {
-		_, err := h.auth.passkeyFinishLogin(w, r, "term", sess, b.Passkey)
-		okAuth = err == nil
-	} else {
-		okAuth = h.auth.reauth(b.Password, b.Code)
-	}
-	if !okAuth {
-		h.lim.fail(ip)
-		h.auth.recordFail(ip)
-		msg := "口令或验证码不对"
-		if len(b.Passkey) > 0 && string(b.Passkey) != "null" {
-			msg = errPasskeyFail.Error()
-		}
-		recordOp("终端验证失败", ip, errors.New(msg))
-		log.Printf("终端验证失败，来自 %s", ip)
-		time.Sleep(termFailDelay)
-		c.fail(http.StatusForbidden, "%s", msg)
-		return
-	}
-	h.lim.clear(ip)
 	server := normServer(b.Server)
 	name, _, err := h.target(server)
 	if err != nil {
@@ -331,30 +286,6 @@ func (h *termHub) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.ok(map[string]any{"ticket": tok, "ttl": int(termTicketTTL.Seconds()), "name": name})
-}
-
-// handlePasskeyBegin 开终端前用通行密钥再验证：发断言参数（挑战绑定当前会话）。
-func (h *termHub) handlePasskeyBegin(w http.ResponseWriter, r *http.Request) {
-	c := newAPICtx(w, r)
-	if !c.needMethod(http.MethodPost) {
-		return
-	}
-	sess, ok := termSession(r)
-	if !ok {
-		c.fail(http.StatusForbidden, "只能在网页上开终端")
-		return
-	}
-	ip := h.auth.clientIP(r)
-	if !h.lim.allowed(ip) || h.auth.blocked(ip) {
-		c.fail(http.StatusTooManyRequests, "尝试过多，稍后再试")
-		return
-	}
-	opts, err := h.auth.passkeyBeginLogin(w, r, "term", sess)
-	if err != nil {
-		c.fail(http.StatusBadRequest, "%s", passkeyErrText(err))
-		return
-	}
-	c.ok(opts)
 }
 
 func termSize(q url.Values) (uint16, uint16) {

@@ -1,4 +1,4 @@
-/* 网页终端：重新输入口令（和两步验证码）或用通行密钥换一次性票据，再开 WebSocket。
+/* 网页终端：登录着直接换一次性票据（v1.7.17 起不再重新验证），再开 WebSocket。
    依赖 app.js 的 $ / esc / toast / srvCur / openModal / closeModal，
    servers.js 的 srvName，admin.js 的 postJSON。xterm.js 打开时才加载。 */
 
@@ -41,70 +41,17 @@ async function termLoadLib(){
   await termAsset('script', {src: 'vendor/addon-fit.js'});
 }
 
+// v1.7.17：开终端不再重新验证，登录着就直接换一次性票据
+var termOpening = false;
 async function openTermAuth(id){
   termTarget = id || srvCur || 'local';
-  $('#taTitle').textContent = '终端 · ' + srvName(termTarget);
-  $('#taPw').value = '';
-  $('#taCode').value = '';
-  $('#taCodeRow').hidden = true;
-  $('#taGo').disabled = false;
-  $('#taPk').hidden = true;
-  $('#taPk').disabled = false;
-  $('#taPkState').hidden = true;
-  openModal('termauth');
-  try{
-    const r = await fetch('login?q=totp');
-    const d = await r.json();
-    $('#taCodeRow').hidden = !d.totp;
-  }catch(e){}
-  termPkInit();
-  setTimeout(() => { try{ $('#taPw').focus(); }catch(e){} }, 50);
-}
-
-async function termAuthGo(){
-  const go = $('#taGo');
-  if(go.disabled) return;
-  const pw = $('#taPw').value;
-  if(!pw) return toast('填口令', true);
-  go.disabled = true;
+  if(termOpening) return;
+  termOpening = true;
   let d;
-  try{ d = await postJSON('/api/term/ticket', {server: termTarget, password: pw, code: $('#taCode').value.trim()}, 'local'); }
+  try{ d = await postJSON('/api/term/ticket', {server: termTarget}, 'local'); }
   catch(e){ d = {error: '请求失败'}; }
-  go.disabled = false;
-  $('#taPw').value = '';
-  $('#taCode').value = '';
+  finally{ termOpening = false; }
   if(!d || d.error || !d.ticket) return toast((d && d.error) || '失败', true);
-  closeModal('termauth');
-  openTerm(d.ticket, d.name || srvName(termTarget));
-}
-
-// 通行密钥按钮：本域名下有通行密钥才亮；IP 访问时置灰并写「需用域名访问」
-async function termPkInit(){
-  let d;
-  try{ const r = await fetch('api/settings/passkeys'); d = await r.json(); }catch(e){ return; }
-  const keys = (d && d.keys) || [];
-  if(!keys.length) return;
-  const st = pkState() || (d.ok === false ? (d.error || '需用域名访问') : '');
-  const mine = keys.some(k => k.rp_id === d.host);
-  if(!st && !mine) return;
-  $('#taPk').hidden = false;
-  $('#taPk').disabled = !!st;
-  $('#taPkState').textContent = st;
-  $('#taPkState').hidden = !st;
-}
-
-async function termPasskeyGo(){
-  const b = $('#taPk');
-  if(b.disabled) return;
-  b.disabled = true;
-  let d;
-  try{
-    const cred = await pkTermAssert();
-    d = await postJSON('/api/term/ticket', {server: termTarget, passkey: cred}, 'local');
-  }catch(e){ d = {error: pkErrMsg(e)}; }
-  b.disabled = false;
-  if(!d || d.error || !d.ticket) return toast((d && d.error) || '失败', true);
-  closeModal('termauth');
   openTerm(d.ticket, d.name || srvName(termTarget));
 }
 
@@ -823,12 +770,6 @@ function termWatchViewport(on){
 
 // 终端只从 VPS 页各台卡片上的「终端」进入（顶部不再有终端按钮）。
 function initTerm(){
-  const go = $('#taGo');
-  if(go) go.onclick = termAuthGo;
-  const pk = $('#taPk');
-  if(pk) pk.onclick = termPasskeyGo;
-  const pw = $('#taPw'), code = $('#taCode');
-  [pw, code].forEach(i => { if(i && i.addEventListener) i.addEventListener('keydown', e => { if(e.key === 'Enter') termAuthGo(); }); });
   const c = $('#tvClose');
   if(c) c.onclick = termClose;
   const keys = $('#termKeys');

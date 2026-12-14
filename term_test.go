@@ -192,57 +192,32 @@ func TestTermSessionLimit(t *testing.T) {
 	}
 }
 
-func TestTermReauthRequiredAndRateLimit(t *testing.T) {
+func TestTermTicketSessionOnly(t *testing.T) {
 	e := newTermTestEnv(t, nil)
-	// 不带口令 / 口令错：不给票据
+	// v1.7.17：有登录会话就给票据，不要口令
 	code, out := e.post(t, "/api/term/ticket", map[string]string{"server": "local"}, nil)
-	if code != http.StatusForbidden || out["ticket"] != nil {
-		t.Fatalf("没口令应拒绝: %d %v", code, out)
+	if tk, _ := out["ticket"].(string); code != http.StatusOK || len(tk) != 64 {
+		t.Fatalf("有会话应直接给票据: %d %v", code, out)
 	}
+	// 老前端带错口令也不影响（字段忽略）
 	code, _ = e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": "wrong"}, nil)
-	if code != http.StatusForbidden {
-		t.Fatalf("错口令应 403: %d", code)
+	if code != http.StatusOK {
+		t.Fatalf("口令字段应忽略: %d", code)
 	}
 	// 没登录：401
 	sess := e.sess
 	e.sess = ""
-	code, _ = e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": e.auth.password}, nil)
+	code, _ = e.post(t, "/api/term/ticket", map[string]string{"server": "local"}, nil)
 	if code != http.StatusUnauthorized {
 		t.Fatalf("没登录应 401: %d", code)
 	}
 	e.sess = sess
-	// 正确口令：给票据
+	// 开了两步验证也不要验证码
+	e.auth.mu.Lock()
+	e.auth.totpSecret = "JBSWY3DPEHPK3PXP"
+	e.auth.mu.Unlock()
 	if tk := e.ticket(t, "local"); len(tk) != 64 {
 		t.Fatalf("票据长度不对: %q", tk)
-	}
-	// 连续错 5 次后锁定，正确口令也不行
-	for i := 0; i < pairIPMax; i++ {
-		e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": "bad"}, nil)
-	}
-	code, out = e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": e.auth.password}, nil)
-	if code != http.StatusTooManyRequests || out["ticket"] != nil {
-		t.Fatalf("应已锁定: %d %v", code, out)
-	}
-}
-
-func TestTermReauthTOTP(t *testing.T) {
-	e := newTermTestEnv(t, nil)
-	secret := "JBSWY3DPEHPK3PXP"
-	e.auth.mu.Lock()
-	e.auth.totpSecret = secret
-	e.auth.mu.Unlock()
-	code, _ := e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": e.auth.password}, nil)
-	if code != http.StatusForbidden {
-		t.Fatal("开了两步验证，缺验证码应拒绝")
-	}
-	c := totpCode(secret, time.Now().Unix()/30)
-	code, out := e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": e.auth.password, "code": c}, nil)
-	if code != http.StatusOK || out["ticket"] == nil {
-		t.Fatalf("口令+验证码应通过: %d %v", code, out)
-	}
-	code, _ = e.post(t, "/api/term/ticket", map[string]string{"server": "local", "password": e.auth.password, "code": c}, nil)
-	if code != http.StatusForbidden {
-		t.Fatal("同一验证码不能再用")
 	}
 }
 

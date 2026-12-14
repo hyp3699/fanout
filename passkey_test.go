@@ -359,13 +359,6 @@ func TestPasskeyChallengeSingleUse(t *testing.T) {
 	if code, _ := e.do(t, "/login/passkey/finish", body, false); code == 200 {
 		t.Fatal("旧挑战签的断言不能用在新挑战上")
 	}
-	// 登录挑战不能拿去完成终端验证（类型不同）
-	e.loginBegin(t)
-	e.jar[passkeyCookieTrm] = e.jar[passkeyCookieLog]
-	b, _ := json.Marshal(map[string]any{"server": "local", "passkey": json.RawMessage(s.get(t, opts, "panel.example.com", e.org))})
-	if code, out := e.do(t, "/api/term/ticket", b, true); code == 200 {
-		t.Fatalf("登录挑战不能换终端票据: %v", out)
-	}
 }
 
 func TestPasskeyWrongOriginOrRP(t *testing.T) {
@@ -486,39 +479,6 @@ func TestPasskeyLoginLockout(t *testing.T) {
 	}
 }
 
-func TestPasskeyTermTicket(t *testing.T) {
-	e := newPkEnv(t)
-	s := newSoftAuthn(t)
-	e.register(t, s)
-	code, opts := e.do(t, "/api/term/passkey", []byte(`{}`), true)
-	if code != 200 {
-		t.Fatalf("终端通行密钥开始失败: %d %v", code, opts)
-	}
-	if ac := opts["publicKey"].(map[string]any)["allowCredentials"].([]any); len(ac) != 1 {
-		t.Fatalf("终端验证应只列本域名下的凭据: %v", ac)
-	}
-	b, _ := json.Marshal(map[string]any{"server": "local", "passkey": json.RawMessage(s.get(t, opts, "panel.example.com", e.org))})
-	code, out := e.do(t, "/api/term/ticket", b, true)
-	if code != 200 || out["ticket"] == nil {
-		t.Fatalf("通行密钥应能换终端票据: %d %v", code, out)
-	}
-	// 重放
-	if code, _ = e.do(t, "/api/term/ticket", b, true); code == 200 {
-		t.Fatal("终端断言不能重放")
-	}
-	// 没登录不能开始
-	if code, _ = e.do(t, "/api/term/passkey", []byte(`{}`), false); code != http.StatusUnauthorized {
-		t.Fatalf("没登录应 401: %d", code)
-	}
-	// 挑战绑定会话：别的会话完成不行
-	_, opts = e.do(t, "/api/term/passkey", []byte(`{}`), true)
-	e.sess, _ = e.auth.issue()
-	b, _ = json.Marshal(map[string]any{"server": "local", "passkey": json.RawMessage(s.get(t, opts, "panel.example.com", e.org))})
-	if code, _ = e.do(t, "/api/term/ticket", b, true); code == 200 {
-		t.Fatal("别的会话不能用这份挑战")
-	}
-}
-
 func TestPasskeyCLIClearAndPendingCap(t *testing.T) {
 	e := newPkEnv(t)
 	s := newSoftAuthn(t)
@@ -560,7 +520,7 @@ func TestPasskeyLoginPageMarkup(t *testing.T) {
 	if strings.Contains(html, "{{PKJS}}") || strings.Contains(strings.ToLower(html), " onclick=") {
 		t.Fatal("登录页不应有未替换占位或内联事件属性")
 	}
-	if !strings.Contains(indexHTML, "function pkRegister") || !strings.Contains(indexHTML, `id="pkList"`) || !strings.Contains(indexHTML, `id="taPk"`) {
-		t.Fatal("主页面应带通行密钥脚本、设置区和终端按钮")
+	if !strings.Contains(indexHTML, "function pkRegister") || !strings.Contains(indexHTML, `id="pkList"`) || strings.Contains(indexHTML, `id="taPk"`) {
+		t.Fatal("主页面应带通行密钥脚本、设置区，终端不再有通行密钥按钮")
 	}
 }

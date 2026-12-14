@@ -102,6 +102,8 @@ load('web/app.js');
 load('web/servers.js');
 load('web/term.js');
 load('web/xusers.js');
+load('web/files.js');
+load('web/fw.js');
 load('web/admin.js');
 
 function assert(cond, msg) {
@@ -2018,7 +2020,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
 
 // ---- v1.7.0 网页终端 ----
 {
-  assert(!webGo.includes('id="termBtn"') && webGo.includes('id="termauth"') && webGo.includes('id="termView"'), '顶部没有终端按钮；有验证弹窗和全屏终端');
+  assert(!webGo.includes('id="termBtn"') && !webGo.includes('id="termauth"') && webGo.includes('id="termView"'), '顶部没有终端按钮；没有验证弹窗（v1.7.17）；有全屏终端');
   assert(webGo.includes('{{JS4}}') && webGo.includes('{{JS5}}'), '终端与跨 VPS 用户脚本内联进页面');
   assert(!/https?:\/\/[^"']*xterm/.test(webGo + fs.readFileSync('web/term.js', 'utf8')), 'xterm 不走 CDN');
   assert(fs.existsSync('web/vendor/xterm.js') && fs.existsSync('web/vendor/addon-fit.js') && fs.existsSync('web/vendor/xterm.css'), 'xterm 与 fit 插件已内置');
@@ -2036,31 +2038,19 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(ctx.termCtlMsg('{"t":"exit"}') === '已退出', '退出提示');
   assert(ctx.termCtlMsg('{"t":"error","msg":"东京：终端已关闭"}') === '东京：终端已关闭', '错误原样显示');
   assert(ctx.termCtlMsg('garbage') === '' && ctx.termCtlMsg('{"t":"x"}') === '', '不认识的消息忽略');
-  // 打开验证弹窗：标题是当前 VPS，开了两步验证就显示验证码
+  // v1.7.17：开终端不再验证，直接换票据（请求发给主面板、带目标 VPS、不带口令）
   ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true, info: {terminal: true}}];
   const realFetch = ctx.fetch;
-  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'login?q=totp' ? {totp: true} : {})});
+  let posted = null;
+  ctx.fetch = async (url, opts) => { if (!posted) posted = {url, opts}; return {ok: false, status: 403, json: async () => ({error: '东京 终端已关闭'})}; };
+  clearToast();
   await ctx.openTermAuth('ab12');
   await flush(10);
-  assert(el('#taTitle').textContent === '终端 · 东京', '验证弹窗标题带 VPS 名');
-  assert(el('#termauth').classList.contains('open'), '打开验证弹窗');
-  assert(el('#taCodeRow').hidden === false, '开了两步验证显示验证码框');
-  // 没填口令不发请求
-  let posted = null;
-  ctx.fetch = async (url, opts) => { posted = {url, opts}; return {ok: false, status: 403, json: async () => ({error: '口令或验证码不对'})}; };
-  el('#taPw').value = '';
-  clearToast();
-  await ctx.termAuthGo();
-  assert(!posted && el('#toast').textContent === '填口令', '没口令不发请求');
-  // 口令错：提示、清空输入；请求发给本机面板（不带 X-Fanout-Server），带目标 VPS
-  el('#taPw').value = 'pw1'; el('#taCode').value = '123456';
-  await ctx.termAuthGo();
   const body = JSON.parse(posted.opts.body);
   assert(posted.url === 'api/term/ticket' && !(posted.opts.headers || {})['X-Fanout-Server'], '票据请求发给主面板');
-  assert(body.server === 'ab12' && body.password === 'pw1' && body.code === '123456', '票据请求带 VPS、口令、验证码');
-  assert(el('#toast').textContent === '口令或验证码不对', '口令错显示原因');
-  assert(el('#taPw').value === '' && el('#taCode').value === '', '提交后清空口令');
-  assert(el('#taGo').disabled === false, '按钮恢复可用');
+  assert(body.server === 'ab12' && !body.password && !body.code, '票据请求只带 VPS');
+  assert(el('#toast').textContent === '东京 终端已关闭', '失败显示原因');
+  assert(!el('#termauth').classList.contains('open'), '不再弹验证框');
   ctx.fetch = realFetch;
   // VPS 弹窗：终端按钮与本机开关
   const localRow = ctx.srvRowHTML({id: 'local', name: '本机', online: true, info: {terminal: true}});
@@ -2971,7 +2961,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const webGo7 = fs.readFileSync('web.go', 'utf8');
   const pkSrc = fs.readFileSync('web/passkey.js', 'utf8');
   assert(authGo.includes('通行密钥登录') && authGo.includes('{{PKJS}}') && !/\son(click|submit)=/i.test(authGo), '登录页有通行密钥按钮，脚本内联带 nonce，无内联事件属性');
-  assert(webGo7.includes('{{JS6}}') && webGo7.includes('id="pkList"') && webGo7.includes('id="pkAdd"') && webGo7.includes('id="taPk"'), '主页面嵌入通行密钥脚本、设置区和终端按钮');
+  assert(webGo7.includes('{{JS6}}') && webGo7.includes('id="pkList"') && webGo7.includes('id="pkAdd"') && !webGo7.includes('id="taPk"'), '主页面嵌入通行密钥脚本、设置区；终端不再有通行密钥按钮');
   assert(!/\son(click|submit|change)=/i.test(webGo7.slice(webGo7.indexOf('通行密钥'), webGo7.indexOf('登录会话'))), '设置的通行密钥区无内联事件属性');
   assert(!pkSrc.includes('</script') && !pkSrc.includes('{{'), 'passkey.js 能安全内联');
   // IP 判断
@@ -3040,38 +3030,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(created && created.publicKey.user.id instanceof Object && calls[1].url === 'api/settings/passkeys/finish' && calls[1].body.response.attestationObject === 'Ag', '设备创建后提交结果');
   assert(el('#pkPw').value === '' && el('#pkGo').disabled === false, '提交后清空口令、按钮恢复');
 
-  // 终端：本域名有通行密钥才亮；IP 置灰
-  ctx.fetch = async (url) => ({ok: true, status: 200, json: async () => (url === 'api/settings/passkeys'
-    ? {ok: true, host: 'panel.example.com', keys: [{id: 'aWQx', name: '手机', rp_id: 'panel.example.com'}]} : {})});
-  el('#taPk').hidden = true;
-  await ctx.termPkInit();
-  assert(el('#taPk').hidden === false && el('#taPk').disabled === false && el('#taPkState').hidden === true, '终端弹窗：有通行密钥就亮按钮');
-  ctx.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: true, host: 'panel.example.com', keys: []})});
-  el('#taPk').hidden = true;
-  await ctx.termPkInit();
-  assert(el('#taPk').hidden === true, '终端弹窗：没有通行密钥不显示按钮');
-  ctx.location.hostname = '203.0.113.5';
-  ctx.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: false, error: '需用域名访问', host: '', keys: [{id: 'x', rp_id: 'panel.example.com'}]})});
-  await ctx.termPkInit();
-  assert(el('#taPk').hidden === false && el('#taPk').disabled === true && el('#taPkState').textContent === '需用域名访问', '终端弹窗：IP 访问置灰并写需用域名访问');
-  ctx.location.hostname = 'panel.example.com';
-  // 终端：断言随票据请求发给主面板
-  let posted = [];
-  ctx.fetch = async (url, opts) => {
-    posted.push({url, opts});
-    if (url === 'api/term/passkey') return {ok: true, status: 200, json: async () => ({publicKey: {challenge: 'AQID', allowCredentials: [{type: 'public-key', id: 'Cg'}]}})};
-    return {ok: false, status: 403, json: async () => ({error: '通行密钥验证失败'})};
-  };
-  ctx.navigator.credentials = {get: async () => ({id: 'Cg', rawId: u8([10]), type: 'public-key',
-    response: {clientDataJSON: u8([1]), authenticatorData: u8([3]), signature: u8([4]), userHandle: u8([5])}}), create: () => null};
-  ctx.termTarget = 'ab12';
-  el('#taPk').disabled = false;
-  clearToast();
-  await ctx.termPasskeyGo(); await flush(10);
-  const tb = JSON.parse(posted[1].opts.body);
-  assert(posted[0].url === 'api/term/passkey' && posted[1].url === 'api/term/ticket' && !(posted[1].opts.headers || {})['X-Fanout-Server'], '终端：先取挑战，再把断言发给主面板换票据');
-  assert(tb.server === 'ab12' && tb.passkey.response.signature === 'BA' && !tb.password, '票据请求带断言、不带口令');
-  assert(el('#toast').textContent === '通行密钥验证失败' && el('#taPk').disabled === false, '失败提示、按钮恢复');
+  assert(typeof ctx.termPasskeyGo === 'undefined' && typeof ctx.pkTermAssert === 'undefined', '终端不再用通行密钥再验证（v1.7.17）');
   ctx.fetch = realFetch;
 }
 
