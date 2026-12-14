@@ -332,3 +332,16 @@ button.wide{width:100%;justify-content:center;padding:9px}
   color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:6px}
 /* SSH 模式标记固定宽度，名字再长先省略名字，按钮不被挤走 */
 .termbar #tvMode{flex:0 0 auto}
+
+/* v1.7.23 新终端选择器：VPS / SSH 两组 */
+.tpgrp{margin-bottom:12px}
+.tpgrp h3{font-size:12px;color:var(--dim);font-weight:600;margin:0 0 6px}
+.tprow{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 0;border-bottom:1px solid var(--line);min-width:0}
+.tprow:last-child{border-bottom:0}
+.tprow .dot{flex:0 0 8px}
+.tprow .tpn{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.tprow .tpn b,.tprow .tpn small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tprow .tpn b{font-weight:600}
+.tprow .tpn small{font-size:11px;color:var(--dim)}
+.tprow .badge{flex:0 0 auto}
+.tprow button{flex:0 0 auto;min-height:32px}

@@ -210,17 +210,45 @@ async function srvRevGen(btn){
   if(btn) setTimeout(() => { if(btn.isConnected !== false) btn.textContent = '重新生成'; }, 0);
 }
 
-// 已直连的 VPS：开 / 关反向（同一配对身份，不用重新配对）
-var srvRevID = '';
+// 连接方式（v1.7.23）：直连 ⇄ 反向 两个方向都能切。
+// 反向：经现有连接把主面板地址推给子机（老子机给一条加入命令，执行后升级并反向连上）；
+// 直连：地址 / 端口留空自动（反向来源 IP + 子机端口），子机放行端口、主面板实测通了才切。
+var srvRevID = '', srvRevTab = 'rev';
+function srvCurMode(s){ return s.rev ? 'rev' : 'direct'; }
+
+function srvRevView(m){
+  srvRevTab = m === 'direct' ? 'direct' : 'rev';
+  const s = srvList.find(x => x.id === srvRevID) || {};
+  if($('#srRevPane')) $('#srRevPane').hidden = srvRevTab !== 'rev';
+  if($('#srDirectPane')) $('#srDirectPane').hidden = srvRevTab !== 'direct';
+  if($('#srTabRev')) $('#srTabRev').classList.toggle('on', srvRevTab === 'rev');
+  if($('#srTabDirect')) $('#srTabDirect').classList.toggle('on', srvRevTab === 'direct');
+  const go = $('#srGo');
+  if(go){
+    const cur = srvCurMode(s) === srvRevTab;
+    // 只有直连的再点直连：没什么可切的；已是反向的点反向 = 更新地址
+    go.disabled = cur && srvRevTab === 'direct' && !s.rev;
+    go.textContent = cur ? (srvRevTab === 'rev' ? '更新' : '当前') : (srvRevTab === 'rev' ? '切到反向' : '切到直连');
+  }
+}
+
 function openSrvRev(id){
   srvRevID = id;
   const s = srvList.find(x => x.id === id) || {};
-  $('#srTitle').textContent = '反向 · ' + (s.name || '');
-  $('#srOff').hidden = !s.rev || !s.host;
-  $('#srOn').textContent = s.rev ? '更新' : '开启';
+  $('#srTitle').textContent = '连接方式 · ' + (s.name || '');
   $('#srUrls').innerHTML = '';
+  if($('#srCmdWrap')) $('#srCmdWrap').hidden = true;
+  if($('#srHost')) $('#srHost').value = s.host || '';
+  if($('#srPort')) $('#srPort').value = s.port ? String(s.port) : '';
+  // 默认停在「另一种」：打开就是为了切换
+  srvRevView(srvCurMode(s) === 'rev' ? 'direct' : 'rev');
   openModal('srvrev');
   srvLoadUrls('#srUrls', 'srvRevSet');
+}
+
+async function srvRevGo(btn){
+  if(srvRevTab === 'direct') return srvDirectOn(btn);
+  return srvRevOn(btn);
 }
 
 async function srvRevOn(btn){
@@ -228,17 +256,28 @@ async function srvRevOn(btn){
   if(!urls.length) return toast('至少选一个地址', true);
   const d = await withBusy(btn, () => postJSON('/api/servers/rev', {id: srvRevID, urls}, 'local'));
   if(d.error) return toast(d.error, true);
+  if(d.cmd){
+    // 子机版本旧：给命令，子机执行后升级并以同一身份反向连上
+    $('#srCmd').textContent = d.cmd;
+    const t = new Date((d.expires || 0) * 1000);
+    $('#srCmdExp').textContent = '有效至 ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') + ' · 一次';
+    $('#srCmdWrap').hidden = false;
+    return toast('子机版本旧，在子机执行命令', true);
+  }
   closeModal('srvrev');
-  toast(d.connected ? '反向已连接' : '已开启，等待连接', !d.connected);
+  toast(d.connected ? '反向已连接' : '已切换，等待连接', !d.connected);
   loadServers();
 }
 
-async function srvRevOff(btn){
-  if(!(await confirmBox('关闭反向？'))) return;
-  const d = await withBusy(btn, () => postJSON('/api/servers/rev', {id: srvRevID, off: true}, 'local'));
+async function srvDirectOn(btn){
+  const host = (($('#srHost') || {}).value || '').trim();
+  const ps = (($('#srPort') || {}).value || '').trim();
+  const port = ps ? Number(ps) : 0;
+  if(ps && !(port >= 1 && port <= 65535)) return toast('端口无效', true);
+  const d = await withBusy(btn, () => postJSON('/api/servers/rev', {id: srvRevID, off: true, host, port}, 'local'));
   if(d.error) return toast(d.error, true);
   closeModal('srvrev');
-  toast('已关闭');
+  toast('已切到直连');
   loadServers();
 }
 
@@ -427,8 +466,9 @@ function initServers(){
   if($('#srvRevAdd')) $('#srvRevAdd').onclick = () => srvAddUrl('#srvRevCustom', '#srvRevUrls', 'srvRevUrl');
   if($('#srvRevGen')) $('#srvRevGen').onclick = e => srvRevGen(e.currentTarget);
   if($('#srAdd')) $('#srAdd').onclick = () => srvAddUrl('#srCustom', '#srUrls', 'srvRevSet');
-  if($('#srOn')) $('#srOn').onclick = e => srvRevOn(e.currentTarget);
-  if($('#srOff')) $('#srOff').onclick = e => srvRevOff(e.currentTarget);
+  if($('#srGo')) $('#srGo').onclick = e => srvRevGo(e.currentTarget);
+  if($('#srTabRev')) $('#srTabRev').onclick = () => srvRevView('rev');
+  if($('#srTabDirect')) $('#srTabDirect').onclick = () => srvRevView('direct');
   const sel = $('#srvSel');
   if(sel) sel.onchange = () => srvSwitch(sel.value);
   renderSrvSwitch();

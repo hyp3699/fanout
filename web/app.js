@@ -382,7 +382,8 @@ async function poll(){
 let regions = [], region = '', regionsLoaded = false;
 
 // 打开时挪到 body 最后：后开的弹窗永远叠在前一个上面（比如节点面板里点限速/流量）
-function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.add('open'); if(typeof dselSyncAll === 'function') dselSyncAll(m); }
+// v1.7.23：终端开着时被藏起来（underterm）的弹窗再次打开要显出来，不然点了没反应
+function openModal(id){ const m = $('#' + id); document.body.appendChild(m); m.classList.remove('underterm'); m.classList.add('open'); if(typeof dselSyncAll === 'function') dselSyncAll(m); }
 function closeModal(id){ $('#' + id).classList.remove('open'); }
 
 document.addEventListener('click', e => {

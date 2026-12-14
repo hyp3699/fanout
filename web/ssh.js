@@ -50,6 +50,9 @@ function sshRowHTML(h){
 }
 
 function renderSSHBox(){
+  // v1.7.23：SSH 页也能直接开面板管理的 VPS 终端（与「新终端」选择器同一套）
+  const vps = $('#sshVps');
+  if(vps && typeof termPickVpsHTML === 'function') vps.innerHTML = termPickVpsHTML();
   const list = $('#sshList');
   if(list) list.innerHTML = sshHosts.map(sshRowHTML).join('');
   const cnt = $('#sshCount');
@@ -63,6 +66,7 @@ async function openSSHBox(){
   if(!(await requireUnlock())) return;
   renderSSHBox();
   openModal('sshbox');
+  if(typeof loadServers === 'function') loadServers().then(renderSSHBox, () => {});
   await loadSSH();
 }
 

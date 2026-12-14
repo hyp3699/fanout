@@ -46,10 +46,11 @@ async function termLoadLib(){
 // v1.7.17：开终端不再重新验证，登录着就直接换一次性票据；
 // v1.7.21：票据接口也要过 12 小时安全验证，没验过就先弹验证窗，验完自动接着开。
 // v1.7.22：这一台已经开着终端就切回那个标签（不重开、不断前面连着的其他会话）。
+// v1.7.23：fresh = 从「新终端」选择器来，同一台也再开一个会话。
 var termOpening = false;
-async function openTermAuth(id){
+async function openTermAuth(id, fresh){
   termTarget = id || srvCur || 'local';
-  const open0 = termFindTab('term', termTarget);
+  const open0 = fresh ? null : termFindTab('term', termTarget);
   if(open0){ termReopen(); termActivate(open0, true); return; }
   if(termOpening) return;
   termOpening = true;
@@ -59,7 +60,7 @@ async function openTermAuth(id){
   finally{ termOpening = false; }
   if(d && d.need_unlock){
     unlockReset();
-    if(await requireUnlock()) return openTermAuth(id);
+    if(await requireUnlock()) return openTermAuth(id, fresh);
     return;
   }
   if(!d || d.error || !d.ticket) return toast((d && d.error) || '失败', true);
@@ -197,7 +198,8 @@ async function openTerm(ticket, name, resume, opts){
 // 已连着同一台就拿回那个标签（普通终端看 server，SSH 看机器 id）
 function termFindTab(mode, key, hostID){
   if(!key && !hostID) return null;
-  return termTabs.find(s => s.mode === (mode || 'term')
+  // 已结束（退出 / 断开）的标签不算：再点就新开，不切回一个死掉的标签
+  return termTabs.find(s => s.mode === (mode || 'term') && !s.closed && !s.over
     && (hostID ? s.hostID === hostID : s.server === key)) || null;
 }
 
@@ -497,11 +499,74 @@ function termTabsRender(){
       + '<button type="button" class="termtab add" data-termadd="1" title="再连一台">＋</button>'
     : '';
   termFloatSync();
-  // SSH 机器列表开着的话，把「已连接」跟着刷新
+  // SSH 机器列表 / 新终端选择器开着的话，把「已连接」跟着刷新
   if(typeof renderSSHBox === 'function' && typeof sshHosts !== 'undefined'){
     const box = $('#sshbox');
     if(box && box.classList && box.classList.contains('open')) renderSSHBox();
   }
+  const pk = $('#termpick');
+  if(pk && pk.classList && pk.classList.contains('open')) termPickRender();
+}
+
+/* ---- 新终端选择器（v1.7.23）：VPS（本机 + 面板管理的子机）与 SSH 两组，
+   选哪个都新开一个标签（已连着的另给「切回」）。标签条「＋」、SSH 页都用这一套。 ---- */
+function termPickCount(kind, id){
+  return termTabs.filter(s => !s.closed && !s.over && (kind === 'ssh'
+    ? s.mode === 'ssh' && s.hostID === id : s.mode === 'term' && s.server === id)).length;
+}
+
+function termPickRow(kind, id, name, sub, ok){
+  const n = termPickCount(kind, id);
+  const a = ' data-tpk="' + kind + '" data-tpid="' + esc(id) + '"';
+  return '<div class="tprow"><span class="dot' + (ok ? ' up' : '') + '"></span>'
+    + '<span class="tpn"><b>' + esc(name) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span>'
+    + (n ? '<span class="badge ok">已连 ' + n + '</span>' : '')
+    + (n ? '<button data-tpgo="1"' + a + '>切回</button>' : '')
+    + '<button class="primary" data-tpnew="1"' + a + (ok ? '' : ' disabled') + '>' + (n ? '新开' : '连接') + '</button></div>';
+}
+
+function termPickVpsHTML(){
+  const list = (typeof srvList !== 'undefined' && Array.isArray(srvList)) ? srvList : [];
+  return list.map(s => {
+    const on = !!(s.info && s.info.terminal);
+    const sub = !s.online ? '离线' : (on ? '' : '终端未开');
+    return termPickRow('vps', s.id, s.name || s.id, sub, !!s.online && on);
+  }).join('') || '<div class="dim">无</div>';
+}
+
+function termPickSshHTML(){
+  const list = (typeof sshHosts !== 'undefined' && Array.isArray(sshHosts)) ? sshHosts : [];
+  return list.map(h => termPickRow('ssh', h.id, h.name || h.host, h.user + '@' + h.host + ':' + h.port, true)).join('')
+    || '<div class="dim">无</div>';
+}
+
+function termPickRender(){
+  const v = $('#tpVps'), h = $('#tpSsh');
+  if(v) v.innerHTML = termPickVpsHTML();
+  if(h) h.innerHTML = termPickSshHTML();
+}
+
+async function openTermPick(){
+  if(typeof requireUnlock === 'function' && !(await requireUnlock())) return;
+  termPickRender();
+  openModal('termpick');
+  const jobs = [];
+  if(typeof loadServers === 'function') jobs.push(loadServers());
+  if(typeof loadSSH === 'function') jobs.push(loadSSH());
+  try{ await Promise.all(jobs); }catch(e){}
+  termPickRender();
+}
+
+// 选了一台：新开（同一台也再开一个）/ 切回已连着的那个
+function termPickGo(kind, id, fresh){
+  if(!id) return;
+  if(typeof closeModal === 'function'){ closeModal('termpick'); }
+  if(!fresh){
+    const s = kind === 'ssh' ? termOnline('ssh', id) : termFindTab('term', id);
+    if(s){ termReopen(); termActivate(s, true); return; }
+  }
+  if(kind === 'ssh'){ if(typeof sshConnect === 'function') sshConnect(id); }
+  else openTermAuth(id, true);
 }
 
 function termFloatSync(){
@@ -1062,8 +1127,12 @@ function initTerm(){
         const id = +b.dataset.termtab;
         termActivate(termTabs.find(s => s.id === id));
       }else if(t.closest('[data-termadd]')){
-        // 再连一台：打开 SSH 机器列表（列表里每台有「连接」/「切回」）
-        if(typeof openSSHBox === 'function') openSSHBox();
+        // 再连一台：VPS 与 SSH 两组里选
+        openTermPick();
+      }else if((b = t.closest('[data-tpnew]')) && !b.disabled){
+        termPickGo(b.dataset.tpk, b.dataset.tpid, true);
+      }else if((b = t.closest('[data-tpgo]'))){
+        termPickGo(b.dataset.tpk, b.dataset.tpid, false);
       }
     });
   }

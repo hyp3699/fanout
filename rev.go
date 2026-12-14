@@ -345,6 +345,14 @@ func (h *revHub) get(fp string) *revSess {
 
 func (h *revHub) connected(fp string) bool { return h.get(fp) != nil }
 
+// remote 反向连上来的子机的来源 IP（切直连时默认地址用它）。
+func (h *revHub) remote(fp string) string {
+	if s := h.get(fp); s != nil {
+		return s.remote
+	}
+	return ""
+}
+
 func (h *revHub) put(fp string, s *revSess) {
 	fp = strings.ToLower(fp)
 	h.mu.Lock()

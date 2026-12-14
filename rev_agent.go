@@ -113,12 +113,18 @@ func agentJoin(workDir string, j joinInfo) (agentState, error) {
 	if err != nil {
 		return st, err
 	}
-	st.MasterFP, st.PairedAt = j.FP, time.Now().Unix()
+	same := st.paired() && eqFP(st.MasterFP, j.FP)
+	if !same {
+		st.PairedAt = time.Now().Unix()
+	}
+	st.MasterFP = j.FP
 	st.Token = "" // 直连配对令牌作废：已经认定这台主面板
 	st.JoinToken = j.Token
 	st.MasterURLs = j.URLs
-	on := true // 面板生成的反向命令：终端默认开
-	st.Terminal = &on
+	if !same { // 面板生成的反向命令：新加入的终端默认开；已配对同一主面板（直连切反向）保留原开关
+		on := true
+		st.Terminal = &on
+	}
 	return st, saveAgentState(workDir, st)
 }
 
@@ -160,7 +166,7 @@ func readRevStatus(workDir string) revStatus {
 func (a *agentServer) handleRevSet(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		st, _ := a.state()
-		writeJSON(w, http.StatusOK, map[string]any{"urls": st.MasterURLs, "status": readRevStatus(a.workDir)})
+		writeJSON(w, http.StatusOK, map[string]any{"urls": st.MasterURLs, "status": readRevStatus(a.workDir), "port": st.Port})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -187,6 +193,27 @@ func (a *agentServer) handleRevSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleDirect 主面板要把这台切到直连（v1.7.23）：放行直连端口（反向加入时没放行），报端口。
+// 子机的直连端口一直在听；停反向由主面板随后推空地址（/api/agent/rev）完成，确认直连通了才停。
+func (a *agentServer) handleDirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "只支持 POST"})
+		return
+	}
+	st, err := a.state()
+	if err != nil || st.Port <= 0 {
+		writeJSON(w, http.StatusOK, map[string]string{"error": "读取子机配置失败"})
+		return
+	}
+	out := map[string]any{"port": st.Port}
+	if err := agentOpenPort(st.Port); err != nil {
+		out["open_error"] = err.Error()
+	} else {
+		out["opened"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // agentJoinCmd fanout agent join <加入串>：写入后重启子机服务，等反向连上。

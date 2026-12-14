@@ -108,6 +108,10 @@ func (s *serverStore) revAdmit(h http.Header, ip string) (serverEntry, error) {
 	g, gerr := verifyRevGate(h, certFP(cert.Certificate[0]), time.Now(), s.rev.rc)
 	if gerr == nil {
 		if e, ok := s.byFP(g.FP); ok {
+			// 已登记的子机执行了加入命令（直连切反向、老子机升级）：令牌顺手作废，不留着 1 小时
+			if len(g.mac) > 0 {
+				s.consumeJoin(g)
+			}
 			if !e.Rev {
 				// 子机自己 join 过来（同一身份）：记成反向
 				e, _ = s.updateEntry(e.ID, func(x *serverEntry) error { x.Rev = true; return nil })
@@ -242,36 +246,115 @@ func masterURLCandidates(origin string) []string {
 	return out
 }
 
-// ---- 已直连的子机切到反向 / 关掉反向 ----
+// ---- 直连 ⇄ 反向 ----
 
+// isAgentOld 子机没有这个接口（v1.7.19 前的子机回 403「不支持」，更老的回 404）。
+func isAgentOld(err error) bool {
+	return err != nil && (errors.Is(err, errAgentOld) || strings.Contains(err.Error(), "不支持"))
+}
+
+// setRev on：经现有连接把主面板地址推给子机，子机开始反向拨号（同一配对身份，不用重新配对）。
+// 子机太老（没有 /api/agent/rev）时回 errAgentOld，调用方改给一条加入命令（顺带升级子机）。
+// off：切回直连，见 setDirect。
 func (s *serverStore) setRev(e serverEntry, urls []string, on bool) (serverEntry, error) {
-	if on {
-		var err error
-		if urls, err = cleanMasterURLs(urls); err != nil {
-			return e, err
-		}
-	} else {
-		if e.Host == "" || e.Port == 0 {
-			return e, errors.New("没有直连地址，不能关反向")
-		}
-		urls = []string{}
+	if !on {
+		return s.setDirect(e, "", 0)
+	}
+	urls, err := cleanMasterURLs(urls)
+	if err != nil {
+		return e, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout(e)+10*time.Second)
 	defer cancel()
-	err := s.agentJSON(ctx, e, http.MethodPost, "/api/agent/rev", map[string]any{"urls": urls}, nil)
-	if err != nil && (errors.Is(err, errAgentOld) || strings.Contains(err.Error(), "不支持")) {
+	err = s.agentJSON(ctx, e, http.MethodPost, "/api/agent/rev", map[string]any{"urls": urls}, nil)
+	if isAgentOld(err) {
 		return e, errAgentOld
 	}
-	if err != nil && on {
+	if err != nil {
 		return e, err
 	}
-	ne, uerr := s.updateEntry(e.ID, func(x *serverEntry) error { x.Rev = on; return nil })
-	if uerr != nil {
-		return e, uerr
+	return s.updateEntry(e.ID, func(x *serverEntry) error { x.Rev = true; return nil })
+}
+
+// agentDirectResp 子机 /api/agent/direct：直连端口与防火墙放行结果。
+type agentDirectResp struct {
+	Port    int    `json:"port"`
+	Opened  bool   `json:"opened"`
+	OpenErr string `json:"open_error,omitempty"`
+}
+
+// setDirect 切到直连：host / port 留空自动取（地址 = 反向连上来的来源 IP，端口 = 子机报的监听端口）。
+// 先让子机放行端口，再从主面板实测一次钉证书的 mTLS 握手，通了才让子机停掉反向、改记录；
+// 不通就原样保持反向并报原因（多半是云服务商安全组没放行）。
+func (s *serverStore) setDirect(e serverEntry, host string, port int) (serverEntry, error) {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" {
+		host = e.Host
 	}
-	if !on {
-		s.rev.drop(e.FP)
+	if host == "" {
+		host = s.rev.remote(e.FP)
 	}
+	if !validServerHost(host) {
+		if !e.Rev || !s.rev.connected(e.FP) {
+			return e, errors.New("没有直连地址")
+		}
+		return e, errors.New("地址无效")
+	}
+	if port < 0 || port > 65535 {
+		return e, errors.New("端口无效")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout(e)+directDialTimeout+20*time.Second)
+	defer cancel()
+	var dr agentDirectResp
+	derr := s.agentJSON(ctx, e, http.MethodPost, "/api/agent/direct", map[string]any{}, &dr)
+	old := isAgentOld(derr)
+	if derr != nil && !old {
+		return e, derr
+	}
+	if port == 0 {
+		port = dr.Port
+	}
+	if port == 0 {
+		port = e.Port
+	}
+	if port == 0 {
+		return e, errors.New("子机版本过旧，填端口")
+	}
+	s.mu.RLock()
+	for _, x := range s.list {
+		if x.ID != e.ID && strings.EqualFold(x.Host, host) && x.Port == port {
+			s.mu.RUnlock()
+			return e, fmt.Errorf("%s 已经是这个地址", x.Name)
+		}
+	}
+	s.mu.RUnlock()
+	cert, err := s.clientCert()
+	if err != nil {
+		return e, err
+	}
+	probe := e
+	probe.Host, probe.Port, probe.Rev = host, port, false
+	c, err := (&pathDialer{e: probe, cert: cert, via: &viaState{}}).dialOne(ctx, pathDirect)
+	if err != nil {
+		msg := "直连不通 " + probe.addr() + "：" + describeOneErr(err)
+		if dr.OpenErr != "" {
+			msg += "（子机放行端口失败：" + dr.OpenErr + "）"
+		}
+		return e, errors.New(msg)
+	}
+	_ = c.Close()
+	// 子机停掉反向拨号；推不过去就不改记录（不然子机还在拨，主面板又会把它记回反向）
+	if err := s.agentJSON(ctx, e, http.MethodPost, "/api/agent/rev", map[string]any{"urls": []string{}}, nil); err != nil && !isAgentOld(err) {
+		return e, errors.New("子机未停止反向：" + err.Error())
+	}
+	ne, err := s.updateEntry(e.ID, func(x *serverEntry) error {
+		x.Host, x.Port, x.Rev = host, port, false
+		return nil
+	})
+	if err != nil {
+		return e, err
+	}
+	s.rev.drop(e.FP)
 	return ne, nil
 }
 
@@ -323,11 +406,14 @@ func registerRevRoutes(mux *http.ServeMux, store *serverStore) {
 		}
 		c.ok(map[string]any{"cmd": joinCommand(join), "join": join, "expires": exp.Unix()})
 	}))
+	// 切换连接方式：{id, urls} 切到 / 更新反向；{id, off, host, port} 切到直连（host / port 可空 = 自动）。
 	mux.HandleFunc("/api/servers/rev", post(func(c *apiCtx) {
 		var b struct {
 			ID   string   `json:"id"`
 			URLs []string `json:"urls"`
 			Off  bool     `json:"off"`
+			Host string   `json:"host"`
+			Port int      `json:"port"`
 		}
 		if !c.decode(&b) {
 			return
@@ -337,10 +423,25 @@ func registerRevRoutes(mux *http.ServeMux, store *serverStore) {
 			c.fail(http.StatusOK, "VPS 不存在")
 			return
 		}
-		ne, err := store.setRev(e, b.URLs, !b.Off)
-		op := "开启反向连接"
+		var ne serverEntry
+		var err error
+		op := "切到反向连接"
 		if b.Off {
-			op = "关闭反向连接"
+			op = "切到直连"
+			ne, err = store.setDirect(e, b.Host, b.Port)
+		} else {
+			ne, err = store.setRev(e, b.URLs, true)
+		}
+		if !b.Off && errors.Is(err, errAgentOld) {
+			// 老子机没有切换接口：给一条加入命令，子机执行后升级并以同一身份反向连上
+			join, exp, jerr := store.newJoin(b.URLs)
+			recordOp(op+"（加入命令）", e.Name, jerr)
+			if jerr != nil {
+				c.fail(http.StatusOK, "%s", jerr.Error())
+				return
+			}
+			c.ok(map[string]any{"ok": true, "cmd": joinCommand(join), "expires": exp.Unix()})
+			return
 		}
 		recordOp(op, e.Name, err)
 		if err != nil {

@@ -706,7 +706,7 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="foot">
       <button id="seRepair">更新连接串</button>
-      <button id="seRev">反向</button>
+      <button id="seRev">连接方式</button>
       <span class="spacer"></span>
       <button data-close="srvedit">取消</button>
       <button class="primary" id="seSave">保存</button>
@@ -758,13 +758,34 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div id="sshList"></div>
-      <div class="hint" id="sshEmpty" hidden></div>
+      <div class="tpgrp"><h3>VPS</h3><div id="sshVps"></div></div>
+      <div class="tpgrp"><h3>SSH</h3><div id="sshList"></div>
+      <div class="hint" id="sshEmpty" hidden></div></div>
     </div>
     <div class="foot">
-      <button class="primary" id="sshAddOpen">添加 VPS</button>
+      <button class="primary" id="sshAddOpen">添加</button>
       <span class="spacer"></span>
       <button data-close="sshbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="termpick">
+  <div class="sheet">
+    <div class="head">
+      <h2>新终端</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="termpick" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="tpgrp"><h3>VPS</h3><div id="tpVps"></div></div>
+      <div class="tpgrp"><h3>SSH</h3><div id="tpSsh"></div></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="termpick">关闭</button>
     </div>
   </div>
 </div>
@@ -809,21 +830,31 @@ const indexTemplate = `<!DOCTYPE html>
 <div class="modal" id="srvrev">
   <div class="sheet">
     <div class="head">
-      <h2 id="srTitle">反向</h2>
+      <h2 id="srTitle">连接方式</h2>
       <span class="spacer"></span>
       <button class="icon" data-close="srvrev" title="关闭">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
     <div class="body">
-      <div id="srUrls"></div>
-      <div class="cmdrow"><input id="srCustom" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://域名:端口"><button id="srAdd">添加</button></div>
+      <div class="tabs" id="srTabs" style="border-bottom:0;padding:0 0 8px"><button id="srTabRev">反向</button><button id="srTabDirect">直连</button></div>
+      <div id="srRevPane">
+        <div id="srUrls"></div>
+        <div class="cmdrow"><input id="srCustom" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://域名:端口"><button id="srAdd">添加</button></div>
+        <div class="sec" id="srCmdWrap" hidden><h3>子机执行</h3>
+          <div class="cmdrow"><code class="mono" id="srCmd"></code><button data-copy-id="srCmd">复制</button></div>
+          <div class="dim" id="srCmdExp"></div>
+        </div>
+      </div>
+      <div id="srDirectPane" hidden>
+        <label class="field"><span>地址</span><input id="srHost" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="自动"></label>
+        <label class="field"><span>端口</span><input id="srPort" type="text" inputmode="numeric" autocomplete="off" placeholder="自动"></label>
+      </div>
     </div>
     <div class="foot">
-      <button class="danger" id="srOff">关闭反向</button>
       <span class="spacer"></span>
       <button data-close="srvrev">取消</button>
-      <button class="primary" id="srOn">开启</button>
+      <button class="primary" id="srGo">切换</button>
     </div>
   </div>
 </div>

@@ -229,6 +229,10 @@ func (a *agentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handleRevSet(w, r)
 		return
 	}
+	if ok && p == "/api/agent/direct" {
+		a.handleDirect(w, r)
+		return
+	}
 	if ok && p == "/api/agent/unpair" {
 		a.handleUnpair(w, r)
 		return

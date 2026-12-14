@@ -3828,3 +3828,144 @@ async function run(name, want, fn){
   assert(ctx.termTabs.length === 2 && !ctx.termTabs.some(s => s.name === '东京'), '接不回来的标签自动拿掉');
   ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
 }
+
+// ---- v1.7.23：新终端选择器（VPS + SSH 两组）、SSH 页也能开 VPS、藏在终端下的弹窗能再打开 ----
+{
+  responses['api/unlock'] = {ok: true, unlocked: true, left: 43200, ttl: 43200, passkey: false, totp: false};
+  ctx.unlockReset();
+  const socks = [];
+  class FakeWS3 {
+    constructor(url, protos) { this.url = url; this.protos = protos; this.readyState = 0; this.sent = []; socks.push(this); }
+    send(d) { this.sent.push(d); } close() { this.readyState = 3; }
+    open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+    msg(d) { if (this.onmessage) this.onmessage({data: d}); }
+  }
+  class FakeTerm3 {
+    constructor() { this.cols = 80; this.rows = 24; }
+    loadAddon() {} open() {} focus() {} blur() {} dispose() {} onResize() {}
+    write() {} reset() {} onData() {} refresh() {} attachCustomKeyEventHandler() {} hasSelection() { return false; }
+  }
+  const FA3 = {FitAddon: class { fit() {} proposeDimensions() { return {cols: 80, rows: 24}; } }};
+  Object.assign(ctx, {WebSocket: FakeWS3, Terminal: FakeTerm3, FitAddon: FA3, TextEncoder});
+  Object.assign(win, {Terminal: FakeTerm3, FitAddon: FA3});
+  ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
+
+  ctx.srvList = [
+    {id: 'local', name: '本机', online: true, info: {terminal: true}},
+    {id: 'ab12', name: '香港', online: true, info: {terminal: true}, rev: true, via: 'rev'},
+    {id: 'cd34', name: '东京', online: false, info: {terminal: true}},
+    {id: 'ef56', name: '大阪', online: true, info: {terminal: false}},
+  ];
+  ctx.sshHosts = [{id: 'h1', name: '备份机', host: '1.2.3.4', port: 22, user: 'root', auth: 'password', has_pass: true}];
+  const posts = [];
+  const f6 = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    const u = String(url);
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    if (body) posts.push([u, body]);
+    if (u.includes('api/term/ticket')) return {ok: true, status: 200, json: async () => ({ticket: 'TK-' + body.server, name: body.server})};
+    if (u.includes('api/ssh/ticket')) return {ok: true, status: 200, json: async () => ({ticket: 'TS-' + body.id, name: '备份机'})};
+    if (u.includes('api/unlock')) return {ok: true, status: 200, json: async () => responses['api/unlock']};
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+
+  // 先从 VPS 卡片开一个网页终端
+  await ctx.openTermAuth('ab12');
+  await flush(40);
+  assert(ctx.termTabs.length === 1 && ctx.termSess.server === 'ab12', 'VPS 卡片开了一个终端');
+  assert(el('#tvTabs').innerHTML.includes('data-termadd'), '标签条有「＋」');
+
+  // 「＋」：选择器里 VPS 与 SSH 两组都有
+  await ctx.openTermPick();
+  await flush(40);
+  assert(el('#termpick').classList.contains('open'), '「＋」打开新终端选择器');
+  const v = el('#tpVps').innerHTML, h = el('#tpSsh').innerHTML;
+  assert(v.includes('data-tpid="local"') && v.includes('data-tpid="ab12"') && v.includes('本机') && v.includes('香港'), 'VPS 组列出本机与子机');
+  assert(h.includes('data-tpk="ssh"') && h.includes('data-tpid="h1"') && h.includes('root@1.2.3.4:22'), 'SSH 组列出 SSH 机器');
+  assert(/data-tpnew="1" data-tpk="vps" data-tpid="cd34" disabled/.test(v) && v.includes('离线'), '离线的 VPS 不能点');
+  assert(/data-tpid="ef56" disabled/.test(v) && v.includes('终端未开'), '终端没开的 VPS 不能点');
+  assert(v.includes('已连 1') && /data-tpgo="1" data-tpk="vps" data-tpid="ab12"/.test(v) && v.includes('新开'), '已连着的那台：切回 + 新开');
+
+  // 选 VPS：同一台也新开一个会话
+  const n0 = socks.length;
+  ctx.termPickGo('vps', 'ab12', true);
+  await flush(40);
+  assert(!el('#termpick').classList.contains('open'), '选了就关选择器');
+  assert(ctx.termTabs.length === 2 && socks.length === n0 + 1 && ctx.termTabs.filter(s => s.server === 'ab12').length === 2, '同一台 VPS 再开一个独立会话');
+  // 选 SSH：再开一个 SSH 标签，前面的照旧
+  ctx.termPickGo('ssh', 'h1', true);
+  await flush(40);
+  assert(ctx.termTabs.length === 3 && ctx.termSess.mode === 'ssh' && ctx.termSess.hostID === 'h1', '选 SSH 机器开 SSH 标签');
+  // 选 VPS 本机
+  ctx.termPickGo('vps', 'local', true);
+  await flush(40);
+  assert(ctx.termTabs.length === 4 && ctx.termSess.server === 'local' && ctx.termSess.mode === 'term', '再选本机也能开');
+  // 切回
+  const first = ctx.termTabs[0];
+  ctx.termPickGo('vps', 'ab12', false);
+  assert(ctx.termSess === first && ctx.termTabs.length === 4, '「切回」不新开');
+
+  // 已结束的标签：VPS 卡片「终端」不切回死标签，而是新开
+  first.over = true;
+  const n1 = ctx.termTabs.length;
+  ctx.termTabs.filter(s => s.server === 'ab12').forEach(s => { s.over = true; });
+  await ctx.openTermAuth('ab12');
+  await flush(40);
+  assert(ctx.termTabs.length === n1 + 1 && ctx.termSess.server === 'ab12' && !ctx.termSess.over, '已断开的标签不算，点「终端」重新开');
+
+  // SSH 页：上面也有 VPS 组，点了直接开
+  ctx.renderSSHBox();
+  assert(el('#sshVps').innerHTML.includes('data-tpk="vps"') && el('#sshVps').innerHTML.includes('香港'), 'SSH 页也列出 VPS');
+  assert(el('#sshList').innerHTML.includes('data-sshconn="h1"'), 'SSH 页照旧列出 SSH 机器');
+
+  // 终端盖住的弹窗（underterm）再打开要显出来（之前点了没反应）
+  const sb = el('#sshbox');
+  sb.classList.add('open'); sb.classList.add('underterm');
+  ctx.openModal('sshbox');
+  assert(sb.classList.contains('open') && !sb.classList.contains('underterm'), '被终端盖住的弹窗再次打开会显出来');
+  sb.classList.remove('open');
+
+  ctx.termTabs.slice().forEach(s => ctx.termDropTab(s, false));
+
+  // ---- 连接方式：直连 ⇄ 反向 ----
+  ctx.srvList = [
+    {id: 'ab12', name: '香港', online: true, rev: true, host: '', port: 0},
+    {id: 'gh78', name: '首尔', online: true, rev: false, host: '9.9.9.9', port: 24999},
+  ];
+  responses['api/servers/join/urls'] = {urls: ['https://p.example.com']};
+  ctx.fetch = async (url, opts) => {
+    const u = String(url);
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    if (body) posts.push([u, body]);
+    if (u.includes('api/servers/join/urls')) return {ok: true, status: 200, json: async () => ({urls: ['https://p.example.com']})};
+    if (u.includes('api/servers/rev')) {
+      if (body.off) return {ok: true, status: 200, json: async () => ({ok: true, rev: false})};
+      if (body.id === 'gh78') return {ok: true, status: 200, json: async () => ({ok: true, cmd: "bash <(curl -fsSL x) --join 'fanout-join:abc'", expires: 1})};
+    }
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  ctx.openSrvRev('ab12');
+  assert(el('#srvrev').classList.contains('open') && el('#srTitle').textContent.includes('香港'), '打开连接方式');
+  assert(el('#srDirectPane').hidden === false && el('#srRevPane').hidden === true && el('#srGo').textContent === '切到直连', '反向的 VPS 默认停在直连');
+  posts.length = 0;
+  await ctx.srvRevGo(el('#srGo'));
+  const p1 = posts.find(p => p[0].includes('api/servers/rev'));
+  assert(p1 && p1[1].off === true && p1[1].host === '' && p1[1].port === 0 && p1[1].id === 'ab12', '反向切直连：地址端口留空 = 自动');
+  assert(!el('#srvrev').classList.contains('open'), '切好关窗');
+
+  ctx.openSrvRev('gh78');
+  await flush(40);
+  assert(el('#srRevPane').hidden === false && el('#srGo').textContent === '切到反向', '直连的 VPS 默认停在反向');
+  el('#srUrls').innerHTML = '';
+  const qsa = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = (sel) => sel === 'input[name="srvRevSet"]' ? [{checked: true, value: 'https://p.example.com'}] : [];
+  posts.length = 0;
+  await ctx.srvRevGo(el('#srGo'));
+  const p2 = posts.find(p => p[0].includes('api/servers/rev'));
+  assert(p2 && !p2[1].off && p2[1].urls[0] === 'https://p.example.com', '直连切反向推主面板地址');
+  assert(el('#srCmdWrap').hidden === false && el('#srCmd').textContent.includes('--join'), '老子机：显示加入命令');
+  ctx.document.querySelectorAll = qsa;
+  ctx.srvRevView('direct');
+  assert(el('#srGo').disabled === true && el('#srGo').textContent === '当前', '只有直连的点直连：当前');
+  ctx.fetch = f6;
+}
