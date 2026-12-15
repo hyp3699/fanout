@@ -2293,7 +2293,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   // 栏的内容与顺序（对齐 CloudSSH 默认）
   const bar = ctx.termBarHTML();
   const labels = [...bar.matchAll(/>([^<]*)<\/button>/g)].map(m => m[1]);
-  assert(labels.join(' ') === 'Esc Tab Ctrl Alt 复制 粘贴 收起键盘 ← ↑ ↓ → Home End PgUp PgDn / - _ | ~', '快捷键栏按 CloudSSH 默认顺序：' + labels.join(' '));
+  assert(labels.join(' ') === 'Esc Tab Ctrl Alt 复制 粘贴 常用命令 ← ↑ ↓ → Home End PgUp PgDn / - _ | ~', '快捷键栏按 CloudSSH 默认顺序：' + labels.join(' '));
   assert(!bar.includes('onclick') && !bar.includes('style='), '快捷键栏没有内联事件 / 样式（CSP）');
   const webGo = fs.readFileSync('web.go', 'utf8');
   assert(webGo.includes('id="termKeys"') && webGo.includes('id="termCopy"') && webGo.includes('id="tcText" readonly') && webGo.includes('id="termPaste"'), '终端页有快捷键栏、复制视图、粘贴框');
@@ -2347,8 +2347,46 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   ctx.termPress('ctrl'); term.dataFn('\x1b[I');
   assert(last() === '\x1b[I' && s.mod === 'ctrl', '焦点上报不吃掉 Ctrl');
   ctx.termPress('ctrl');
-  ctx.termPress('hide');
-  assert(term.blurred === 1, '收起键盘 = 让终端失焦');
+  // v1.7.25：「收起键盘」换成「常用命令」
+  {
+    const cm = el('#termCmds');
+    cm.hidden = true;
+    ctx.termPress('cmds');
+    assert(cm.hidden === false && term.blurred === 0, '常用命令：打开弹窗，不收键盘');
+    const items = ctx.termCmdItems(false);
+    const names = items.map(x => x[1]);
+    assert(['切换root', '系统更新', '查看CPU', '查看内存', '磁盘', '公网IP', 'sing-box状态', '清屏'].every(n => names.includes(n)) && items.length >= 10 && items.length <= 15, '内置常用命令：' + names.join(' '));
+    assert(!names.includes('发送加入命令'), '普通终端没有「发送加入命令」');
+    const upd = items.find(x => x[1] === '系统更新')[2];
+    assert(['apt-get', 'dnf', 'yum', 'apk', 'pacman', 'id -u'].every(k => upd.includes(k)) && !/[\r\n]/.test(upd), '系统更新识别各发行版、非 root 才 sudo、一行');
+    assert(el('#tcmList').innerHTML.includes('data-tcm="b:root"') && !el('#tcmList').innerHTML.includes('onclick'), '弹窗列表渲染（无内联事件）');
+    ctx.termPress('alt');
+    const n1 = ws.sent.length;
+    ctx.termCmdTap('b:mem');
+    assert(ws.sent.length === n1 + 1 && last() === 'free -h\r' && s.mod === null && cm.hidden === true, '点命令：整条 + 回车发出去，Alt 锁定不套上，弹窗收起');
+    ctx.termPress('cmds');
+    ctx.termPress('cmds');
+    assert(cm.hidden === true, '再点常用命令收起');
+    // 自己加：存面板，执行
+    responses['api/term/cmds'] = {hide: ['cpu'], cmds: [{name: '看负载', cmd: 'uptime'}]};
+    ctx.termPress('cmds');
+    el('#tcmName').value = '看负载'; el('#tcmCmd').value = 'uptime\n';
+    assert(ctx.termCmdAdd() === true, '添加自定义命令');
+    await flush(5);
+    const it2 = ctx.termCmdItems(false);
+    assert(it2.some(x => x[0] === 'c:0' && x[1] === '看负载' && x[2] === 'uptime') && !it2.some(x => x[0] === 'b:cpu'), '自定义命令出现，隐藏的内置不显示');
+    assert(ctx.termCmdItems(true).some(x => x[0] === 'b:cpu' && x[3] === true), '编辑模式里能看到已隐藏的内置');
+    ctx.termCmdTap('c:0');
+    assert(last() === 'uptime\r', '执行自定义命令');
+    ctx.termPress('cmds');
+    el('#tcmEdit').onclick();
+    responses['api/term/cmds'] = {hide: ['cpu'], cmds: []};
+    ctx.termCmdTap('c:0');
+    await flush(5);
+    assert(!ctx.termCmdItems(false).some(x => x[0] === 'c:0'), '编辑模式点 ✕ 删除自定义命令');
+    ctx.termCmdsClose();
+    delete responses['api/term/cmds'];
+  }
 
   // 复制：有选区直接复制（clipboard 接口可用）
   const realNav = ctx.navigator;
@@ -2690,9 +2728,10 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   ctx.termPasteCancel();
   assert(el('#termPaste').hidden === true && term.focused === f1 + 1, '粘贴框取消：焦点回终端');
   ctx.navigator = realNav;
-  const b2 = term.blurred;
-  tap('hide');
-  assert(term.blurred === b2 + 1, '收起键盘：让终端失焦');
+  el('#termCmds').hidden = true;
+  tap('cmds');
+  assert(el('#termCmds').hidden === false, '常用命令键打开弹窗');
+  ctx.termCmdsClose();
 
   // 键盘弹起 / 收起都能用
   win.visualViewport = {height: 420, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {}};
@@ -3484,7 +3523,7 @@ async function run(name, want, fn){
   assert(webGo21.includes('id="unlockbox"') && webGo21.includes('id="unlockPkGo"') && webGo21.includes('id="unlockGo"')
     && webGo21.includes('id="unlockPwSwap"') && webGo21.includes('id="unlockPkSwap"'), '验证弹窗：通行密钥主按钮 + 改用密码 / 改用通行密钥');
   assert(webGo21.includes('id="sshbox"') && webGo21.includes('id="sshedit"') && webGo21.includes('id="srvSshOpen"'), 'VPS 弹窗底部有 SSH 入口，带机器列表与编辑弹窗');
-  assert(webGo21.includes('id="tvJoin"') && webGo21.includes('id="tvMode"'), '终端顶栏有「发送加入命令」与 SSH 标记');
+  assert(!webGo21.includes('id="tvJoin"') && webGo21.includes('id="tvMode"') && webGo21.includes('id="termCmds"'), '终端顶栏有 SSH 标记；「发送加入命令」移进常用命令（v1.7.25）');
   assert(webGo21.includes('{{JS9}}') && webGo21.includes('{{JS10}}'), '验证锁与 SSH 脚本内联进页面');
   // 手机上验证窗居中、不铺满
   assert(adminCss.includes('#unlockbox.modal{padding:20px') && adminCss.includes('#unlockbox .sheet{height:auto'), '验证窗在手机端居中小框');
@@ -3668,7 +3707,7 @@ async function run(name, want, fn){
   assert(socks2.length === 1 && socks2[0].protos[0] === 'fanout-ssh' && socks2[0].protos[1] === 't.TK9', 'SSH 用 fanout-ssh 子协议带票据');
   assert(String(socks2[0].url).includes('api/ssh/ws'), 'SSH 连 api/ssh/ws');
   assert(ctx.termSess && ctx.termSess.mode === 'ssh', '终端以 SSH 模式打开');
-  assert(el('#tvMode').hidden === false && el('#tvJoin').hidden === false, 'SSH 模式：顶栏显示 SSH 标记与「发送加入命令」');
+  assert(el('#tvMode').hidden === false && ctx.termCmdItems(false).some(x => x[0] === 'join'), 'SSH 模式：顶栏显示 SSH 标记，常用命令里有「发送加入命令」');
   assert(el('#tvFiles').hidden === false, 'SSH 模式也有「文件」（v1.7.22：走 SSH 那台机器的 SFTP）');
   assert(el('#tvName').textContent === '备份机', '标题是机器名');
   assert(el('#tvTabs').innerHTML.includes('data-termtab=') && el('#tvTabs').innerHTML.includes('备份机'), '标签条上出现这台机器');
@@ -3684,7 +3723,7 @@ async function run(name, want, fn){
   };
   socks2[0].open();
   clearToast();
-  await ctx.termSendJoin();
+  await ctx.termCmdTap('join'); // v1.7.25：从常用命令里点
   await flush(10);
   assert(joinReq && joinReq.urls[0] === 'https://p.example.com:2053', '用当前访问地址生成加入命令');
   const sentAll = socks2[0].sent.map(x => (typeof x === 'string' ? x : new TextDecoder().decode(x))).join('');
@@ -3695,7 +3734,7 @@ async function run(name, want, fn){
   ctx.termTarget = 'local';
   await ctx.openTerm('tkz', '本机');
   await flush(5);
-  assert(el('#tvJoin').hidden === true && el('#tvFiles').hidden === false && el('#tvMode').hidden === true, '普通终端：没有发送加入命令，有文件按钮');
+  assert(!ctx.termCmdItems(false).some(x => x[0] === 'join') && el('#tvFiles').hidden === false && el('#tvMode').hidden === true, '普通终端：没有发送加入命令，有文件按钮');
   ctx.termClose();
   ctx.fetch = f4;
 }
@@ -3788,7 +3827,7 @@ async function run(name, want, fn){
   await flush(5);
   const sP = ctx.termSess;
   assert(termTicketReq && termTicketReq.server === 'ab12' && sP.mode === 'term' && ctx.termTabs.length === 3, '网页终端也作为一个标签接进来');
-  assert(el('#tvJoin').hidden === true && el('#tvMode').hidden === true && el('#tvFiles').hidden === false, '普通终端：没有 SSH 标记、有文件');
+  assert(!ctx.termCmdItems(false).some(x => x[0] === 'join') && el('#tvMode').hidden === true && el('#tvFiles').hidden === false, '普通终端：没有 SSH 标记、有文件');
   ctx.fmOpen();
   assert(ctx.fmURL('list', {path: '/root'}) === 'api/term/files/list?server=ab12&path=%2Froot', '普通终端仍走面板 / 子机文件接口');
   // 同一台再点一次「终端」：接回那个标签，不重开
@@ -3798,7 +3837,7 @@ async function run(name, want, fn){
 
   // 切到 SSH 标签：顶栏换成 SSH 的按钮
   ctx.termActivate(sA, false);
-  assert(el('#tvJoin').hidden === false && el('#tvMode').hidden === false, '切回 SSH：发送加入命令又出来');
+  assert(ctx.termCmdItems(false).some(x => x[0] === 'join') && el('#tvMode').hidden === false, '切回 SSH：发送加入命令又出来');
 
   // 关闭当前这一个：只关它，别的照旧
   const before = socks.length;

@@ -345,3 +345,23 @@ button.wide{width:100%;justify-content:center;padding:9px}
 .tprow .tpn small{font-size:11px;color:var(--dim)}
 .tprow .badge{flex:0 0 auto}
 .tprow button{flex:0 0 auto;min-height:32px}
+/* v1.7.25：终端「常用命令」弹窗，贴在快捷键栏上方（键盘弹起时栏在键盘上方，弹窗跟着） */
+.termcmds{position:absolute;right:6px;bottom:45px;z-index:3;width:min(340px,calc(100% - 12px));max-height:min(62%,440px);display:flex;flex-direction:column;
+  background:#161a21;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.55);overflow:hidden}
+.termcmds[hidden]{display:none}
+.tcm-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:6px}
+.tcm-list button,.tcm-bar button,.tcm-add button{touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.tcm-list button{min-width:0;height:34px;padding:0 8px;text-align:left;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tcm-list button.own{border-color:#34506e}
+.tcm-list button.join{grid-column:1/-1;color:var(--accent,#4ea1ff)}
+.tcm-list button.off{opacity:.4;text-decoration:line-through}
+.tcm-add{display:flex;gap:5px;padding:6px;border-top:1px solid var(--line)}
+.tcm-add[hidden]{display:none}
+.tcm-add input{min-width:0;margin:0;font-size:16px;padding:5px 7px}
+.tcm-add #tcmName{flex:0 0 30%}
+.tcm-add #tcmCmd{flex:1 1 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.tcm-add button{flex:0 0 auto}
+.tcm-bar{display:flex;align-items:center;gap:6px;padding:5px 6px;border-top:1px solid var(--line);background:#12151a}
+.tcm-bar .spacer{flex:1}
+.tcm-bar button{height:30px;padding:0 12px;font-size:12px}
+.tcm-bar button.on{color:#0b0e12;background:var(--accent,#4ea1ff);border-color:var(--accent,#4ea1ff)}

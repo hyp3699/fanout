@@ -1522,7 +1522,6 @@ const indexTemplate = `<!DOCTYPE html>
     <span class="dim badge acc" id="tvMode" hidden>SSH</span>
     <span class="dim" id="tvState"></span>
     <span class="spacer"></span>
-    <button id="tvJoin" hidden>发送加入命令</button>
     <button id="tvFiles">文件</button>
     <button class="icon" id="tvMin" title="收起（会话都留着）">
       <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
@@ -1534,6 +1533,11 @@ const indexTemplate = `<!DOCTYPE html>
   <div class="termtabs" id="tvTabs" hidden></div>
   <div class="termbox" id="termBox"></div>
   <div class="termkeys" id="termKeys"></div>
+  <div class="termcmds" id="termCmds" hidden>
+    <div class="tcm-list" id="tcmList"></div>
+    <div class="tcm-add" id="tcmAdd" hidden><input id="tcmName" maxlength="24" placeholder="名称" autocomplete="off"><input id="tcmCmd" placeholder="命令" spellcheck="false" autocomplete="off" autocapitalize="off"><button class="primary" id="tcmSave">添加</button></div>
+    <div class="tcm-bar"><button id="tcmEdit">编辑</button><span class="spacer"></span><button id="tcmNew">＋</button></div>
+  </div>
   <div class="termsheet" id="termCopy" hidden>
     <div class="termsheet-bar"><button class="primary" id="tcAll">全部复制</button><button id="tcSel">复制选中</button><span class="spacer"></span><button id="tcClose">关闭</button></div>
     <textarea id="tcText" readonly spellcheck="false" autocomplete="off"></textarea>

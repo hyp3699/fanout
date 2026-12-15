@@ -210,6 +210,7 @@ func registerTermRoutes(mux *http.ServeMux, h *termHub) {
 	mux.HandleFunc("/api/term/ticket", h.handleTicket)
 	mux.HandleFunc("/api/term/ws", h.handleWS)
 	mux.HandleFunc("/api/term/files/", h.handleFiles)
+	mux.HandleFunc("/api/term/cmds", h.handleCmds)
 }
 
 func (h *termHub) handleLocal(w http.ResponseWriter, r *http.Request) {

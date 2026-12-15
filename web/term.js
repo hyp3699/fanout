@@ -272,10 +272,9 @@ function termTitle(s){
   if(n) n.textContent = (s && s.name) || '';
   const m = $('#tvMode');
   if(m) m.hidden = !s || s.mode !== 'ssh';
-  const j = $('#tvJoin');
-  if(j) j.hidden = !s || s.mode !== 'ssh';
   const st = $('#tvState');
   if(st) st.textContent = (s && s.state) || '';
+  if(termCmdsOpen()) termCmdsRender(); // 「发送加入命令」只在 SSH 标签里有
 }
 
 function termDrop(ws){
@@ -425,6 +424,7 @@ function termKill(s){
 
 // 顶栏「关闭」：只关当前这一个标签，接着切到旁边的
 function termCloseTab(s){
+  termCmdsClose();
   if(s) termDropTab(s, true);
 }
 
@@ -489,6 +489,7 @@ function termViewHide(){
 
 // 收起终端回到面板：会话都留着，右下角浮出「终端」按钮点回来
 function termCollapse(){
+  termCmdsClose();
   if(!termTabs.length) return termClose();
   termViewHide();
 }
@@ -653,7 +654,7 @@ async function termResumeSaved(){
    Ctrl / Alt 是一次性锁定：按一下亮起，作用于下一个键（含软键盘输入），用完熄灭。 */
 var TERM_BAR = [
   ['escape', 'k', 'Esc'], ['tab', 'k', 'Tab'], ['ctrl', 'm', 'Ctrl'], ['alt', 'm', 'Alt'],
-  ['copy', 'a', '复制'], ['paste', 'a', '粘贴'], ['hide', 'a', '收起键盘'],
+  ['copy', 'a', '复制'], ['paste', 'a', '粘贴'], ['cmds', 'a', '常用命令'],
   ['left', 'k', '←'], ['up', 'k', '↑'], ['down', 'k', '↓'], ['right', 'k', '→'],
   ['home', 'k', 'Home'], ['end', 'k', 'End'], ['pgup', 'k', 'PgUp'], ['pgdn', 'k', 'PgDn'],
   ['/', 't', '/'], ['-', 't', '-'], ['_', 't', '_'], ['|', 't', '|'], ['~', 't', '~'],
@@ -855,7 +856,7 @@ function termPress(k){
   if(b[1] === 'a'){
     if(k === 'copy') return termCopyAction();
     if(k === 'paste') return termPaste();
-    if(k === 'hide') return termHideKbd();
+    if(k === 'cmds') return termCmdsToggle();
     return;
   }
   if(b[1] === 'k'){
@@ -873,6 +874,211 @@ function termHideKbd(){
     if(a && a.blur && a !== document.body) a.blur();
   }catch(e){}
 }
+
+/* ---- 常用命令（v1.7.25，替换原「收起键盘」）----
+   点一条就写进当前终端并回车执行；自己加的命令 / 隐藏的内置命令存在面板（api/term/cmds），换设备一样。
+   SSH 标签里顶上多一条「发送加入命令」（原顶栏按钮）。不碰上面的按键 / 输入管线：执行走 termSendInput。 */
+var TERM_SUDO = '$( [ "$(id -u)" = 0 ] || echo sudo )';
+var TERM_CMDS = [
+  ['root', '切换root', 'sudo -i'],
+  ['update', '系统更新', '( S=' + TERM_SUDO + '; if command -v apt-get >/dev/null 2>&1; then $S apt-get update && $S env DEBIAN_FRONTEND=noninteractive apt-get -y upgrade; ' +
+    'elif command -v dnf >/dev/null 2>&1; then $S dnf -y upgrade; elif command -v yum >/dev/null 2>&1; then $S yum -y update; ' +
+    'elif command -v apk >/dev/null 2>&1; then $S apk update && $S apk upgrade; elif command -v pacman >/dev/null 2>&1; then $S pacman -Syu --noconfirm; ' +
+    'else echo "未识别的包管理器"; fi )'],
+  ['sys', '系统信息', 'uname -a; head -4 /etc/os-release 2>/dev/null; uptime'],
+  ['cpu', '查看CPU', "lscpu 2>/dev/null | grep -E '^(Model name|CPU\\(s\\)|Thread|Core|Socket|CPU max MHz)'; top -bn1 | head -15"],
+  ['mem', '查看内存', 'free -h'],
+  ['disk', '磁盘', 'df -h'],
+  ['top', '进程', 'command -v htop >/dev/null 2>&1 && htop || top'],
+  ['ports', '监听端口', 'ss -tunlp 2>/dev/null || netstat -tunlp'],
+  ['ip', '公网IP', 'curl -s4m5 ip.sb; curl -s6m5 ip.sb'],
+  ['sb', '运行脚本', 'sb'],
+  ['sbst', 'sing-box状态', 'systemctl status sing-box --no-pager'],
+  ['sbre', '重启sing-box', TERM_SUDO + ' systemctl restart sing-box && systemctl status sing-box --no-pager | head -5'],
+  ['log', '系统日志', 'journalctl -n 50 --no-pager'],
+  ['clear', '清屏', 'clear'],
+];
+var TERM_CMDS_LS = 'fanout.termcmds';
+var termCmdsData = null;
+var termCmdsEditing = false;
+
+function termCmdsOpen(){
+  const c = $('#termCmds');
+  return !!(c && !c.hidden);
+}
+
+function termCmdsNorm(d){
+  return {hide: Array.isArray(d && d.hide) ? d.hide.filter(x => typeof x === 'string') : [],
+    cmds: Array.isArray(d && d.cmds) ? d.cmds.filter(x => x && typeof x.cmd === 'string' && x.cmd).map(x => ({name: String(x.name || x.cmd), cmd: x.cmd})) : []};
+}
+
+function termCmdsLS(){
+  try{ return typeof localStorage !== 'undefined' ? localStorage : null; }catch(e){ return null; }
+}
+
+function termCmdsCache(d){
+  const st = termCmdsLS();
+  try{ if(st) st.setItem(TERM_CMDS_LS, JSON.stringify(d)); }catch(e){}
+}
+
+// 先用本地缓存马上画，再拿面板上的
+async function termCmdsLoad(){
+  if(!termCmdsData){
+    const st = termCmdsLS();
+    let c = null;
+    try{ c = st ? JSON.parse(st.getItem(TERM_CMDS_LS) || 'null') : null; }catch(e){}
+    termCmdsData = termCmdsNorm(c);
+  }
+  try{
+    const r = await fetch('api/term/cmds', {credentials: 'same-origin'});
+    const d = await r.json().catch(() => null);
+    if(r.ok && d && !d.error && (Array.isArray(d.cmds) || Array.isArray(d.hide))){
+      termCmdsData = termCmdsNorm(d);
+      termCmdsCache(termCmdsData);
+      if(termCmdsOpen()) termCmdsRender();
+    }
+  }catch(e){}
+}
+
+async function termCmdsSave(){
+  const d = termCmdsData;
+  termCmdsCache(d);
+  termCmdsRender();
+  const r = await postJSON('/api/term/cmds', d, 'local');
+  if(r && r.need_unlock){ if(typeof unlockReset === 'function') unlockReset(); if(typeof requireUnlock === 'function' && await requireUnlock()) return termCmdsSave(); }
+  if(!r || r.error){ toast((r && r.error) || '保存失败', true); return termCmdsLoad(); }
+  termCmdsData = termCmdsNorm(r);
+  termCmdsCache(termCmdsData);
+  termCmdsRender();
+}
+
+// 当前要显示的条目：[key, 名称, 命令, 是否已隐藏]
+function termCmdItems(edit){
+  const s = termSess, d = termCmdsData || {hide: [], cmds: []};
+  const out = [];
+  if(!edit && s && s.mode === 'ssh') out.push(['join', '发送加入命令', '', false]);
+  TERM_CMDS.forEach(b => {
+    const hid = d.hide.indexOf(b[0]) >= 0;
+    if(edit || !hid) out.push(['b:' + b[0], b[1], b[2], hid]);
+  });
+  d.cmds.forEach((c, i) => out.push(['c:' + i, c.name, c.cmd, false]));
+  return out;
+}
+
+function termCmdsRender(){
+  const l = $('#tcmList');
+  if(!l) return;
+  const ed = termCmdsEditing;
+  l.innerHTML = termCmdItems(ed).map(it => {
+    const cls = [it[0] === 'join' ? 'join' : '', it[0][0] === 'c' ? 'own' : '', it[3] ? 'off' : ''].filter(Boolean).join(' ');
+    const lab = ed && it[0][0] === 'c' ? '✕ ' + it[1] : it[1];
+    return '<button type="button" data-tcm="' + esc(it[0]) + '"' + (cls ? ' class="' + cls + '"' : '') +
+      ' title="' + esc(it[2] || it[1]) + '">' + esc(lab) + '</button>';
+  }).join('');
+  const e = $('#tcmEdit');
+  if(e){ e.textContent = ed ? '完成' : '编辑'; e.classList.toggle('on', ed); }
+}
+
+function termCmdsPlace(){
+  const c = $('#termCmds'), k = $('#termKeys');
+  if(c && c.style) c.style.bottom = ((k && k.offsetHeight) || 45) + 'px';
+}
+
+function termCmdsToggle(){
+  if(termCmdsOpen()) return termCmdsClose(true);
+  const c = $('#termCmds');
+  if(!c || !termSess) return;
+  termCmdsEditing = false;
+  const a = $('#tcmAdd');
+  if(a) a.hidden = true;
+  if(!termCmdsData) termCmdsData = termCmdsNorm(null);
+  termCmdsRender();
+  termCmdsPlace();
+  c.hidden = false;
+  termCmdsLoad();
+}
+
+function termCmdsClose(focus){
+  const c = $('#termCmds');
+  if(!c || c.hidden) return;
+  c.hidden = true;
+  termCmdsEditing = false;
+  if(focus && termSess) try{ termSess.term.focus(); }catch(e){}
+}
+
+// 写进终端执行：锁定的 Ctrl / Alt 先清掉，整条 + 回车走和键盘同一条管线，焦点回终端
+function termCmdRun(cmd){
+  const s = termSess;
+  termCmdsClose();
+  if(!s || !cmd) return false;
+  if(!s.ws || s.ws.readyState !== 1){ toast('终端没连上', true); return false; }
+  termSetMod(s, null);
+  return termSendInput(s, cmd + '\r');
+}
+
+function termCmdTap(key){
+  const d = termCmdsData || (termCmdsData = termCmdsNorm(null));
+  if(key === 'join'){ termCmdsClose(); return termSendJoin(); }
+  const own = key.indexOf('c:') === 0;
+  const id = key.slice(2);
+  if(termCmdsEditing){
+    if(own){ d.cmds.splice(+id, 1); }
+    else{
+      const i = d.hide.indexOf(id);
+      if(i >= 0) d.hide.splice(i, 1); else d.hide.push(id);
+    }
+    return termCmdsSave();
+  }
+  if(own){ const c = d.cmds[+id]; return termCmdRun(c && c.cmd); }
+  const b = TERM_CMDS.find(x => x[0] === id);
+  return termCmdRun(b && b[2]);
+}
+
+function termCmdAdd(){
+  const n = $('#tcmName'), c = $('#tcmCmd');
+  const cmd = String((c && c.value) || '').replace(/[\r\n]+/g, ' ').trim();
+  if(!cmd){ try{ c.focus(); }catch(e){} return false; }
+  const name = String((n && n.value) || '').trim() || cmd.slice(0, 24);
+  const d = termCmdsData || (termCmdsData = termCmdsNorm(null));
+  d.cmds.push({name: name.slice(0, 24), cmd});
+  if(n) n.value = '';
+  if(c) c.value = '';
+  const a = $('#tcmAdd');
+  if(a) a.hidden = true;
+  termCmdsSave();
+  return true;
+}
+
+function termCmdsInit(){
+  const c = $('#termCmds');
+  if(!c || c.__tcm) return;
+  c.__tcm = true;
+  // 点弹窗里的按钮不抢焦点（软键盘保持弹起）；输入框照常拿焦点
+  const keep = e => { const t = e.target; if(!(t && t.closest && t.closest('input'))) e.preventDefault(); };
+  if(c.addEventListener){ c.addEventListener('pointerdown', keep); c.addEventListener('mousedown', keep); }
+  const ed = $('#tcmEdit');
+  if(ed) ed.onclick = () => { termCmdsEditing = !termCmdsEditing; termCmdsRender(); };
+  const nw = $('#tcmNew');
+  if(nw) nw.onclick = () => {
+    const a = $('#tcmAdd');
+    if(!a) return;
+    a.hidden = !a.hidden;
+    if(!a.hidden) setTimeout(() => { try{ $('#tcmName').focus(); }catch(e){} }, 0);
+  };
+  const sv = $('#tcmSave');
+  if(sv) sv.onclick = termCmdAdd;
+  const ci = $('#tcmCmd');
+  if(ci && ci.addEventListener) ci.addEventListener('keydown', e => { if(e.key === 'Enter' && !e.isComposing){ e.preventDefault(); termCmdAdd(); } });
+}
+
+if(typeof document !== 'undefined') document.addEventListener('click', e => {
+  const t = e.target && e.target.closest ? e.target : null;
+  if(!t) return;
+  const b = t.closest('[data-tcm]');
+  if(b) return termCmdTap(b.dataset.tcm);
+  // 点弹窗外面（终端 / 别的键）就收起
+  if(termCmdsOpen() && !t.closest('#termCmds') && !t.closest('[data-tk="cmds"]')) termCmdsClose();
+});
 
 /* ---- 复制 ----
    面板多半是 http://IP 打开的，navigator.clipboard 不存在，所以一定要有 execCommand 兜底。 */
@@ -1126,8 +1332,7 @@ function initTerm(){
   if(m) m.onclick = termCollapse;                   // 收起：会话都留着，回面板
   const fl = $('#termFloat');
   if(fl) fl.onclick = termReopen;
-  const j = $('#tvJoin');
-  if(j) j.onclick = termSendJoin;
+  termCmdsInit();
   const keys = $('#termKeys');
   if(keys) keys.innerHTML = termBarHTML();
   [['#tcAll', termCopyAll], ['#tcSel', termCopyPicked], ['#tcClose', termCloseCopy],
