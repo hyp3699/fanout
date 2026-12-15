@@ -2,6 +2,7 @@
 // 运行：node web/test_ui.mjs
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { spawnSync } from 'node:child_process';
 
 class El {
   constructor(id = '') {
@@ -2385,6 +2386,53 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
     await flush(5);
     assert(!ctx.termCmdItems(false).some(x => x[0] === 'c:0'), '编辑模式点 ✕ 删除自定义命令');
     ctx.termCmdsClose();
+    // v1.7.26：「更新脚本」在「系统更新」正上方，一条命令更新全部；地址可在编辑里改（存面板 sb_url）
+    {
+      const nm = ctx.termCmdItems(false).map(x => x[1]);
+      assert(nm.indexOf('更新脚本') >= 0 && nm.indexOf('更新脚本') === nm.indexOf('系统更新') - 1, '更新脚本紧挨在系统更新上面：' + nm.join(' '));
+      const sbc = ctx.termCmdItems(false).find(x => x[0] === 'b:sbup')[2];
+      assert(sbc.includes("U='" + ctx.TERM_SB_URL + "'") && sbc.includes('update-all --url "$U"') && sbc.includes('grep -q sb_update_all /etc/sing-box/sb.sh') &&
+        sbc.includes('curl -fsSL "$U" -o "$F"') && sbc.includes('grep -q sb_update_all "$F"') && sbc.includes('FANOUT_TERM_UNIT="$FANOUT_TERM_UNIT"') && sbc.includes('id -u') && !/[\r\n]/.test(sbc),
+        '更新脚本：本机 sb 认得 update-all 就用，否则从地址下载再跑；带上终端标记、非 root 才 sudo、一行');
+      assert(spawnSync('bash', ['-n', '-c', sbc]).status === 0, '更新脚本命令 bash -n 通过');
+      ctx.termPress('cmds');
+      ctx.termCmdTap('b:sbup');
+      assert(last() === sbc + '\r' && el('#termCmds').hidden === true, '点更新脚本：命令 + 回车发出去');
+      ctx.termPress('cmds');
+      el('#tcmEdit').onclick();
+      assert(el('#tcmList').innerHTML.includes('更新脚本 ✎'), '编辑模式里更新脚本带 ✎');
+      const n2 = ws.sent.length;
+      ctx.termCmdTap('b:sbup');
+      assert(el('#tcmUrl').hidden === false && el('#tcmUrlIn').value === '' && ws.sent.length === n2, '编辑里点更新脚本：打开地址框（空 = 默认），不执行');
+      clearToast();
+      el('#tcmUrlIn').value = "https://x.com/a.sh; rm -rf /";
+      assert(ctx.termSbUrlSave() === false && el('#toast').textContent.includes('https://') && el('#tcmUrl').hidden === false, '坏地址拒绝');
+      for (const b of ["https://x.com/a'b", 'http://x.com/a', 'https://x.com/$(id)', 'https://x.com/a b', 'https://x.com/`id`']) assert(!ctx.termSbUrlOK(b), '前端拒绝 ' + b);
+      const myu = 'https://example.com/fork/jiao/sing-box-08.sh';
+      el('#tcmUrlIn').value = ' ' + myu + ' ';
+      responses['api/term/cmds'] = {hide: ['cpu'], cmds: [], sb_url: myu};
+      assert(ctx.termSbUrlSave() === true && el('#tcmUrl').hidden === true, '好地址保存');
+      await flush(40);
+      assert(ctx.termCmdsData.sb_url === myu && JSON.parse(localStorage.getItem('fanout.termcmds')).sb_url === myu, '地址存进面板与本地缓存');
+      const sb2 = ctx.termCmdItems(false).find(x => x[0] === 'b:sbup')[2];
+      assert(sb2.includes("U='" + myu + "'") && !sb2.includes(ctx.TERM_SB_URL), '命令改用自定义地址（下载与 --url 同一个）');
+      ctx.termCmdTap('b:sbup');
+      assert(el('#tcmUrlIn').value === myu, '再打开显示当前地址');
+      responses['api/term/cmds'] = {hide: ['cpu', 'sbup'], cmds: [], sb_url: myu};
+      ctx.termSbUrlHide();
+      await flush(40);
+      assert(!ctx.termCmdItems(false).some(x => x[0] === 'b:sbup') && ctx.termCmdItems(true).some(x => x[0] === 'b:sbup' && x[3] === true), '地址框里可隐藏更新脚本');
+      // 恢复默认：清空保存
+      ctx.termCmdTap('b:sbup');
+      el('#tcmUrlIn').value = '';
+      responses['api/term/cmds'] = {hide: ['cpu'], cmds: [], sb_url: ''};
+      ctx.termSbUrlSave();
+      await flush(40);
+      assert(ctx.termCmdsData.sb_url === '' && ctx.termCmdItems(false).find(x => x[0] === 'b:sbup')[2] === sbc, '清空 = 默认地址');
+      // 面板返回坏地址（手改文件）也不进命令
+      assert(ctx.termCmdsNorm({hide: [], cmds: [], sb_url: "https://x.com/';id;'"}).sb_url === '', '坏地址不进命令');
+      ctx.termCmdsClose();
+    }
     delete responses['api/term/cmds'];
   }
 

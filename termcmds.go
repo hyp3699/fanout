@@ -1,13 +1,15 @@
 package main
 
 // 网页终端快捷键栏的「常用命令」（v1.7.25）：自己加的命令和隐藏的内置命令存在面板工作目录，
-// 换设备也一样。内置命令在前端（web/term.js TERM_CMDS），这里只存 {hide, cmds}。
+// 换设备也一样。内置命令在前端（web/term.js TERM_CMDS），这里只存 {hide, cmds, sb_url}。
+// v1.7.26：sb_url 是「更新脚本」用的脚本下载地址，空 = 默认（kknnuonmkk）。
 
 import (
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -20,7 +22,12 @@ const (
 	termCmdTextMax  = 2000 // 字节
 	termCmdHideMax  = 60
 	termCmdHideIDLn = 32
+	termSbURLMax    = 500
 )
+
+// 只收一行 https 地址，不含空白、引号、$ ; & | < > ( ) ` \ 等 shell 字符（命令里会再单引号包一层）。
+// 与脚本 sb_url_valid、前端 TERM_SB_URL_RE 同一条规则。
+var termSbURLRe = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%/+=,@:-]*)?(\?[A-Za-z0-9._~%/+=,@:-]*)?$`)
 
 type termCmd struct {
 	Name string `json:"name"`
@@ -28,8 +35,9 @@ type termCmd struct {
 }
 
 type termCmdStore struct {
-	Hide []string  `json:"hide"`
-	Cmds []termCmd `json:"cmds"`
+	Hide  []string  `json:"hide"`
+	Cmds  []termCmd `json:"cmds"`
+	SbURL string    `json:"sb_url"`
 }
 
 var termCmdsMu sync.Mutex
@@ -102,6 +110,11 @@ func cleanTermCmds(in termCmdStore) (termCmdStore, error) {
 		}
 		out.Cmds = append(out.Cmds, termCmd{Name: n, Cmd: x})
 	}
+	u := strings.TrimSpace(in.SbURL)
+	if u != "" && (len(u) > termSbURLMax || !termSbURLRe.MatchString(u)) {
+		return out, errors.New("脚本地址只能是一行 https:// 地址，不能含空格、引号或 ; & | $ 等字符")
+	}
+	out.SbURL = u
 	return out, nil
 }
 
@@ -112,7 +125,7 @@ func saveTermCmds(workDir string, st termCmdStore) error {
 	return writeJSONFileAtomic(termCmdsPath(workDir), st)
 }
 
-// GET /api/term/cmds → {hide, cmds}；POST /api/term/cmds {hide, cmds} 整份替换。
+// GET /api/term/cmds → {hide, cmds, sb_url}；POST /api/term/cmds {hide, cmds, sb_url} 整份替换。
 func (h *termHub) handleCmds(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if r.Method == http.MethodGet {

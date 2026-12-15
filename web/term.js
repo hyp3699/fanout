@@ -881,6 +881,7 @@ function termHideKbd(){
 var TERM_SUDO = '$( [ "$(id -u)" = 0 ] || echo sudo )';
 var TERM_CMDS = [
   ['root', '切换root', 'sudo -i'],
+  ['sbup', '更新脚本', ''], // 命令随地址变：termSbUpdCmd
   ['update', '系统更新', '( S=' + TERM_SUDO + '; if command -v apt-get >/dev/null 2>&1; then $S apt-get update && $S env DEBIAN_FRONTEND=noninteractive apt-get -y upgrade; ' +
     'elif command -v dnf >/dev/null 2>&1; then $S dnf -y upgrade; elif command -v yum >/dev/null 2>&1; then $S yum -y update; ' +
     'elif command -v apk >/dev/null 2>&1; then $S apk update && $S apk upgrade; elif command -v pacman >/dev/null 2>&1; then $S pacman -Syu --noconfirm; ' +
@@ -898,6 +899,18 @@ var TERM_CMDS = [
   ['log', '系统日志', 'journalctl -n 50 --no-pager'],
   ['clear', '清屏', 'clear'],
 ];
+/* 更新脚本（v1.7.26）：sb update-all 一键更新主脚本、流量统计、辅助脚本、面板 / 被控（重启推迟到最后，
+   在面板 / 被控终端里 3 秒后在服务外重启）。地址可在编辑里改（存面板 sb_url，空 = 默认）。
+   本机 sb 太旧（不认 update-all）就先从地址下载新脚本来跑；sudo 会丢 FANOUT_TERM*，显式带上。 */
+var TERM_SB_URL = 'https://raw.githubusercontent.com/hyp3699/kknnuonmkk/refs/heads/main/jiao/sing-box-08.sh';
+var TERM_SB_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~%\/+=,@:-]*)?(\?[A-Za-z0-9._~%\/+=,@:-]*)?$/;
+function termSbUrlOK(u){ return !u || (u.length <= 500 && TERM_SB_URL_RE.test(u)); }
+function termSbUpdCmd(url){
+  const u = url && termSbUrlOK(url) ? url : TERM_SB_URL;
+  const run = '$S env FANOUT_TERM="$FANOUT_TERM" FANOUT_TERM_UNIT="$FANOUT_TERM_UNIT" bash';
+  return "( S=" + TERM_SUDO + "; U='" + u + "'; if grep -q sb_update_all /etc/sing-box/sb.sh 2>/dev/null; then " + run + ' /etc/sing-box/sb.sh update-all --url "$U"; ' +
+    'else F=$(mktemp) && curl -fsSL "$U" -o "$F" && grep -q sb_update_all "$F" && ' + run + ' "$F" update-all --url "$U" || echo "脚本下载失败或版本太旧：$U"; rm -f "$F"; fi )';
+}
 var TERM_CMDS_LS = 'fanout.termcmds';
 var termCmdsData = null;
 var termCmdsEditing = false;
@@ -909,7 +922,8 @@ function termCmdsOpen(){
 
 function termCmdsNorm(d){
   return {hide: Array.isArray(d && d.hide) ? d.hide.filter(x => typeof x === 'string') : [],
-    cmds: Array.isArray(d && d.cmds) ? d.cmds.filter(x => x && typeof x.cmd === 'string' && x.cmd).map(x => ({name: String(x.name || x.cmd), cmd: x.cmd})) : []};
+    cmds: Array.isArray(d && d.cmds) ? d.cmds.filter(x => x && typeof x.cmd === 'string' && x.cmd).map(x => ({name: String(x.name || x.cmd), cmd: x.cmd})) : [],
+    sb_url: d && typeof d.sb_url === 'string' && termSbUrlOK(d.sb_url) ? d.sb_url : ''};
 }
 
 function termCmdsLS(){
@@ -959,7 +973,7 @@ function termCmdItems(edit){
   if(!edit && s && s.mode === 'ssh') out.push(['join', '发送加入命令', '', false]);
   TERM_CMDS.forEach(b => {
     const hid = d.hide.indexOf(b[0]) >= 0;
-    if(edit || !hid) out.push(['b:' + b[0], b[1], b[2], hid]);
+    if(edit || !hid) out.push(['b:' + b[0], b[1], b[0] === 'sbup' ? termSbUpdCmd(d.sb_url) : b[2], hid]);
   });
   d.cmds.forEach((c, i) => out.push(['c:' + i, c.name, c.cmd, false]));
   return out;
@@ -971,7 +985,7 @@ function termCmdsRender(){
   const ed = termCmdsEditing;
   l.innerHTML = termCmdItems(ed).map(it => {
     const cls = [it[0] === 'join' ? 'join' : '', it[0][0] === 'c' ? 'own' : '', it[3] ? 'off' : ''].filter(Boolean).join(' ');
-    const lab = ed && it[0][0] === 'c' ? '✕ ' + it[1] : it[1];
+    const lab = ed && it[0][0] === 'c' ? '✕ ' + it[1] : ed && it[0] === 'b:sbup' ? it[1] + ' ✎' : it[1];
     return '<button type="button" data-tcm="' + esc(it[0]) + '"' + (cls ? ' class="' + cls + '"' : '') +
       ' title="' + esc(it[2] || it[1]) + '">' + esc(lab) + '</button>';
   }).join('');
@@ -991,6 +1005,7 @@ function termCmdsToggle(){
   termCmdsEditing = false;
   const a = $('#tcmAdd');
   if(a) a.hidden = true;
+  termSbUrlClose();
   if(!termCmdsData) termCmdsData = termCmdsNorm(null);
   termCmdsRender();
   termCmdsPlace();
@@ -1022,6 +1037,7 @@ function termCmdTap(key){
   const own = key.indexOf('c:') === 0;
   const id = key.slice(2);
   if(termCmdsEditing){
+    if(key === 'b:sbup') return termSbUrlOpen();
     if(own){ d.cmds.splice(+id, 1); }
     else{
       const i = d.hide.indexOf(id);
@@ -1030,8 +1046,48 @@ function termCmdTap(key){
     return termCmdsSave();
   }
   if(own){ const c = d.cmds[+id]; return termCmdRun(c && c.cmd); }
+  if(id === 'sbup') return termCmdRun(termSbUpdCmd(d.sb_url));
   const b = TERM_CMDS.find(x => x[0] === id);
   return termCmdRun(b && b[2]);
+}
+
+// 编辑里点「更新脚本」：改下载地址（空 = 默认），也能在这里隐藏 / 显示它
+function termSbUrlOpen(){
+  const w = $('#tcmUrl'), i = $('#tcmUrlIn'), h = $('#tcmUrlHide');
+  if(!w) return false;
+  const d = termCmdsData || (termCmdsData = termCmdsNorm(null));
+  const a = $('#tcmAdd');
+  if(a) a.hidden = true;
+  if(i){ i.value = d.sb_url || ''; i.placeholder = TERM_SB_URL; }
+  if(h) h.textContent = d.hide.indexOf('sbup') >= 0 ? '显示' : '隐藏';
+  w.hidden = false;
+  setTimeout(() => { try{ i.focus(); }catch(e){} }, 0);
+  return true;
+}
+
+function termSbUrlClose(){
+  const w = $('#tcmUrl');
+  if(w) w.hidden = true;
+}
+
+function termSbUrlSave(){
+  const i = $('#tcmUrlIn');
+  let u = String((i && i.value) || '').trim();
+  if(u === TERM_SB_URL) u = '';
+  if(!termSbUrlOK(u)){ toast('地址只能是一行 https:// 地址，不能含空格、引号或 ; & | $ 等字符', true); return false; }
+  const d = termCmdsData || (termCmdsData = termCmdsNorm(null));
+  d.sb_url = u;
+  termSbUrlClose();
+  termCmdsSave();
+  return true;
+}
+
+function termSbUrlHide(){
+  const d = termCmdsData || (termCmdsData = termCmdsNorm(null));
+  const i = d.hide.indexOf('sbup');
+  if(i >= 0) d.hide.splice(i, 1); else d.hide.push('sbup');
+  termSbUrlClose();
+  return termCmdsSave();
 }
 
 function termCmdAdd(){
@@ -1057,11 +1113,18 @@ function termCmdsInit(){
   const keep = e => { const t = e.target; if(!(t && t.closest && t.closest('input'))) e.preventDefault(); };
   if(c.addEventListener){ c.addEventListener('pointerdown', keep); c.addEventListener('mousedown', keep); }
   const ed = $('#tcmEdit');
-  if(ed) ed.onclick = () => { termCmdsEditing = !termCmdsEditing; termCmdsRender(); };
+  if(ed) ed.onclick = () => { termCmdsEditing = !termCmdsEditing; if(!termCmdsEditing) termSbUrlClose(); termCmdsRender(); };
+  const us = $('#tcmUrlSave');
+  if(us) us.onclick = termSbUrlSave;
+  const uh = $('#tcmUrlHide');
+  if(uh) uh.onclick = termSbUrlHide;
+  const ui = $('#tcmUrlIn');
+  if(ui && ui.addEventListener) ui.addEventListener('keydown', e => { if(e.key === 'Enter' && !e.isComposing){ e.preventDefault(); termSbUrlSave(); } });
   const nw = $('#tcmNew');
   if(nw) nw.onclick = () => {
     const a = $('#tcmAdd');
     if(!a) return;
+    termSbUrlClose();
     a.hidden = !a.hidden;
     if(!a.hidden) setTimeout(() => { try{ $('#tcmName').focus(); }catch(e){} }, 0);
   };

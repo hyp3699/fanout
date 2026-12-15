@@ -1536,6 +1536,7 @@ const indexTemplate = `<!DOCTYPE html>
   <div class="termcmds" id="termCmds" hidden>
     <div class="tcm-list" id="tcmList"></div>
     <div class="tcm-add" id="tcmAdd" hidden><input id="tcmName" maxlength="24" placeholder="名称" autocomplete="off"><input id="tcmCmd" placeholder="命令" spellcheck="false" autocomplete="off" autocapitalize="off"><button class="primary" id="tcmSave">添加</button></div>
+    <div class="tcm-add" id="tcmUrl" hidden><input id="tcmUrlIn" placeholder="脚本地址（空 = 默认）" spellcheck="false" autocomplete="off" autocapitalize="off" inputmode="url"><button class="primary" id="tcmUrlSave">保存</button><button id="tcmUrlHide">隐藏</button></div>
     <div class="tcm-bar"><button id="tcmEdit">编辑</button><span class="spacer"></span><button id="tcmNew">＋</button></div>
   </div>
   <div class="termsheet" id="termCopy" hidden>
