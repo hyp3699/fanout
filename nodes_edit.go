@@ -937,7 +937,7 @@ func userUsedBy(nodes []*node, name string) bool {
 // ---- 协议可选参数（v1.7.11）----
 //
 // TUIC 拥塞控制、Hysteria2 伪装站点 / bbr_profile / 带宽 / 忽略客户端带宽、
-// VLESS TCP+TLS flow、Trojan fallback。字段用指针区分“没传”（不动）与
+// VLESS 流控（TCP+TLS / TCP+Reality）、Trojan fallback。字段用指针区分“没传”（不动）与
 // “传了空值 / 0”（恢复默认或关闭）。默认值与旧版写死值一致，存量节点
 // 不打开编辑就不会被改动。
 
@@ -1034,29 +1034,22 @@ func setNodeOptions(file string, opts nodeOptions) (*node, error) {
 	}
 
 	if opts.Flow != nil {
-		if n.Kind != "vless-tcp-tls" {
-			return nil, fmt.Errorf("flow 只对 VLESS TCP+TLS 开放（Reality+TCP 自动带 vision）")
+		if !flowKind(n.Kind) {
+			return nil, fmt.Errorf("流控只对 VLESS TCP+TLS / TCP+Reality 开放")
 		}
-		flow := strings.TrimSpace(*opts.Flow)
-		if flow != "" && flow != "xtls-rprx-vision" {
-			return nil, fmt.Errorf("不支持的 flow %q", flow)
+		flow, err := parseFlowValue(*opts.Flow)
+		if err != nil {
+			return nil, err
+		}
+		if flow != "" && n.EncOn {
+			return nil, fmt.Errorf("开了 VLESS 加密不能用 Vision 流控")
 		}
 		users, _ := ib["users"].([]any)
 		if len(users) == 0 {
 			return nil, fmt.Errorf("这个入站还没有用户")
 		}
-		// 全部用户（含占位用户）一起改，保持一致；链接带 flow 参数要重建。
-		for _, u := range users {
-			m := obj(u)
-			if m == nil {
-				continue
-			}
-			if flow == "" {
-				delete(m, "flow")
-			} else {
-				m["flow"] = flow
-			}
-		}
+		// 全部用户（含占位用户）一起改，保持一致；之后加的用户按第一个用户复制，自动继承。
+		setInboundFlow(ib, flow)
 		linkChanged = true
 	}
 

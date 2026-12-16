@@ -830,9 +830,11 @@ function nodeSheetHTML(n, config){
   const isReality = n.reality;
   const isHy2 = n.kind === 'hysteria2';
   const isTuic = n.kind === 'tuic';
-  const isVlessTcpTLS = n.kind === 'vless-tcp-tls';
+  // v1.7.27：流控 TCP+TLS / TCP+Reality；开了加密不显示（已带 flow 的老节点仍显示，好改回无）。
+  const canFlow = (n.kind === 'vless-tcp-tls' || n.kind === 'vless-reality');
   const isTrojan = n.protocol === 'trojan';
   const curFlow = ((n.users || []).find(u => u.flow) || {}).flow || '';
+  const showFlow = canFlow && (!n.enc_on || !!curFlow);
   // cf隧道专用入站只显示隧道相关；普通节点不出现 cf隧道
   const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls', 'vmess-xhttp', 'trojan-xhttp'].includes(n.kind);
   const canTunnel = canCDN;
@@ -899,7 +901,7 @@ function nodeSheetHTML(n, config){
       + ['bbr', 'cubic', 'new_reno'].map(t => '<option value="' + t + '"' + ((n.congestion || 'bbr') === t ? ' selected' : '') + '>' + t + '</option>').join('')
       + '</select><button class="primary" id="nCongestionSave">保存</button></div></div>') : '')
 
-    + (isVlessTcpTLS ? ('<div class="sec"><h3>VLESS flow</h3>'
+    + (showFlow ? ('<div class="sec"><h3>流控</h3>'
       + '<div class="rowbtn"><select id="nFlow" style="flex:1;min-width:180px">'
       + '<option value=""' + (!curFlow ? ' selected' : '') + '>无</option>'
       + '<option value="xtls-rprx-vision"' + (curFlow === 'xtls-rprx-vision' ? ' selected' : '') + '>xtls-rprx-vision</option>'
@@ -2088,7 +2090,7 @@ function openNodeCreate(){
   $('#ncMasqBox').innerHTML = masqFormHTML('nc', null); masqBind('nc');
   $('#ncBBRProfile').value = 'standard';
   $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
-  $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = '';
+  $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = ''; ncFlowCombo = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
   fillCertSelect('#ncDomain');
   ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
@@ -2140,9 +2142,34 @@ function updateComboFields(){
   }
   $('#ncDomainWrap').hidden = !(certKind === 'domain' || certKind === 'self');
   $('#ncDomainLabel').textContent = certKind === 'self' ? '证书' : '证书域名';
-  // flow 只对 VLESS + TCP + TLS 显示（Reality+TCP 自动带 vision，不用选）。
-  $('#ncFlowWrap').hidden = !($('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp' && $('#ncSecurity').value === 'tls');
+  syncNcFlow();
   syncNcSelfDomain();
+}
+
+// v1.7.27：VLESS 流控只对 TCP + TLS / Reality 且没开 VLESS 加密时显示
+// （Vision 跑不了传输层、无 TLS、加密连接）。组合一变就回到该组合的默认：
+// Reality 默认 vision（同脚本模板），TLS 默认无。
+var ncFlowCombo = '';
+function ncFlowOK(){
+  return $('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp'
+    && ['tls', 'reality'].includes($('#ncSecurity').value) && !($('#ncEnc') && $('#ncEnc').checked);
+}
+function syncNcFlow(){
+  const ok = ncFlowOK();
+  $('#ncFlowWrap').hidden = !ok;
+  const combo = ok ? $('#ncSecurity').value : '';
+  if(combo !== ncFlowCombo){
+    ncFlowCombo = combo;
+    $('#ncFlow').value = combo === 'reality' ? 'xtls-rprx-vision' : '';
+  }
+}
+// 只传与默认不同的值：Reality 选无传 none、TLS 选 vision 传 vision，
+// 默认值不传，老版本被控照旧能建。
+function ncFlowBody(body){
+  if(!ncFlowOK()) return;
+  const v = $('#ncFlow').value, sec = $('#ncSecurity').value;
+  if(sec === 'reality' && !v) body.flow = 'none';
+  if(sec === 'tls' && v) body.flow = v;
 }
 
 // v1.5.19：自签证书域名输入框——只在自签类入站（hy2/tuic/anytls）
@@ -3574,6 +3601,7 @@ function initAdmin(){
   $('#ncProto').onchange = updateComboProto;
   $('#ncTransport').onchange = updateComboTransport;
   $('#ncSecurity').onchange = updateComboFields;
+  $('#ncEnc').onchange = syncNcFlow;
   $('#ncDomain').onchange = syncNcSelfDomain;
   $('#ncHop').onchange = () => { $('#ncHopRange').hidden = !$('#ncHop').checked; };
   $('#ncCancel').onclick = () => closeModal('nodecreate');
@@ -3587,7 +3615,7 @@ function initAdmin(){
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
       self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
     if($('#ncProto').value === 'tuic') body.congestion = $('#ncCongestion').value;
-    if($('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp' && $('#ncSecurity').value === 'tls' && $('#ncFlow').value) body.flow = $('#ncFlow').value;
+    ncFlowBody(body);
     if($('#ncProto').value === 'trojan'){
       const fbServer = $('#ncFallbackServer').value.trim(), fbPort = Number($('#ncFallbackPort').value) || 0;
       if(!!fbServer !== !!fbPort) return toast('Trojan fallback 地址和端口要同时填（或都不填）', true);

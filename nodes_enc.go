@@ -159,6 +159,7 @@ func setNodeEnc(file string, on bool) error {
 		return fmt.Errorf("入站配置为空")
 	}
 	var encKey string
+	stripped := false
 	if on {
 		dec, enc, err := generateVLESSEncKeys()
 		if err != nil {
@@ -166,6 +167,8 @@ func setNodeEnc(file string, on bool) error {
 		}
 		ib["decryption"] = dec
 		encKey = enc
+		// v1.7.27：Vision 在加密连接上起不来（实测），开加密同时去掉全部用户的 flow。
+		stripped = setInboundFlow(ib, "")
 	} else {
 		delete(ib, "decryption")
 	}
@@ -182,6 +185,9 @@ func setNodeEnc(file string, on bool) error {
 			want = encKey
 		}
 		content := replaceEncInLinks(string(blob), want)
+		if stripped {
+			content = stripFlowInLinks(content)
+		}
 		content = fixWSPathInLinks(content, n.Path)
 		_ = writeFileAtomic(urlFile, []byte(content), 0644)
 	}

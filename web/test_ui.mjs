@@ -201,7 +201,11 @@ assert(ctx.nodeSheetHTML(Object.assign({}, tuicNode, { congestion: '' }), '{}').
 const flowNode = { file: 'vless-tcp-tls-1.json', kind: 'vless-tcp-tls', number: 1, tag: 'vless-tcp-tls-1', protocol: 'vless', port: 23461,
   users: [{ name: 'u1', uuid: 'x', flow: 'xtls-rprx-vision' }], port_ok: { tcp: true, udp: false }, cdn_domains: [], links: [], tls: true };
 const flowSheet = ctx.nodeSheetHTML(flowNode, '{}');
-assert(flowSheet.includes('VLESS flow') && flowSheet.includes('value="xtls-rprx-vision" selected') && flowSheet.includes('id="nFlowSave"'), 'VLESS TCP+TLS 面板回显 flow');
+assert(flowSheet.includes('<h3>流控</h3>') && flowSheet.includes('value="xtls-rprx-vision" selected') && flowSheet.includes('id="nFlowSave"'), 'VLESS TCP+TLS 面板回显 flow');
+const realityFlowNode = Object.assign({}, flowNode, { file: 'vless-reality-1.json', kind: 'vless-reality', reality: true });
+assert(ctx.nodeSheetHTML(realityFlowNode, '{}').includes('id="nFlowSave"'), 'Reality+TCP 面板也能改流控');
+assert(!ctx.nodeSheetHTML(Object.assign({}, realityFlowNode, { enc_on: true, users: [{ name: 'u1', uuid: 'x' }] }), '{}').includes('id="nFlowSave"'), '开了加密且无流控时不显示流控');
+assert(ctx.nodeSheetHTML(Object.assign({}, realityFlowNode, { enc_on: true }), '{}').includes('id="nFlowSave"'), '开了加密但还带 vision 的老节点显示流控好改回无');
 assert(!ctx.nodeSheetHTML(Object.assign({}, flowNode, { kind: 'vless-ws' }), '{}').includes('id="nFlow"'), 'VLESS WS 面板没有 flow 区');
 const trojanNode = { file: 'trojan-tcp-tls-1.json', kind: 'trojan-tcp-tls', number: 1, tag: 'trojan-tcp-tls-1', protocol: 'trojan', port: 23462,
   users: [{ name: 'u1', password: 'p' }], port_ok: { tcp: true, udp: false }, cdn_domains: [], links: [], tls: true,
@@ -490,6 +494,29 @@ ctx.updateComboFields();
 assert(!el('#ncTLSWrap').hidden && !el('#ncDomainWrap').hidden, 'VLESS + TLS 显示证书域名');
 assert(el('#ncDomainLabel').textContent === '证书域名', 'VLESS + TLS 时证书下拉标题是证书域名');
 assert(el('#ncDomain').innerHTML.includes('node.example.com') && !el('#ncDomain').innerHTML.includes('自签'), 'VLESS 选 TLS 时证书列表只有域名/IP 证书、没有自签');
+// v1.7.27：流控只在 VLESS + TCP + TLS/Reality、没开加密时出现；Reality 默认 vision，TLS 默认无
+assert(!el('#ncFlowWrap').hidden && el('#ncFlow').value === '', 'VLESS TCP+TLS 显示流控，默认无');
+el('#ncSecurity').value = 'reality';
+ctx.updateComboFields();
+assert(!el('#ncFlowWrap').hidden && el('#ncFlow').value === 'xtls-rprx-vision', 'VLESS TCP+Reality 显示流控，默认 vision');
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === undefined, 'Reality 默认 vision 不传 flow（老被控兼容）'); }
+el('#ncFlow').value = '';
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === 'none', 'Reality 选无传 none'); }
+el('#ncEnc').checked = true;
+ctx.syncNcFlow();
+assert(el('#ncFlowWrap').hidden, '开 VLESS 加密隐藏流控');
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === undefined, '加密时不传 flow'); }
+el('#ncEnc').checked = false;
+ctx.syncNcFlow();
+el('#ncTransport').value = 'ws';
+ctx.updateComboTransport();
+assert(el('#ncFlowWrap').hidden, 'VLESS WS 不显示流控');
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === undefined, 'WS 不传 flow'); }
+el('#ncTransport').value = 'tcp';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'tls';
+ctx.updateComboFields();
+assert(el('#ncFlow').value === '', '切回 TLS 流控回到默认无');
 // TUIC：传输部分不可选，安全没有 Reality；创建时能选证书（默认自签，也能选域名/IP 证书）
 el('#ncProto').value = 'tuic';
 ctx.updateComboProto();
@@ -717,7 +744,8 @@ assert(lastCreateBody && lastCreateBody.masquerade && lastCreateBody.masquerade.
   lastCreateBody.masquerade.url === 'https://example.org' && lastCreateBody.bbr_profile === 'aggressive' &&
   lastCreateBody.up_mbps === 50 && lastCreateBody.down_mbps === 100 && lastCreateBody.ignore_client_bw === true, 'HY2 新参数进提交体');
 el('#ncIgnoreClientBW').checked = false;
-// VLESS flow 只在 TCP+TLS 显示并进提交体
+// VLESS flow 只在 TCP+TLS/Reality（未开加密）显示并进提交体
+el('#ncEnc').checked = false;
 el('#ncProto').value = 'vless';
 ctx.updateComboProto();
 el('#ncTransport').value = 'tcp';

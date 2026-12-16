@@ -921,7 +921,7 @@ type nodeCreateSpec struct {
 	UpMbps         int             `json:"up_mbps"`          // Hysteria2 上行带宽 Mbps，0 = 不限
 	DownMbps       int             `json:"down_mbps"`        // Hysteria2 下行带宽 Mbps，0 = 不限
 	IgnoreClientBW bool            `json:"ignore_client_bw"` // Hysteria2 忽略客户端带宽
-	Flow           string          `json:"flow"`             // VLESS TCP+TLS：xtls-rprx-vision，空 = 无
+	Flow           string          `json:"flow"`             // VLESS 流控（v1.7.27）：xtls-rprx-vision / none；空 = 该类型默认（Reality+TCP vision，TCP+TLS 无）
 	FallbackServer string          `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
 	FallbackPort   int             `json:"fallback_port"`    // Trojan fallback 端口
 }
@@ -968,8 +968,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if spec.Congestion != "" && spec.Kind != "tuic" {
 		return nil, nodeUser{}, fmt.Errorf("只有 TUIC 能选拥塞控制")
 	}
-	if spec.Flow != "" && spec.Kind != "vless-tcp-tls" {
-		return nil, nodeUser{}, fmt.Errorf("flow 只对 VLESS TCP+TLS 开放（Reality+TCP 自动带 vision）")
+	createFlow, err := resolveCreateFlow(spec.Kind, spec.Flow, spec.Enc)
+	if err != nil {
+		return nil, nodeUser{}, err
 	}
 	if (spec.FallbackServer != "" || spec.FallbackPort != 0) && info.Proto != "trojan" {
 		return nil, nodeUser{}, fmt.Errorf("只有 Trojan 能设 fallback")
@@ -1059,7 +1060,7 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 		user.Flow = ""
 		if spec.Kind == "vless-reality" {
-			user.Flow = "xtls-rprx-vision"
+			user.Flow = createFlow
 		}
 		ib["users"] = []any{userMap(user)}
 		ib["tls"] = map[string]any{
@@ -1210,13 +1211,8 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 		ib["transport"] = map[string]any{"type": "xhttp", "path": path}
 	case "vless-tcp-tls":
-		// v1.7.11：TCP+TLS 可选 xtls-rprx-vision（Reality+TCP 仍自动带）。
-		if flow := strings.TrimSpace(spec.Flow); flow != "" {
-			if flow != "xtls-rprx-vision" {
-				return nil, user, fmt.Errorf("不支持的 flow %q", flow)
-			}
-			user.Flow = flow
-		}
+		// v1.7.11：TCP+TLS 可选 xtls-rprx-vision；v1.7.27 起与 Reality+TCP 同走 resolveCreateFlow。
+		user.Flow = createFlow
 		ib["users"] = []any{userMap(user)}
 		ib["tls"] = map[string]any{
 			"enabled": true, "server_name": sni,
@@ -1812,7 +1808,11 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		q := vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
 		switch n.Kind {
 		case "vless-reality":
-			q = vlessEncParam(n) + "&flow=xtls-rprx-vision&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+			// v1.7.27：flow 跟主用户走（可选无）；与脚本模板同序。
+			q = vlessEncParam(n) + "&flow=" + user.Flow + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+			if user.Flow == "" {
+				q = vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+			}
 		case "http-reality":
 			q += "&type=http"
 		case "grpc-reality":

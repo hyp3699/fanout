@@ -564,7 +564,7 @@ const indexTemplate = `<!DOCTYPE html>
         <label class="field"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label>
       </div>
       <div class="sec" id="ncFlowWrap" hidden><h3>VLESS</h3>
-        <label class="field"><span>flow</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label>
+        <label class="field"><span>流控</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label>
       </div>
       <div class="sec" id="ncFallbackWrap" hidden><h3>Trojan fallback（可选）</h3>
         <div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
