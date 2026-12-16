@@ -168,13 +168,6 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div id="warpnodes"></div>
 
-    <div class="bar" style="margin-top:22px">
-      <h2>Reality 偷自己伪装站</h2>
-      <span class="count" id="sscount"></span>
-      <span class="spacer"></span>
-      <button id="ssRefresh">刷新</button>
-    </div>
-    <div id="selfsteal"></div>
   </section>
 
   <section class="pane" id="pane-subs">
@@ -590,7 +583,7 @@ const indexTemplate = `<!DOCTYPE html>
           <option value="filebrowser">File Browser 网盘</option>
           <option value="cloudreve">Cloudreve 云盘</option>
         </select></label>
-        <div class="hintline">域名 DNS 必须灰云朵直指这台服务器（开 CF 代理就对不上了）；入站端口留空默认 443。443 空闲时 Reality 直接听，443 被 nginx 占时自动按 SNI 分流共用（链接仍是域名:443），被其他程序占会报错；填非 443 端口则直连该端口。伪装站只听本机回环，探测者看到的是你的真网站。网盘管理员密码在节点页「Reality 偷自己伪装站」区看。</div>
+        <div class="hintline">域名 DNS 必须灰云朵直指这台服务器（开 CF 代理就对不上了）；入站端口留空默认 443。443 空闲时 Reality 直接听，443 被 nginx 占时自动按 SNI 分流共用（链接仍是域名:443），被其他程序占会报错；填非 443 端口则直连该端口。伪装站只听本机回环，探测者看到的是你的真网站。创建时自动安装所选网站并写 nginx 配置；网盘管理员账号密码建好后在该节点的管理里看。</div>
       </div></div>
       <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">

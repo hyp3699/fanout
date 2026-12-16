@@ -357,6 +357,27 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 	return st, nil
 }
 
+// rollbackSelfStealCreate 建偷自己节点失败时把伪装站恢复到建节点前：
+// 原来没开就关掉（删站点/撤分流/停服务，网盘文件保留）；原来开着但被
+// 这次建节点切了域名/服务就切回去；原来开着且没变只撤这次新装的分流。
+func rollbackSelfStealCreate(prior selfStealState) {
+	if !prior.Enabled {
+		_, _ = disableSelfSteal()
+		return
+	}
+	cur := loadSelfStealState()
+	if !cur.Enabled || cur.Domain != prior.Domain || cur.Service != prior.Service {
+		port := 0
+		if prior.StreamInstalled {
+			port = 443
+		}
+		_, _ = enableSelfStealForPort(prior.Domain, prior.Service, port)
+	}
+	if !prior.StreamInstalled {
+		_ = removeSelfStealStreamIfNoNodes()
+	}
+}
+
 // disableSelfSteal 关伪装站：删 nginx 站点、停三服务；装了 SNI 分流的
 // 一并撤掉并恢复原有 443 站点。网盘文件与状态保留，重新开启直接恢复。
 // 注意：已建的偷自己 Reality 入站关站后伪装失效——界面上要提醒。

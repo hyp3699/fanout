@@ -1589,7 +1589,17 @@ func kindNetProtos(kind string) []string {
 }
 
 // createNode 建入站：写配置 → 放行端口 → 写链接 → 重建订阅 → 重载。
-func createNode(spec nodeCreateSpec) (*node, error) {
+func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
+	// v1.7.40：偷自己建节点自包含（自动装伪装站网站、写 nginx 配置），
+	// 任一步失败把伪装站回滚到建节点前状态，不留半成品入站/半装的服务。
+	var ssPrior selfStealState
+	var ssTouched bool
+	defer func() {
+		if retErr == nil || retNode != nil || !ssTouched {
+			return
+		}
+		rollbackSelfStealCreate(ssPrior)
+	}()
 	if spec.Kind == quickKindAlias {
 		spec.Kind = "vmess-ws"
 		spec.Quick = true
@@ -1649,6 +1659,8 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 				service = selfStealSpeedtest
 			}
 		}
+		ssPrior = loadSelfStealState()
+		ssTouched = true
 		st, err := enableSelfStealForPort(spec.Domain, service, desiredPort)
 		if err != nil {
 			return nil, fmt.Errorf("偷自己伪装站没开起来: %w", err)

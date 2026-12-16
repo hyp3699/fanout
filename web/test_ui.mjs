@@ -4275,9 +4275,10 @@ async function run(name, want, fn){
        version: '4.19.1', admin: 'admin@cloudreve.org', password: 'testpass123'},
     ],
   });
-  const ssHTML = el('#selfsteal').innerHTML;
-  assert(el('#sscount').textContent.includes('Cloudreve') && el('#sscount').textContent.includes('drive.example.com'),
-    '偷自己区标题显示当前服务与域名');
+  const ssHTML = el('#nSelfStealBox').innerHTML;
+  assert(ssHTML.includes('Cloudreve') && ssHTML.includes('drive.example.com')
+    && ssHTML.includes('所有偷自己节点共用'),
+    '偷自己管理区显示当前服务与域名并说明共用');
   assert(ssHTML.includes('admin@cloudreve.org') && ssHTML.includes('testpass123'),
     '偷自己区显示网盘管理员账号密码');
   assert(ssHTML.includes('测速站') && ssHTML.includes('File Browser 网盘') && ssHTML.includes('Cloudreve 云盘'),
@@ -4297,7 +4298,7 @@ async function run(name, want, fn){
       {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
     ],
   });
-  const sniHTML = el('#selfsteal').innerHTML;
+  const sniHTML = el('#nSelfStealBox').innerHTML;
   assert(sniHTML.includes('nginx 按 SNI 分流') && sniHTML.includes('18443')
     && sniHTML.includes('18444') && sniHTML.includes('链接仍是域名:443'),
     '偷自己区明示 SNI 分流模式与后端端口');
@@ -4309,9 +4310,23 @@ async function run(name, want, fn){
       {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
       {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
     ]});
-  assert(el('#selfsteal').innerHTML.includes('还没开启')
-    && el('#selfsteal').innerHTML.includes('还没有域名证书'),
+  assert(el('#nSelfStealBox').innerHTML.includes('还没开启')
+    && el('#nSelfStealBox').innerHTML.includes('还没有域名证书'),
     '偷自己未开启且没证书时有提示');
+  // v1.7.40：节点页独立伪装站卡片已删，管理区只在偷自己节点弹窗里。
+  const webGo = fs.readFileSync('web.go', 'utf8');
+  assert(!webGo.includes('id="selfsteal"') && !webGo.includes('id="sscount"')
+    && !webGo.includes('id="ssRefresh"'), '节点页没有独立偷自己伪装站卡片');
+  const realityNode = { file: 'vless-reality-1.json', kind: 'vless-reality', number: 1,
+    tag: 'vless-reality-1', protocol: 'vless', port: 443, reality: true, sni: 'www.iij.ad.jp',
+    users: [{ name: 'vless-user1', uuid: 'u' }], port_ok: { tcp: true, udp: false },
+    cdn_domains: [], links: [] };
+  const ssSheet = ctx.nodeSheetHTML(Object.assign({}, realityNode,
+    { self_steal: true, self_steal_mode: 'sni', sni: 'drive.example.com' }), '{}');
+  assert(ssSheet.includes('id="nSelfStealBox"') && ssSheet.includes('偷自己伪装站')
+    && !ssSheet.includes('Reality 伪装域名'), '偷自己节点管理里有伪装站管理区、无借站 SNI 区');
+  const plainSheet = ctx.nodeSheetHTML(realityNode, '{}');
+  assert(!plainSheet.includes('nSelfStealBox'), '普通 Reality 节点管理里没有伪装站区');
 }
 
 // ---- 出口导出到手机 ----

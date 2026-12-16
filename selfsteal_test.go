@@ -308,3 +308,39 @@ func TestEnableSelfStealSpeedtest(t *testing.T) {
 		t.Fatal("服务只能三选一")
 	}
 }
+
+// v1.7.40：建偷自己节点自包含，入站创建失败要把伪装站回滚到建节点前。
+func TestCreateSelfStealNodeFailureRollsBackSite(t *testing.T) {
+	lp, _ := setupPanel(t)
+	writeSelfStealCert(t, lp, "speed.example.com")
+	t.Cleanup(stopSpeedtestServer)
+	confPath := filepath.Join(lp.NginxConfDir, selfStealNginxConf)
+
+	// 端口不合法在装好伪装站之后才报错：站点/监听/状态都应回滚干净。
+	if _, err := createNode(nodeCreateSpec{
+		Kind: "vless-reality", SelfSteal: true, Domain: "speed.example.com",
+		SelfStealService: selfStealSpeedtest, Port: 70000,
+	}); err == nil {
+		t.Fatal("端口 70000 应报错")
+	}
+	if st := loadSelfStealState(); st.Enabled {
+		t.Fatalf("建节点失败后伪装站不应留着开启: %+v", st)
+	}
+	if pathExists(confPath) || speedtestRunning() {
+		t.Fatal("建节点失败后 nginx 站点/测速监听应回滚掉")
+	}
+
+	// 原来就开着的伪装站，建节点失败不能把它关掉。
+	if _, err := enableSelfSteal("speed.example.com", selfStealSpeedtest); err != nil {
+		t.Fatalf("预先开启伪装站失败: %v", err)
+	}
+	if _, err := createNode(nodeCreateSpec{
+		Kind: "vless-reality", SelfSteal: true, Domain: "speed.example.com",
+		SelfStealService: selfStealSpeedtest, Port: 70000,
+	}); err == nil {
+		t.Fatal("端口 70000 应报错")
+	}
+	if st := loadSelfStealState(); !st.Enabled || !pathExists(confPath) || !speedtestRunning() {
+		t.Fatalf("原来开着的伪装站不应被失败的建节点关掉: %+v", st)
+	}
+}

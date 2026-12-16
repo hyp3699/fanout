@@ -877,7 +877,10 @@ function nodeSheetHTML(n, config){
       + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
       + '<button class="primary" id="nPortSave">保存</button></div></div>')))
 
-    + (isReality ? ('<div class="sec"><h3>Reality 伪装域名</h3>'
+    + (n.self_steal ? ('<div class="sec"><h3>偷自己伪装站</h3>'
+      + '<div id="nSelfStealBox"><div class="hintline">正在读取伪装站状态…</div></div></div>') : '')
+
+    + ((isReality && !n.self_steal) ? ('<div class="sec"><h3>Reality 伪装域名</h3>'
       + '<div class="rowbtn"><select id="nSNI" style="flex:1;min-width:150px">'
       + (nodesState.reality_sites || []).map(s => '<option' + (n.sni === s ? ' selected' : '') + '>' + esc(s) + '</option>').join('')
       + '</select><button class="primary" id="nSNISave">保存</button></div>'
@@ -958,6 +961,9 @@ function nodeSheetHTML(n, config){
 
 function bindNodeSheet(n){
   const file = n.file;
+  // v1.7.40：伪装站管理挪进偷自己节点的管理弹窗（节点页独立卡片已删），
+  // 打开弹窗时拉状态渲染进 #nSelfStealBox。
+  if(n.self_steal) loadSelfSteal(true);
   // btn 给了就在请求期间禁用并改文案：保存要 reload sing-box，可能要几秒，
   // 没 pending 状态时点了像没点，用户不知道保存没有。
   const run = async (path, body, okText, btn) => {
@@ -3731,10 +3737,9 @@ async function loadSelfSteal(quiet){
 
 function renderSelfSteal(d){
   ssState = d;
-  const box = $('#selfsteal');
+  const box = $('#nSelfStealBox');
   if(!box) return;
   const cur = (d.services || []).find(x => x.id === d.service) || {};
-  $('#sscount').textContent = d.enabled ? (cur.label || '') + ' · ' + (d.domain || '') : '未开启';
   const domains = d.cert_domains || [];
   const domainOpts = domains.length
     ? domains.map(x => '<option' + (x === d.domain ? ' selected' : '') + '>' + esc(x) + '</option>').join('')
@@ -3742,12 +3747,13 @@ function renderSelfSteal(d){
   const svcOpts = (d.services || []).map(x =>
     '<option value="' + esc(x.id) + '"' + (x.id === d.service ? ' selected' : '') + '>'
     + esc(x.label) + (x.installed && x.id !== 'speedtest' ? '（已装）' : '') + '</option>').join('');
-  let html = '<div class="card lcard"><div class="top"><span class="name">'
+  let html = '<div class="top"><span class="name">'
     + (d.enabled ? esc(d.domain) : '还没开启') + '</span>'
     + (d.enabled ? tag('ok', cur.label || '') + (cur.active ? tag('ok', '运行中') : tag('warn', '没在跑'))
                  : tag('', '未开启'))
     + '</div>'
-    + '<div class="sub">Reality 探测连接转到本机真网站：域名/证书/网站/IP 全对得上。'
+    + '<div class="sub">伪装站所有偷自己节点共用，在任一偷自己节点管理里操作都是同一个。'
+    + 'Reality 探测连接转到本机真网站：域名/证书/网站/IP 全对得上。'
     + '域名 DNS 必须灰云朵直指这台服务器。伪装站只听本机回环 ' + (d.nginx_port || 8443) + '。'
     + (d.enabled && d.mode === 'sni'
       ? '443 共用方式：nginx 按 SNI 分流（Reality 本机端口 ' + (d.reality_port || '-') + '，原有 https 站点本机端口 ' + (d.https_port || '-') + '，链接仍是域名:443）。代价：sing-box 看到的来源 IP 是 127.0.0.1，按 IP 限速/日志来源受影响，按用户限速不受影响。'
@@ -3773,7 +3779,7 @@ function renderSelfSteal(d){
     if(cur.admin) html += '<button data-ssact="password">改管理员密码</button>';
     html += '<button class="danger" data-ssact="disable">关闭伪装站</button>';
   }
-  html += '</div></div>';
+  html += '</div>';
   box.innerHTML = html;
   dselEnhanceAll();
 }
@@ -3855,10 +3861,6 @@ function initAdmin(){
 
   $('#nodeNew').onclick = openNodeCreate;
   loadWarp(true);
-  loadSelfSteal(true);
-  if($('#ssRefresh')) $('#ssRefresh').onclick = async e => {
-    await withBusy((e && e.currentTarget), () => loadSelfSteal()); toast('已刷新');
-  };
   if($('#ncSelfSteal')) $('#ncSelfSteal').onchange = () => {
     $('#ncSelfStealWrap').hidden = !$('#ncSelfSteal').checked;
   };
@@ -3941,7 +3943,8 @@ function initAdmin(){
       const d = await withBusy(btn, () => postJSON('/api/nodes/create', body));
       if(d.error) return toast(d.error, true);
       closeModal('nodecreate');
-      toast('已添加 ' + (d.node && d.node.tag || body.protocol));
+      toast('已添加 ' + (d.node && d.node.tag || body.protocol)
+        + (body.self_steal ? '，伪装站已自动安装，网盘管理员在该节点管理里看' : ''));
       loadNodes();
       return;
     }
