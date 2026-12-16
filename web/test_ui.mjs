@@ -4188,16 +4188,14 @@ async function run(name, want, fn){
 // ---- 出口导出到手机 ----
 {
   const realFetchOvpn = ctx.fetch;
-  // v1.7.33：用几千字符的长链接复现手机实测——全文展开曾把复制按钮顶出屏幕，
-  // 用户只能手动选中页面文字复制，剪贴板混进菜单词粘进 Throne 一堆警告。
-  const longLink = 'ovpn://' + 'QUJD'.repeat(900) + '#JP';
+  // v1.7.34：只给 .ovpn 下载与复制配置。ovpn:// 链接没有手机客户端认，
+  // 整份配置也超出二维码容量，v1.7.32 的链接/二维码按钮全是死路。
   const longConfig = 'client\nremote vpn123456789.opengw.net 1194\n<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n<ca>\n'
     + 'MIIB'.repeat(600) + '\n</ca>\n';
   ctx.fetch = async (url, opts) => {
     if (String(url).startsWith('api/exits/export?slot=0')) return { ok: true, status: 200, json: async () => ({
       name: '🇯🇵 日本 1.2.3.4', file_name: 'JP-vpn123456789.opengw.net.ovpn',
       config: longConfig,
-      link: longLink,
     })};
     if (String(url).startsWith('api/exits/export')) return { ok: false, status: 400,
       json: async () => ({ error: '这个出口没有存配置原文，重新创建出口后再导出' }) };
@@ -4208,13 +4206,8 @@ async function run(name, want, fn){
     '出口卡片有导出到手机按钮');
   await ctx.openExitExport(0);
   assert(el('#ovpnbox').classList.contains('open'), '点导出开弹窗');
-  assert(el('#ovlink').textContent.startsWith('ovpn://') && el('#ovlink').textContent.length < 200 &&
-    el('#ovlink').textContent.includes('共 ' + longLink.length + ' 字符'),
-    '弹窗链接只显示截断预览，不全文展开顶走按钮');
   assert(el('#ovtext').value === longConfig, '弹窗配置文本是完整配置');
-  // 复制按钮：剪贴板内容严格等于链接/配置本身，不混页面文字，并有 toast
   let wroteOvpn = null;
-  // toast 会被后台轮询提示覆盖，记录历史再断言
   const toastHist = [];
   const toastEl = el('#toast');
   Object.defineProperty(toastEl, 'textContent', {
@@ -4223,25 +4216,20 @@ async function run(name, want, fn){
   });
   ctx.navigator = {clipboard: {writeText: async (t) => { wroteOvpn = t; }}};
   win.isSecureContext = true;
-  el('#ovcopylink').onclick();
-  await new Promise(r => setTimeout(r, 10));
-  assert(wroteOvpn === longLink, '复制链接：剪贴板严格等于完整链接');
-  assert(toastHist.includes('链接已复制'), '复制链接成功有 toast');
   el('#ovcopy').onclick();
   await new Promise(r => setTimeout(r, 10));
   assert(wroteOvpn === longConfig, '复制配置：剪贴板严格等于完整配置');
   assert(toastHist.includes('配置已复制'), '复制配置成功有 toast');
-  // 弹窗布局 CSS：body 可收缩滚动、head/foot 固定、文本区封顶
   const adminCssOvpn = fs.readFileSync('web/admin.css', 'utf8');
   assert(adminCssOvpn.includes('#ovpnbox .sheet .body{flex:1 1 auto;min-height:0;overflow:auto}') &&
     adminCssOvpn.includes('#ovpnbox .sheet .head,#ovpnbox .sheet .foot{flex:none}') &&
-    adminCssOvpn.includes('#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:96px;max-height:160px}'),
+    adminCssOvpn.includes('#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:160px;max-height:50vh}'),
     '导出弹窗 body 内部滚动、按钮区固定、配置框封顶');
   const webGoOvpn = fs.readFileSync('web.go', 'utf8');
-  assert(webGoOvpn.includes('id="ovpnbox"') && webGoOvpn.includes('下载 .ovpn') &&
-    webGoOvpn.includes('复制链接') && webGoOvpn.includes('复制配置') &&
-    webGoOvpn.includes('流量不经过服务器') && webGoOvpn.includes('Throne 不认链接'),
-    '导出弹窗含下载/二维码/复制与兼容范围说明');
+  const ovBox = webGoOvpn.slice(webGoOvpn.indexOf('id="ovpnbox"'), webGoOvpn.indexOf('id="export"'));
+  assert(ovBox.includes('下载 .ovpn') && ovBox.includes('复制配置'), '导出弹窗有下载与复制配置');
+  assert(!ovBox.includes('二维码') && !ovBox.includes('复制链接') && !ovBox.includes('ovpn://') &&
+    !ovBox.includes('class="hint"'), '导出弹窗不再有链接/二维码/提示文案');
   ctx.closeModal('ovpnbox');
   await ctx.openExitExport(1);
   assert(el('#toast').textContent.includes('重新创建出口后再导出'), '存量无配置时提示重新创建');

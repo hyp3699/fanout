@@ -344,14 +344,10 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div class="hint" style="margin:0 0 8px">手机直连这个出口，流量不经过服务器。Throne 添加 OpenVPN 时导入下载的 .ovpn 文件，或复制配置文本粘贴导入；分享链接是 ovpn:// 格式，Hiddify 等客户端认，Throne 不认链接。</div>
-      <div class="share" id="ovlink"></div>
-      <textarea id="ovtext" class="code" spellcheck="false" readonly style="margin-top:8px"></textarea>
+      <textarea id="ovtext" class="code" spellcheck="false" readonly></textarea>
     </div>
     <div class="foot">
       <button id="ovdl">下载 .ovpn</button>
-      <button id="ovqr">二维码</button>
-      <button id="ovcopylink">复制链接</button>
       <button id="ovcopy">复制配置</button>
       <span class="spacer"></span>
       <button data-close="ovpnbox">关闭</button>

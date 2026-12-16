@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/base64"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 )
@@ -20,31 +18,63 @@ type exitExport struct {
 	Name     string `json:"name"`
 	FileName string `json:"file_name"`
 	Config   string `json:"config"`
-	Link     string `json:"link"`
 }
 
-// buildExportOVPN 把建隧道用的配置改成手机能直接导入的形态：
-// 面板启动 openvpn 时凭据走 --auth-user-pass auth.txt（vpn/vpn），
-// 配置原文里只有一行裸的 auth-user-pass，手机导入会让用户手填。
-// 导出时换成内嵌 <auth-user-pass> 块；data-ciphers 与面板命令行
-// 传的一致（老 cipher AES-128-CBC 在新客户端上要靠它放行）。
+// exportDropDirectives 是只对服务器本机有意义、手机客户端会拒绝或误用的指令：
+// 读写本机文件、跑脚本、管理口、后台化。VPN Gate 原文里没有，防的是以后换来源。
+var exportDropDirectives = map[string]bool{
+	"management": true, "management-hold": true, "management-query-passwords": true,
+	"log": true, "log-append": true, "status": true, "daemon": true, "writepid": true,
+	"up": true, "down": true, "route-up": true, "route-pre-down": true, "ipchange": true,
+	"script-security": true, "iproute": true, "ifconfig-noexec": true, "route-noexec": true,
+	"route-nopull": true, "pull-filter": true, "setenv": true, "askpass": true,
+	"auth-nocache": true, "chroot": true, "user": true, "group": true, "cd": true,
+}
+
+// buildExportOVPN 把建隧道用的配置改成手机能直接导入的单文件：
+//   - 去注释、去空行、统一 LF：VPN Gate 原文 CRLF 且 2/3 是注释，粘贴导入更稳；
+//   - 凭据内嵌成 <auth-user-pass>（面板起 openvpn 时走 --auth-user-pass 文件，
+//     手机上没有那个文件）；
+//   - data-ciphers 一定带上 cipher 指定的老算法（VPN Gate 是 AES-128-CBC，
+//     不带的话 OpenVPN 2.6 内核的客户端协商失败）；
+//   - 去掉只在服务器上有意义的指令。
+//
+// 实测（v1.7.34）：导出文件在 OpenVPN 2.6.14 与 Throne 1.4.6 内核上都能连上 VPN Gate。
 func buildExportOVPN(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return "", errExitNoConfig
 	}
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(raw, "\r", ""), "\n")
 	hasRemote := false
 	hasAuthBlock := false
-	hasDataCiphers := false
+	cipher := ""
+	inBlock := ""
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln)
-		switch {
-		case strings.HasPrefix(t, "remote "):
+		if inBlock != "" {
+			if t == "</"+inBlock+">" {
+				inBlock = ""
+			}
+			continue
+		}
+		if tag, ok := inlineOpenTag(t); ok {
+			inBlock = tag
+			if tag == "auth-user-pass" {
+				hasAuthBlock = true
+			}
+			continue
+		}
+		f := strings.Fields(t)
+		if len(f) == 0 {
+			continue
+		}
+		switch f[0] {
+		case "remote":
 			hasRemote = true
-		case t == "<auth-user-pass>":
-			hasAuthBlock = true
-		case strings.HasPrefix(t, "data-ciphers "):
-			hasDataCiphers = true
+		case "cipher":
+			if len(f) > 1 {
+				cipher = strings.ToUpper(f[1])
+			}
 		}
 	}
 	if !hasRemote {
@@ -52,38 +82,112 @@ func buildExportOVPN(raw string) (string, error) {
 	}
 
 	authBlock := []string{"<auth-user-pass>", "vpn", "vpn", "</auth-user-pass>"}
-	out := make([]string, 0, len(lines)+6)
+	out := make([]string, 0, len(lines))
 	authDone := hasAuthBlock
+	hasDataCiphers := false
+	hasDCLine := hasDirective(lines, "data-ciphers") || hasDirective(lines, "ncp-ciphers")
+	inBlock = ""
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln)
-		if !authDone && (t == "auth-user-pass" || strings.HasPrefix(t, "auth-user-pass ")) {
-			out = append(out, authBlock...)
-			authDone = true
+		if inBlock != "" {
+			if t == "</"+inBlock+">" {
+				inBlock = ""
+				out = append(out, t)
+			} else if t != "" {
+				out = append(out, t)
+			}
 			continue
 		}
-		out = append(out, ln)
-		if !hasDataCiphers && strings.HasPrefix(t, "cipher ") {
-			out = append(out, "data-ciphers AES-128-CBC:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305")
+		if tag, ok := inlineOpenTag(t); ok {
+			inBlock = tag
+			out = append(out, t)
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
+			continue
+		}
+		f := strings.Fields(t)
+		key := f[0]
+		if exportDropDirectives[key] {
+			continue
+		}
+		switch key {
+		case "auth-user-pass":
+			if !authDone {
+				out = append(out, authBlock...)
+				authDone = true
+			}
+			continue
+		case "data-ciphers", "ncp-ciphers":
+			list := ""
+			if len(f) > 1 {
+				list = f[1]
+			}
+			if cipher != "" && !cipherListHas(list, cipher) {
+				if list == "" {
+					list = cipher
+				} else {
+					list += ":" + cipher
+				}
+			}
+			if list == "" {
+				continue
+			}
+			out = append(out, "data-ciphers "+list)
+			hasDataCiphers = true
+			continue
+		}
+		out = append(out, t)
+		if key == "cipher" && !hasDataCiphers && !hasDCLine {
+			out = append(out, "data-ciphers "+exportDataCiphers(cipher))
 			hasDataCiphers = true
 		}
 	}
 	if !authDone {
 		out = append(out, authBlock...)
 	}
-	cfg := strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
-	return cfg, nil
+	return strings.Join(out, "\n") + "\n", nil
 }
 
-// ovpnShareLink 生成 ovpn:// 分享链接：标准 Base64 内嵌整份配置。
-// Throne 没有 OpenVPN 标准分享链接（文档确认，分享走 throne:// 深链，
-// 或直接导入 .ovpn 文件/粘贴文本）；ovpn:// 是 Hiddify、Cipher 等
-// 客户端认的生态格式。界面上要注明这个兼容范围。
-func ovpnShareLink(config, name string) string {
-	link := "ovpn://" + base64.StdEncoding.EncodeToString([]byte(config))
-	if name = strings.TrimSpace(name); name != "" {
-		link += "#" + strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+// inlineOpenTag 识别 <ca>、<auth-user-pass> 这类内嵌块的开头行。
+func inlineOpenTag(t string) (string, bool) {
+	if len(t) < 3 || t[0] != '<' || t[len(t)-1] != '>' || strings.HasPrefix(t, "</") {
+		return "", false
 	}
-	return link
+	tag := strings.TrimSpace(t[1 : len(t)-1])
+	if tag == "" || strings.ContainsAny(tag, " \t<>") {
+		return "", false
+	}
+	return tag, true
+}
+
+func cipherListHas(list, cipher string) bool {
+	for _, c := range strings.Split(list, ":") {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(c), "?"), cipher) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDirective 看配置里有没有（未注释的）某指令，用来避免 cipher 行后重复补。
+func hasDirective(lines []string, key string) bool {
+	for _, ln := range lines {
+		f := strings.Fields(ln)
+		if len(f) > 0 && f[0] == key {
+			return true
+		}
+	}
+	return false
+}
+
+// exportDataCiphers 与面板命令行传的一致，并保证含 cipher 指定的算法。
+func exportDataCiphers(cipher string) string {
+	list := "AES-128-CBC:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+	if cipher != "" && !cipherListHas(list, cipher) {
+		list += ":" + cipher
+	}
+	return list
 }
 
 func (m *Manager) exportExit(slot int) (exitExport, error) {
@@ -111,7 +215,6 @@ func (m *Manager) exportExit(slot int) (exitExport, error) {
 			Name:     name,
 			FileName: fileName + ".ovpn",
 			Config:   cfg,
-			Link:     ovpnShareLink(cfg, name),
 		}, nil
 	}
 	return exitExport{}, errExitGone

@@ -857,8 +857,10 @@ $('#crsave').onclick = async e => {
 };
 
 // ---- 出口导出到手机 ----
-// 手机直连出口（Throne 添加 OpenVPN 导入 .ovpn / 粘贴配置文本），
-// 流量不经过服务器。分享链接是 ovpn:// 格式（Hiddify 等认，Throne 不认）。
+// 手机直连出口，流量不经过服务器：下载 .ovpn 用 Throne / OpenVPN Connect /
+// OpenVPN for Android 打开，或复制配置文本粘贴导入。不给分享链接和二维码——
+// v1.7.32 的 ovpn 链接没有客户端认（Throne 实测 Unsupported link type），整份配置
+// 约 5KB（含证书）也超出二维码容量。
 let curOvpn = null;
 
 async function openExitExport(slot, btn){
@@ -869,12 +871,6 @@ async function openExitExport(slot, btn){
   if(btn) btn.disabled = false;
   curOvpn = d;
   $('#ovtitle').textContent = d.name || '';
-  // 链接只显示截断预览：全文有几千字符，展开会把按钮区顶出屏幕（v1.7.32 手机实测）。
-  // 完整链接只进剪贴板/下载/二维码，不进页面文本，免得手动选中时混进页面文字。
-  const link = d.link || '';
-  $('#ovlink').textContent = link.length > 96
-    ? link.slice(0, 96) + '…（共 ' + link.length + ' 字符，点「复制链接」复制完整链接）'
-    : link;
   $('#ovtext').value = d.config || '';
   openModal('ovpnbox');
 }
@@ -891,13 +887,6 @@ $('#ovdl').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast('已下载 ' + a.download);
 };
-$('#ovqr').onclick = () => {
-  if(!curOvpn) return;
-  if(typeof showLinkQR === 'function')
-    showLinkQR({dataset: {link: curOvpn.link}}, curOvpn.name || 'OpenVPN');
-  else toast('二维码不可用', true);
-};
-$('#ovcopylink').onclick = () => { if(curOvpn) copy(curOvpn.link, '链接已复制'); };
 $('#ovcopy').onclick = () => { if(curOvpn) copy(curOvpn.config, '配置已复制'); };
 
 // ---- 导出 ----

@@ -164,14 +164,13 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
 
 /* 出口导出到手机弹窗：同 qrbox 豁免手机全屏抽屉，居中小对话框。
    v1.7.33：body 必须能收缩（flex:1 + min-height:0）内部滚动，head/foot 固定不被顶走。
-   之前 body 是 flex:none，ovpn:// 链接全文展开把按钮区顶出屏幕，手机上点不到复制按钮。 */
+   之前 body 是 flex:none，长内容把按钮区顶出屏幕，手机上点不到复制按钮。 */
 #ovpnbox.modal{padding:20px;align-items:center;justify-content:center}
 #ovpnbox .sheet{width:min(560px,calc(100vw - 48px));height:auto;max-height:86vh;min-height:0;border-radius:6px;border:1px solid var(--line)}
 #ovpnbox .sheet .head,#ovpnbox .sheet .foot{flex:none}
 #ovpnbox .sheet .body{flex:1 1 auto;min-height:0;overflow:auto}
 #ovpnbox .sheet .foot{border-radius:0 0 6px 6px;flex-wrap:wrap}
-#ovpnbox .share{max-height:76px;overflow:auto}
-#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:96px;max-height:160px}
+#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:160px;max-height:50vh}
 /* 二维码弹窗里的链接预览同样封顶，长链接不把关闭按钮顶走 */
 #qrbox .qrshare{max-height:76px;overflow:auto}
 /* WARP/节点链接卡的链接预览封顶（JS 已截断，这里兜底） */

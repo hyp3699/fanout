@@ -1,11 +1,10 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
 	"strings"
 	"testing"
 )
@@ -103,34 +102,101 @@ func TestBuildExportOVPNVariants(t *testing.T) {
 	}
 }
 
-func TestOVPNShareLinkRoundTrip(t *testing.T) {
-	cfg, err := buildExportOVPN(testOVPNRaw)
+// VPN Gate API 实际下发的形态（2026-12 抓取，证书截短）：CRLF、大量注释、
+// auth-user-pass 被注释掉、data-ciphers 只有 AES-128-CBC、proxy 行用 ; 注释。
+const testOVPNVPNGate = "###############################################################################\r\n" +
+	"# OpenVPN 2.0 Sample Configuration File\r\n" +
+	"dev tun\r\n\r\n" +
+	"proto tcp\r\n" +
+	"remote 218.112.23.210 1776\r\n" +
+	";http-proxy-retry\r\n" +
+	";http-proxy [proxy server] [proxy port]\r\n" +
+	"cipher AES-128-CBC\r\n" +
+	"data-ciphers AES-128-CBC\r\n" +
+	"auth SHA1\r\n" +
+	"resolv-retry infinite\r\nnobind\r\npersist-key\r\npersist-tun\r\nclient\r\nverb 3\r\n" +
+	"#auth-user-pass\r\n\r\n" +
+	"<ca>\r\n-----BEGIN CERTIFICATE-----\r\nMIIFazCCA1Og\r\n-----END CERTIFICATE-----\r\n\r\n</ca>\r\n\r\n" +
+	"<cert>\r\n-----BEGIN CERTIFICATE-----\r\nMIICxjCCAa4C\r\n-----END CERTIFICATE-----\r\n\r\n</cert>\r\n\r\n" +
+	"<key>\r\n-----BEGIN RSA PRIVATE KEY-----\r\nMIIEpAIBAAKC\r\n-----END RSA PRIVATE KEY-----\r\n\r\n</key>\r\n\r\n"
+
+func TestBuildExportOVPNVPNGateReal(t *testing.T) {
+	cfg, err := buildExportOVPN(testOVPNVPNGate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := ovpnShareLink(cfg, "🇯🇵 日本 1.2.3.4")
-	if !strings.HasPrefix(link, "ovpn://") {
-		t.Fatalf("链接应以 ovpn:// 开头：%s", link)
+	if strings.Contains(cfg, "\r") {
+		t.Error("导出配置不应留 CR")
 	}
-	payload, frag, ok := strings.Cut(strings.TrimPrefix(link, "ovpn://"), "#")
-	if !ok {
-		t.Fatalf("链接缺少 #名称：%s", link)
-	}
-	decoded, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		t.Fatalf("链接 payload 不是标准 Base64：%v", err)
-	}
-	if string(decoded) != cfg {
-		t.Error("链接解码后应与导出配置逐字一致")
-	}
-	for _, want := range []string{"remote vpn123456789.opengw.net 1194", "<auth-user-pass>", "vpn"} {
-		if !strings.Contains(string(decoded), want) {
-			t.Errorf("链接解出的配置缺少 %q", want)
+	for _, ln := range strings.Split(strings.TrimRight(cfg, "\n"), "\n") {
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, ";") {
+			t.Errorf("导出配置不应留空行/注释：%q", ln)
 		}
 	}
-	name, err := url.QueryUnescape(frag)
-	if err != nil || name != "🇯🇵 日本 1.2.3.4" {
-		t.Errorf("链接名称往返不一致：%q %v", name, err)
+	want := "dev tun\nproto tcp\nremote 218.112.23.210 1776\ncipher AES-128-CBC\ndata-ciphers AES-128-CBC\nauth SHA1\n" +
+		"resolv-retry infinite\nnobind\npersist-key\npersist-tun\nclient\nverb 3\n" +
+		"<ca>\n-----BEGIN CERTIFICATE-----\nMIIFazCCA1Og\n-----END CERTIFICATE-----\n</ca>\n" +
+		"<cert>\n-----BEGIN CERTIFICATE-----\nMIICxjCCAa4C\n-----END CERTIFICATE-----\n</cert>\n" +
+		"<key>\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKC\n-----END RSA PRIVATE KEY-----\n</key>\n" +
+		"<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n"
+	if cfg != want {
+		t.Errorf("导出配置不对：\n%s\n--- 期望 ---\n%s", cfg, want)
+	}
+}
+
+func TestBuildExportOVPNCipherAndDrop(t *testing.T) {
+	// data-ciphers 不含 cipher 指定的老算法：补上，否则 2.6 内核协商失败
+	cfg, err := buildExportOVPN("client\nremote 1.2.3.4 443\ncipher AES-128-CBC\ndata-ciphers AES-256-GCM:AES-128-GCM\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cfg, "data-ciphers AES-256-GCM:AES-128-GCM:AES-128-CBC\n") || strings.Count(cfg, "data-ciphers") != 1 {
+		t.Errorf("data-ciphers 应补上 AES-128-CBC 且只一行\n%s", cfg)
+	}
+	// data-ciphers 写在 cipher 前面也不重复补
+	cfg, _ = buildExportOVPN("client\nremote 1.2.3.4 443\ndata-ciphers AES-128-CBC\ncipher AES-128-CBC\n")
+	if strings.Count(cfg, "data-ciphers") != 1 {
+		t.Errorf("data-ciphers 不应重复\n%s", cfg)
+	}
+	// 只在服务器本机有意义的指令去掉；auth-user-pass 文件路径换成内嵌
+	raw := "client\nremote 1.2.3.4 443\nmanagement 127.0.0.1 7505\nlog /var/log/x.log\nstatus s.txt\n" +
+		"script-security 2\nup /etc/up.sh\ndown /etc/down.sh\nroute-nopull\npull-filter ignore redirect-gateway\n" +
+		"daemon\nroute-noexec\nifconfig-noexec\nsetenv FOO 1\nauth-nocache\nauth-user-pass /run/fanout/auth.txt\n"
+	cfg, err = buildExportOVPN(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"management", "log ", "status", "script-security", "up ", "down ", "route-nopull",
+		"pull-filter", "daemon", "noexec", "setenv", "auth-nocache", "/run/fanout", "auth-user-pass /"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("导出配置不应含 %q\n%s", bad, cfg)
+		}
+	}
+	if cfg != "client\nremote 1.2.3.4 443\n<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n" {
+		t.Errorf("导出配置不对：\n%s", cfg)
+	}
+}
+
+func TestExitExportNoShareLink(t *testing.T) {
+	// ovpn:// 没有手机客户端认（Throne 实测报 Unsupported link type），
+	// 整份配置 ~10KB 也远超二维码容量（约 2.9KB）：接口和界面都不再给链接/二维码。
+	b, err := json.Marshal(exitExport{Name: "n", FileName: "f.ovpn", Config: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "link") {
+		t.Errorf("导出响应不应再有 link：%s", b)
+	}
+	for _, f := range []string{"web.go", "web/app.js"} {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"ovpn://", "ovcopylink", "ovqr", "ovlink"} {
+			if strings.Contains(string(src), bad) {
+				t.Errorf("%s 不应再含 %q", f, bad)
+			}
+		}
 	}
 }
 
@@ -155,7 +221,7 @@ func TestExportExit(t *testing.T) {
 	if !strings.HasSuffix(exp.FileName, ".ovpn") || !strings.Contains(exp.FileName, "JP") {
 		t.Errorf("文件名不对：%s", exp.FileName)
 	}
-	if !strings.Contains(exp.Config, "<auth-user-pass>") || !strings.HasPrefix(exp.Link, "ovpn://") {
+	if !strings.Contains(exp.Config, "<auth-user-pass>") || !strings.Contains(exp.Config, "<ca>") {
 		t.Errorf("导出内容不完整：%+v", exp)
 	}
 	// 存量无配置：明确提示重新创建
@@ -179,7 +245,7 @@ func TestAPIExitExport(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &exp); err != nil {
 		t.Fatal(err)
 	}
-	if exp.Config == "" || exp.Link == "" || exp.FileName == "" {
+	if exp.Config == "" || exp.FileName == "" {
 		t.Errorf("导出响应字段不齐：%+v", exp)
 	}
 
