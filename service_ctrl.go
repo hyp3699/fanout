@@ -226,8 +226,12 @@ func firewallSnapshot() firewallInfo {
 		case "xhttp-udp-tls", "naiveproxy":
 			need = []string{"tcp", "udp"}
 		}
+		fwPort := n.Port
+		if n.PublicPort > 0 {
+			fwPort = n.PublicPort
+		}
 		info.Inbounds = append(info.Inbounds, firewallPort{
-			File: n.File, Kind: n.Kind, Tag: n.Tag, Port: n.Port,
+			File: n.File, Kind: n.Kind, Tag: n.Tag, Port: fwPort,
 			TCP: n.PortOK["tcp"], UDP: n.PortOK["udp"], Need: need,
 		})
 	}
@@ -261,8 +265,12 @@ func syncFirewall() (int, error) {
 		case "xhttp-udp-tls", "naiveproxy":
 			need = []string{"tcp", "udp"}
 		}
+		fwPort := n.Port
+		if n.PublicPort > 0 {
+			fwPort = n.PublicPort
+		}
 		for _, proto := range need {
-			if err := allowPort(n.Port, proto); err != nil {
+			if err := allowPort(fwPort, proto); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}

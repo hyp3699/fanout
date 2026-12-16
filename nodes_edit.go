@@ -89,6 +89,13 @@ func deleteNode(file string, removeCDN bool) error {
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
 	_ = doc
+	if n.SelfSteal {
+		// 删掉最后一个偷自己节点：撤 SNI 分流、恢复原 443 站点。
+		if err := removeSelfStealStreamIfNoNodes(); err != nil {
+			_ = applySingboxReload()
+			return fmt.Errorf("节点已删除，但撤 SNI 分流失败: %w", err)
+		}
+	}
 	return applySingboxReload()
 }
 
@@ -97,6 +104,9 @@ func setNodePort(file string, newPort int) (*node, error) {
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return nil, err
+	}
+	if n.SelfStealMode == selfStealModeSNI {
+		return nil, fmt.Errorf("这是 SNI 分流的偷自己节点，对外端口固定 443、本机后端端口由分流管理，不能在这里改；要换端口请删掉重建并填非 443 端口")
 	}
 	if !validPort(newPort) {
 		return nil, fmt.Errorf("端口必须在 1-65535 之间")

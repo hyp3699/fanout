@@ -79,38 +79,47 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	t.Helper()
 	dir := t.TempDir()
 	lp := panelLayout{
-		Bin:            filepath.Join(dir, "sing-box"),
-		ConfDir:        filepath.Join(dir, "conf"),
-		URLDir:         filepath.Join(dir, "url"),
-		SubFile:        filepath.Join(dir, "sub.txt"),
-		MainConfig:     filepath.Join(dir, "conf", "config.json"),
-		SelfCert:       filepath.Join(dir, "cert.pem"),
-		SelfKey:        filepath.Join(dir, "private.key"),
-		UserManagerDir: filepath.Join(dir, "user_manager"),
-		LimitsDir:      filepath.Join(dir, "user_manager", "limits"),
-		TrafficState:   filepath.Join(dir, "user_manager", "traffic", "state.json"),
-		SpeedStore:     filepath.Join(dir, "user_manager", "speed_limits.json"),
-		CertDirs:       []string{filepath.Join(dir, "cert")},
-		CertTrash:      filepath.Join(dir, "trash", "cert"),
-		NginxConfDir:   filepath.Join(dir, "nginx"),
-		NginxUserDir:   filepath.Join(dir, "nginx", "users"),
-		NginxSubConf:   filepath.Join(dir, "nginx", "singbox_sub.conf"),
-		NginxTrashDir:  filepath.Join(dir, "trash", "nginx"),
-		QuickDir:       filepath.Join(dir, "quick"),
-		QuickBin:       filepath.Join(dir, "cloudflared"),
-		QuickUnitDir:   filepath.Join(dir, "units"),
-		CFTokenFile:    filepath.Join(dir, "token"),
-		CFGlobalFile:   filepath.Join(dir, "cf-global.json"),
-		CFCredsFile:    filepath.Join(dir, "cf-creds.json"),
-		AcmeSh:         filepath.Join(dir, ".acme.sh", "acme.sh"),
-		FanoutDir:      dir,
-		SubServiceURL:  "http://127.0.0.1:18080",
+		Bin:                  filepath.Join(dir, "sing-box"),
+		ConfDir:              filepath.Join(dir, "conf"),
+		URLDir:               filepath.Join(dir, "url"),
+		SubFile:              filepath.Join(dir, "sub.txt"),
+		MainConfig:           filepath.Join(dir, "conf", "config.json"),
+		SelfCert:             filepath.Join(dir, "cert.pem"),
+		SelfKey:              filepath.Join(dir, "private.key"),
+		UserManagerDir:       filepath.Join(dir, "user_manager"),
+		LimitsDir:            filepath.Join(dir, "user_manager", "limits"),
+		TrafficState:         filepath.Join(dir, "user_manager", "traffic", "state.json"),
+		SpeedStore:           filepath.Join(dir, "user_manager", "speed_limits.json"),
+		CertDirs:             []string{filepath.Join(dir, "cert")},
+		CertTrash:            filepath.Join(dir, "trash", "cert"),
+		NginxConfDir:         filepath.Join(dir, "nginx", "conf.d"),
+		NginxUserDir:         filepath.Join(dir, "nginx", "conf.d", "users"),
+		NginxSubConf:         filepath.Join(dir, "nginx", "conf.d", "singbox_sub.conf"),
+		NginxTrashDir:        filepath.Join(dir, "trash", "nginx"),
+		NginxMainConf:        filepath.Join(dir, "nginx", "nginx.conf"),
+		NginxSitesEnabledDir: filepath.Join(dir, "nginx", "sites-enabled"),
+		NginxStreamConf:      filepath.Join(dir, "nginx", "fanout-selfsteal-stream.conf"),
+		QuickDir:             filepath.Join(dir, "quick"),
+		QuickBin:             filepath.Join(dir, "cloudflared"),
+		QuickUnitDir:         filepath.Join(dir, "units"),
+		CFTokenFile:          filepath.Join(dir, "token"),
+		CFGlobalFile:         filepath.Join(dir, "cf-global.json"),
+		CFCredsFile:          filepath.Join(dir, "cf-creds.json"),
+		SelfStealFile:        filepath.Join(dir, "selfsteal.json"),
+		SelfStealDir:         filepath.Join(dir, "selfsteal"),
+		AcmeSh:               filepath.Join(dir, ".acme.sh", "acme.sh"),
+		FanoutDir:            dir,
+		SubServiceURL:        "http://127.0.0.1:18080",
 	}
 	for _, d := range []string{lp.ConfDir, lp.URLDir, lp.UserManagerDir, lp.LimitsDir,
-		lp.CertDirs[0], lp.NginxConfDir, lp.NginxUserDir, lp.QuickDir, lp.QuickUnitDir} {
+		lp.CertDirs[0], lp.NginxConfDir, lp.NginxUserDir, lp.NginxSitesEnabledDir,
+		lp.QuickDir, lp.QuickUnitDir} {
 		if err := os.MkdirAll(d, 0755); err != nil {
 			t.Fatalf("建目录失败: %v", err)
 		}
+	}
+	if err := os.WriteFile(lp.NginxMainConf, []byte("events {}\nhttp {\n    include "+lp.NginxConfDir+"/*.conf;\n}\n"), 0644); err != nil {
+		t.Fatalf("写 nginx.conf 失败: %v", err)
 	}
 	fake := &fakeExec{out: map[string]string{}}
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable

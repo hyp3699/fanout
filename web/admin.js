@@ -399,7 +399,9 @@ function nodeBadges(n){
   if(n.hop_on) out.push(tag('acc', '端口跳跃' + (n.hop_range ? ' ' + n.hop_range : '')));
   if(n.obfs_on) out.push(tag('acc', hy2ObfsName(n.obfs_type) + ' 混淆'));
   if(n.tls && !n.reality) out.push(tag('', 'TLS'));
-  if(n.reality) out.push(tag('warn', n.self_steal ? 'Reality 偷自己' : 'Reality'));
+  if(n.reality) out.push(tag('warn', n.self_steal
+    ? ('Reality 偷自己' + (n.self_steal_mode === 'sni' ? ' · SNI分流' : ''))
+    : 'Reality'));
   return out.join('');
 }
 
@@ -474,7 +476,7 @@ function nodeCardHTML(n){
     return '<div class="card" data-file="' + esc(n.file) + '">'
       + '<div class="top"><span class="name">' + esc(n.tag) + '</span>'
       + '<span class="badge">' + esc(n.protocol) + '</span>'
-      + '<span class="badge acc">:' + n.port + '</span></div>'
+      + '<span class="badge acc">:' + (n.public_port || n.port) + '</span></div>'
       + '<div class="sub">' + (n.remark ? esc(n.remark) + ' · ' : '') + users + ' 个用户' + esc(nodeLimitText(n)) + esc(quick) + '</div>'
       + '<div class="nrow"><div class="nbadges">' + nodeBadges(n) + '</div>'
       + '<div class="nacts">'
@@ -851,6 +853,7 @@ function nodeSheetHTML(n, config){
     + '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>基本信息</h3>'
     + '<div class="kvgrid">'
     + '<div class="kvitem"><b>' + n.port + '</b><span>监听端口（' + esc(n.listen || '::') + '）</span></div>'
+    + (n.public_port ? '<div class="kvitem"><b>' + n.public_port + '</b><span>对外端口（SNI分流）</span></div>' : '')
     + '<div class="kvitem"><b>' + (n.users || []).length + '</b><span>用户</span></div>'
     + '<div class="kvitem"><b>' + esc(n.protocol) + '</b><span>协议</span></div>'
     + '<div class="kvitem"><b>' + esc(n.file) + '</b><span>配置文件</span></div>'
@@ -868,9 +871,11 @@ function nodeSheetHTML(n, config){
     + '<div class="sec"><h3>用户<button data-credall="1" style="margin-left:auto">全部换新</button></h3>'
     + (users || '<div class="hintline">这个入站还没有用户</div>') + '</div>'
 
-    + (n.quick ? '' : ('<div class="sec"><h3>修改端口</h3>'
-    + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
-    + '<button class="primary" id="nPortSave">保存</button></div></div>'))
+    + (n.quick ? '' : (n.self_steal_mode === 'sni'
+      ? '<div class="sec"><h3>修改端口</h3><div class="hintline">SNI 分流节点对外固定 443、本机后端端口由分流管理，不能在这里改；要换端口请删掉重建并填非 443 端口。</div></div>'
+      : ('<div class="sec"><h3>修改端口</h3>'
+      + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
+      + '<button class="primary" id="nPortSave">保存</button></div></div>')))
 
     + (isReality ? ('<div class="sec"><h3>Reality 伪装域名</h3>'
       + '<div class="rowbtn"><select id="nSNI" style="flex:1;min-width:150px">'
@@ -3743,7 +3748,13 @@ function renderSelfSteal(d){
                  : tag('', '未开启'))
     + '</div>'
     + '<div class="sub">Reality 探测连接转到本机真网站：域名/证书/网站/IP 全对得上。'
-    + '域名 DNS 必须灰云朵直指这台服务器。伪装站只听本机回环 ' + (d.nginx_port || 8443) + '。</div>';
+    + '域名 DNS 必须灰云朵直指这台服务器。伪装站只听本机回环 ' + (d.nginx_port || 8443) + '。'
+    + (d.enabled && d.mode === 'sni'
+      ? '443 共用方式：nginx 按 SNI 分流（Reality 本机端口 ' + (d.reality_port || '-') + '，原有 https 站点本机端口 ' + (d.https_port || '-') + '，链接仍是域名:443）。代价：sing-box 看到的来源 IP 是 127.0.0.1，按 IP 限速/日志来源受影响，按用户限速不受影响。'
+      : (d.enabled && d.mode === 'direct'
+        ? '443 共用方式：Reality 直接听 443。'
+        : (d.enabled ? '443 共用方式：分流未安装，建偷自己 443 节点时按占用情况决定直连还是 SNI 分流。' : '')))
+    + '</div>';
   if(d.enabled && cur.admin){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
@@ -3781,7 +3792,7 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'disable'){
-    if(!(await confirmBox('关闭偷自己伪装站？\n网盘文件保留。注意：已建的偷自己 Reality 入站探测连接将无处可转，伪装失效。'))) return;
+    if(!(await confirmBox('关闭偷自己伪装站？\n网盘文件保留。SNI 分流会一并撤掉并恢复原有 443 站点。注意：已建的偷自己 Reality 入站探测连接将无处可转，伪装失效。'))) return;
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));
     if(d.error) return toast(d.error, true);
     toast('伪装站已关闭');

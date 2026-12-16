@@ -206,15 +206,18 @@ type node struct {
 	TLS       bool   `json:"tls"`
 	Reality   bool   `json:"reality"`
 	SelfSteal bool   `json:"self_steal,omitempty"` // Reality 偷自己（handshake 指本机伪装站）
-	EncOn     bool   `json:"enc_on"`               // VLESS 入站开了加密（decryption 字段在）
-	encKey    string `json:"-"`                    // 客户端 encryption 密钥，由 decryption 推导，只放内存
-	SNI       string `json:"sni,omitempty"`
-	Handshake string `json:"handshake,omitempty"`
-	CertPath  string `json:"cert_path,omitempty"`
-	KeyPath   string `json:"key_path,omitempty"`
-	Method    string `json:"method,omitempty"`
-	Psk       string `json:"psk,omitempty"`        // Snell：顶层共享密钥（没有 users 数组）
-	SnellMode string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
+	// SNI 分流时入站只听回环 Port，对外/链接端口是 PublicPort（443）。
+	PublicPort    int    `json:"public_port,omitempty"`
+	SelfStealMode string `json:"self_steal_mode,omitempty"` // direct / sni
+	EncOn         bool   `json:"enc_on"`                    // VLESS 入站开了加密（decryption 字段在）
+	encKey        string `json:"-"`                         // 客户端 encryption 密钥，由 decryption 推导，只放内存
+	SNI           string `json:"sni,omitempty"`
+	Handshake     string `json:"handshake,omitempty"`
+	CertPath      string `json:"cert_path,omitempty"`
+	KeyPath       string `json:"key_path,omitempty"`
+	Method        string `json:"method,omitempty"`
+	Psk           string `json:"psk,omitempty"`        // Snell：顶层共享密钥（没有 users 数组）
+	SnellMode     string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
 
 	// 协议可选参数（v1.7.11 放开编辑；没设时为零值，界面按默认值显示）
 	Congestion     string          `json:"congestion,omitempty"`       // TUIC：cubic / new_reno / bbr
@@ -536,6 +539,20 @@ func describeNode(file string, doc map[string]any) *node {
 			}
 		}
 	}
+	if n.SelfSteal {
+		// SNI 分流的入站只听回环后端端口，对外仍是 443；直连的
+		// 对外端口就是监听端口。状态里记的 RealityPort 对上才算分流，
+		// 免得把手改的回环入站误认成 443 节点。
+		st := loadSelfStealState()
+		if (n.Listen == "127.0.0.1" || n.Listen == "::1") &&
+			st.RealityPort > 0 && n.Port == st.RealityPort &&
+			(st.Domain == "" || n.SNI == st.Domain) {
+			n.PublicPort = 443
+			n.SelfStealMode = selfStealModeSNI
+		} else if n.Port == 443 {
+			n.SelfStealMode = selfStealModeDirect
+		}
+	}
 	// ShadowTLS 的握手域名在入站顶层 handshake 节里（不是 tls 里）。
 	if n.Handshake == "" {
 		if hs := obj(ib["handshake"]); hs != nil {
@@ -566,8 +583,13 @@ func fillNodeRuntime(nodes []*node) {
 	configMigrated := false
 	for _, n := range nodes {
 		if n.Port > 0 {
-			n.PortOK["tcp"] = nftPortOpen(chain, n.Port, "tcp")
-			n.PortOK["udp"] = nftPortOpen(chain, n.Port, "udp")
+			// SNI 分流入站只听回环，放行看对外 443，不看后端端口。
+			fwPort := n.Port
+			if n.PublicPort > 0 {
+				fwPort = n.PublicPort
+			}
+			n.PortOK["tcp"] = nftPortOpen(chain, fwPort, "tcp")
+			n.PortOK["udp"] = nftPortOpen(chain, fwPort, "udp")
 		}
 		unit := quickUnitForNode(n)
 		n.QuickUnit = unit
@@ -934,6 +956,11 @@ type nodeCreateSpec struct {
 	// （speedtest/filebrowser/cloudreve），建入站前先把伪装站开好。
 	SelfSteal        bool   `json:"self_steal"`
 	SelfStealService string `json:"self_steal_service"`
+
+	// 内部字段（不收界面 JSON）：SNI 分流时入站实际听回环，
+	// PublicPort 是链接对外端口（443）。
+	Listen     string `json:"-"`
+	PublicPort int    `json:"-"`
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -1011,6 +1038,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if spec.Quick {
 		// 只给本机的 cloudflared 用，不对外暴露
 		listen = "127.0.0.1"
+	}
+	if spec.Listen != "" {
+		listen = spec.Listen
 	}
 	ib := map[string]any{
 		"type":        info.Proto,
@@ -1588,12 +1618,28 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	if !ok {
 		return nil, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
 	}
+	actualPort := 0
 	if spec.SelfSteal {
 		// 偷自己只对 Reality 入站有意义；先把伪装站开好（装选中的
 		// 服务、写 nginx 站点），入站 handshake 才有地方指。
 		// 下载网盘二进制可能要一会儿，放在 confMu 外面，别堵别的入站操作。
 		if info.TLS != "reality" {
 			return nil, fmt.Errorf("偷自己只能用在 Reality 入站上")
+		}
+		desiredPort := spec.Port
+		if desiredPort == 0 {
+			// 正常 HTTPS 站都在 443，Reality 站 443 伪装最完整。
+			desiredPort = 443
+		}
+		if desiredPort == 443 {
+			// 同一域名 443 只能路由一个偷自己入站（直连或 SNI 分流都一样）。
+			for _, existing := range scanSelfStealNodes() {
+				if existing.PublicPort == 443 ||
+					(existing.Port == 443 && existing.Listen != "127.0.0.1" && existing.Listen != "::1") ||
+					((existing.Listen == "127.0.0.1" || existing.Listen == "::1") && existing.SNI == strings.TrimSpace(spec.Domain)) {
+					return nil, fmt.Errorf("已经有偷自己 443 节点 %s，同一域名只能路由一个；第二个请填非 443 端口，或先删旧节点", existing.File)
+				}
+			}
 		}
 		service := strings.TrimSpace(spec.SelfStealService)
 		if service == "" {
@@ -1603,12 +1649,17 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 				service = selfStealSpeedtest
 			}
 		}
-		if _, err := enableSelfSteal(spec.Domain, service); err != nil {
+		st, err := enableSelfStealForPort(spec.Domain, service, desiredPort)
+		if err != nil {
 			return nil, fmt.Errorf("偷自己伪装站没开起来: %w", err)
 		}
-		if spec.Port == 0 {
-			// 正常 HTTPS 站都在 443，Reality 站 443 伪装最完整。
-			spec.Port = 443
+		spec.Port = desiredPort
+		actualPort = desiredPort
+		if desiredPort == 443 && st.Mode == selfStealModeSNI {
+			// SNI 分流：入站只听回环后端端口，链接对外仍 443。
+			actualPort = st.RealityPort
+			spec.Listen = "127.0.0.1"
+			spec.PublicPort = 443
 		}
 	}
 	confMu.Lock()
@@ -1618,6 +1669,9 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 		return nil, fmt.Errorf("编号用完了，先清理一些旧入站")
 	}
 	port := spec.Port
+	if actualPort > 0 {
+		port = actualPort
+	}
 	if port == 0 {
 		// 临时隧道专用入站固定 8101（脚本也是这样），别的类型随机挑空闲端口
 		p, err := pickFreePort(info.Net)
@@ -1682,8 +1736,12 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	// cloudflared 连本机，防火墙端口用不上。
 	protos := kindNetProtos(spec.Kind)
 	if !spec.Quick {
+		fwPort := port
+		if spec.PublicPort > 0 {
+			fwPort = spec.PublicPort
+		}
 		for _, proto := range protos {
-			if err := allowPort(port, proto); err != nil {
+			if err := allowPort(fwPort, proto); err != nil {
 				cleanup()
 				return nil, fmt.Errorf("放行端口失败: %w", err)
 			}
@@ -1804,6 +1862,9 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		host = n.SNI
 	}
 	port := n.Port
+	if n.PublicPort > 0 {
+		port = n.PublicPort
+	}
 	path := n.Path
 	if path == "" {
 		path = "/"

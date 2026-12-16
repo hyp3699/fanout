@@ -4286,6 +4286,23 @@ async function run(name, want, fn){
     && ssHTML.includes('data-ssact="password"') && ssHTML.includes('data-ssact="log"'),
     '偷自己区有切换/关闭/改密码/日志按钮');
   assert(ssHTML.includes('灰云朵'), '偷自己区提醒 DNS 灰云朵');
+  // SNI 分流模式：明示共用方式、后端端口与来源 IP 代价。
+  ctx.renderSelfSteal({
+    enabled: true, domain: 'drive.example.com', service: 'speedtest', nginx_port: 8443,
+    mode: 'sni', stream_installed: true, reality_port: 18443, https_port: 18444,
+    cert_domains: ['drive.example.com'],
+    services: [
+      {id: 'speedtest', label: '测速站', installed: true, active: true},
+      {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
+      {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
+    ],
+  });
+  const sniHTML = el('#selfsteal').innerHTML;
+  assert(sniHTML.includes('nginx 按 SNI 分流') && sniHTML.includes('18443')
+    && sniHTML.includes('18444') && sniHTML.includes('链接仍是域名:443'),
+    '偷自己区明示 SNI 分流模式与后端端口');
+  assert(sniHTML.includes('来源 IP 是 127.0.0.1') && sniHTML.includes('按用户限速不受影响'),
+    '偷自己区注明 SNI 分流来源 IP 代价');
   ctx.renderSelfSteal({enabled: false, domain: '', service: '', nginx_port: 8443,
     cert_domains: [], services: [
       {id: 'speedtest', label: '测速站', installed: true, active: false},

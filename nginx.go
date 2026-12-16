@@ -475,7 +475,30 @@ func normalizeTarget(raw string) (string, error) {
 	return t, nil
 }
 
-// nginxSubDomain 从 singbox_sub.conf 里取订阅主站的域名与端口。
+// nginxSubListenPort 取订阅主站实际 listen 端口（SNI 分流时是回环后端端口）。
+func nginxSubListenPort() string {
+	lp := panelPaths()
+	blob, err := os.ReadFile(lp.NginxSubConf)
+	if err != nil {
+		return ""
+	}
+	if parsed, err := parseNginxConf(string(blob)); err == nil {
+		for _, l := range nginxHTTPListens(parsed) {
+			if l.hasParam("ssl") && !l.hasParam("quic") {
+				return strconv.Itoa(l.Port)
+			}
+		}
+	}
+	if v := matchAll(string(blob), `(?m)^\s*listen\s+([^;]+);`); len(v) > 0 {
+		if p := regexp.MustCompile(`\d+`).FindString(v[0]); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// nginxSubDomain 从 singbox_sub.conf 里取订阅主站的域名与对外端口。
+// SNI 分流时站点挪到回环后端端口，对外仍是 443，订阅链接不能带后端端口。
 func nginxSubDomain() (string, string) {
 	lp := panelPaths()
 	blob, err := os.ReadFile(lp.NginxSubConf)
@@ -487,11 +510,10 @@ func nginxSubDomain() (string, string) {
 	if v := matchAll(text, `(?m)^\s*server_name\s+([^;]+);`); len(v) > 0 {
 		domain = strings.TrimSpace(v[0])
 	}
-	port := ""
-	if v := matchAll(text, `(?m)^\s*listen\s+([^;]+);`); len(v) > 0 {
-		if p := regexp.MustCompile(`\d+`).FindString(v[0]); p != "" {
-			port = p
-		}
+	port := nginxSubListenPort()
+	if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 &&
+		port == strconv.Itoa(st.HTTPSPort) {
+		port = "443"
 	}
 	if domain == "_" {
 		domain = ""

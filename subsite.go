@@ -148,9 +148,19 @@ func writeSubSite(cert, prefix string, port int) error {
 	if strings.Contains(host, ":") {
 		serverName = "[" + host + "]"
 	}
+	listen4 := fmt.Sprintf("listen %d ssl http2;", port)
+	listen6 := fmt.Sprintf("listen [::]:%d ssl http2;", port)
+	if port == 443 {
+		// SNI 分流期间 443 是 stream 的，订阅站写回环后端端口，
+		// 对外仍经 443 按 SNI 进来（nginxSubDomain 会映射回 443）。
+		if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
+			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl http2;", st.HTTPSPort)
+			listen6 = fmt.Sprintf("listen [::1]:%d ssl http2;", st.HTTPSPort)
+		}
+	}
 	conf := fmt.Sprintf(`server {
-    listen %d ssl http2;
-    listen [::]:%d ssl http2;
+    %s
+    %s
     server_name %s;
 
     ssl_certificate %s;
@@ -169,7 +179,7 @@ func writeSubSite(cert, prefix string, port int) error {
         log_not_found off;
     }
 }
-`, port, port, serverName, cp, kp, lp.NginxUserDir)
+`, listen4, listen6, serverName, cp, kp, lp.NginxUserDir)
 	if err := writeVerified(lp.NginxSubConf, []byte(conf), 0644, nginxTest); err != nil {
 		return fmt.Errorf("订阅主站配置未通过 nginx -t: %w", err)
 	}
@@ -180,10 +190,12 @@ func writeSubSite(cert, prefix string, port int) error {
 // ensureSubIncludes：订阅域名+端口和别的站点（比如面板反代）是同一个时，nginx 只会用先加载的那个 server，
 // 订阅路径就落到别的站点上（面板回 404）。把用户订阅片段也 include 进那些 server 里。
 func ensureSubIncludes() bool {
-	host, port := nginxSubDomain()
+	host, _ := nginxSubDomain()
 	if host == "" {
 		return false
 	}
+	// 与别的站点比对要用实际 listen 端口（SNI 分流时是回环后端端口）。
+	port := nginxSubListenPort()
 	if port == "" {
 		port = "443"
 	}

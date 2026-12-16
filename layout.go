@@ -34,10 +34,13 @@ type panelLayout struct {
 	CertDirs  []string // 证书目录，按脚本顺序
 	CertTrash string   // 删证书时移到这里的回收目录
 
-	NginxConfDir  string // /etc/nginx/conf.d
-	NginxUserDir  string // /etc/nginx/conf.d/singbox_users
-	NginxSubConf  string // /etc/nginx/conf.d/singbox_sub.conf
-	NginxTrashDir string // 删站点时的回收目录
+	NginxConfDir         string // /etc/nginx/conf.d
+	NginxUserDir         string // /etc/nginx/conf.d/singbox_users
+	NginxSubConf         string // /etc/nginx/conf.d/singbox_sub.conf
+	NginxTrashDir        string // 删站点时的回收目录
+	NginxMainConf        string // /etc/nginx/nginx.conf（SNI 分流 stream include 写这里）
+	NginxSitesEnabledDir string // /etc/nginx/sites-enabled（扫描已有 443 站点）
+	NginxStreamConf      string // /etc/nginx/fanout-selfsteal-stream.conf
 
 	QuickDir      string // /etc/sing-box/quick（临时隧道日志与标记）
 	QuickBin      string // /etc/sing-box/cloudflared
@@ -66,35 +69,38 @@ func panelPaths() panelLayout {
 		base = "/etc/sing-box"
 	}
 	return panelLayout{
-		Bin:            singbox.Bin,
-		ConfDir:        singbox.ConfDir,
-		URLDir:         filepath.Join(base, "url"),
-		SubFile:        filepath.Join(base, "sub.txt"),
-		MainConfig:     filepath.Join(singbox.ConfDir, "config.json"),
-		SelfCert:       filepath.Join(base, "cert.pem"),
-		SelfKey:        filepath.Join(base, "private.key"),
-		UserManagerDir: filepath.Join(base, "user_manager"),
-		LimitsDir:      filepath.Join(base, "user_manager", "limits"),
-		TrafficState:   filepath.Join(base, "user_manager", "traffic", "state.json"),
-		SpeedStore:     filepath.Join(base, "user_manager", "speed_limits.json"),
-		CertDirs:       []string{"/root/cert", "/etc/nginx/cert"},
-		CertTrash:      "/root/cert/.fanout-trash",
-		NginxConfDir:   "/etc/nginx/conf.d",
-		NginxUserDir:   "/etc/nginx/conf.d/singbox_users",
-		NginxSubConf:   "/etc/nginx/conf.d/singbox_sub.conf",
-		NginxTrashDir:  "/etc/nginx/conf.d/.fanout-trash",
-		QuickDir:       filepath.Join(base, "quick"),
-		QuickBin:       filepath.Join(base, "cloudflared"),
-		QuickUnitDir:   "/etc/systemd/system",
-		CFTokenFile:    filepath.Join(base, "token"),
-		CFGlobalFile:   filepath.Join(base, "cf-global.json"),
-		CFCredsFile:    filepath.Join(base, "cf-creds.json"),
-		WarpFile:       filepath.Join(base, "warp-nodes.json"),
-		SelfStealFile:  filepath.Join(base, "selfsteal.json"),
-		SelfStealDir:   filepath.Join(base, "selfsteal"),
-		AcmeSh:         filepath.Join(homeDir(), ".acme.sh", "acme.sh"),
-		FanoutDir:      fanoutWorkDir(),
-		SubServiceURL:  "http://127.0.0.1:18080",
+		Bin:                  singbox.Bin,
+		ConfDir:              singbox.ConfDir,
+		URLDir:               filepath.Join(base, "url"),
+		SubFile:              filepath.Join(base, "sub.txt"),
+		MainConfig:           filepath.Join(singbox.ConfDir, "config.json"),
+		SelfCert:             filepath.Join(base, "cert.pem"),
+		SelfKey:              filepath.Join(base, "private.key"),
+		UserManagerDir:       filepath.Join(base, "user_manager"),
+		LimitsDir:            filepath.Join(base, "user_manager", "limits"),
+		TrafficState:         filepath.Join(base, "user_manager", "traffic", "state.json"),
+		SpeedStore:           filepath.Join(base, "user_manager", "speed_limits.json"),
+		CertDirs:             []string{"/root/cert", "/etc/nginx/cert"},
+		CertTrash:            "/root/cert/.fanout-trash",
+		NginxConfDir:         "/etc/nginx/conf.d",
+		NginxUserDir:         "/etc/nginx/conf.d/singbox_users",
+		NginxSubConf:         "/etc/nginx/conf.d/singbox_sub.conf",
+		NginxTrashDir:        "/etc/nginx/conf.d/.fanout-trash",
+		NginxMainConf:        "/etc/nginx/nginx.conf",
+		NginxSitesEnabledDir: "/etc/nginx/sites-enabled",
+		NginxStreamConf:      "/etc/nginx/fanout-selfsteal-stream.conf",
+		QuickDir:             filepath.Join(base, "quick"),
+		QuickBin:             filepath.Join(base, "cloudflared"),
+		QuickUnitDir:         "/etc/systemd/system",
+		CFTokenFile:          filepath.Join(base, "token"),
+		CFGlobalFile:         filepath.Join(base, "cf-global.json"),
+		CFCredsFile:          filepath.Join(base, "cf-creds.json"),
+		WarpFile:             filepath.Join(base, "warp-nodes.json"),
+		SelfStealFile:        filepath.Join(base, "selfsteal.json"),
+		SelfStealDir:         filepath.Join(base, "selfsteal"),
+		AcmeSh:               filepath.Join(homeDir(), ".acme.sh", "acme.sh"),
+		FanoutDir:            fanoutWorkDir(),
+		SubServiceURL:        "http://127.0.0.1:18080",
 	}
 }
 
