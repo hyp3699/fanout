@@ -154,7 +154,7 @@ func adminExecTimeout(name string) time.Duration {
 		return adminExecTimeoutOverride
 	}
 	switch filepath.Base(name) {
-	case "apt", "apt-get", "apt-cache", "dpkg", "curl", "wget", "bash":
+	case "apt", "apt-get", "apt-cache", "dpkg", "curl", "wget", "bash", "dnf", "yum", "apk":
 		return 10 * time.Minute
 	case "systemctl", "rc-service", "service", "journalctl":
 		return 90 * time.Second

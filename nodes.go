@@ -1665,7 +1665,7 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		ssTouched = true
 		st, err := enableSelfStealForPort(spec.Domain, service, desiredPort)
 		if err != nil {
-			return nil, fmt.Errorf("偷自己伪装站没开起来: %w", err)
+			return nil, fmt.Errorf("伪装站没开起来：%w", err)
 		}
 		spec.Port = desiredPort
 		actualPort = desiredPort

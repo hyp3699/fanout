@@ -123,8 +123,11 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	}
 	fake := &fakeExec{out: map[string]string{}}
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable
-	oldDNS := selfStealDNSCheck
+	oldDNS, oldModDirs, oldOsr := selfStealDNSCheck, nginxStdModuleDirs, osReleasePath
 	selfStealDNSCheck = func(string) error { return nil }
+	// 别读到本机的 nginx 模块目录 / 发行版。
+	nginxStdModuleDirs = nil
+	osReleasePath = filepath.Join(dir, "os-release")
 	layoutOverride = &lp
 	adminExec = fake.run
 	adminExecEnv = func(env []string, name string, args ...string) (string, error) {
@@ -136,6 +139,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	t.Cleanup(func() {
 		layoutOverride = oldLayout
 		selfStealDNSCheck = oldDNS
+		nginxStdModuleDirs, osReleasePath = oldModDirs, oldOsr
 		adminExec = oldExec
 		adminExecEnv = oldExecEnv
 		cmdAvailable = oldAvail

@@ -341,7 +341,7 @@ func TestEnableSelfStealSNIRollback(t *testing.T) {
 	}
 }
 
-// 443 被其他程序占 / nginx 没 stream 模块：明确报错，不动配置。
+// 443 被其他程序占 / nginx 缺 stream 模块且自动安装没装上：明确报错，不动配置。
 func TestEnableSelfSteal443Blocked(t *testing.T) {
 	t.Run("other-process", func(t *testing.T) {
 		lp, fake := setupPanel(t)
@@ -356,8 +356,8 @@ func TestEnableSelfSteal443Blocked(t *testing.T) {
 		lp, fake := setupSelfStealSNIPanel(t)
 		fake.out["nginx -V"] = "nginx version: nginx/1.27.0\nconfigure arguments: --prefix=/etc/nginx\n"
 		_, err := enableSelfSteal("drive.example.com", selfStealSpeedtest)
-		if err == nil || !strings.Contains(err.Error(), "stream") {
-			t.Fatalf("应报缺 stream 模块: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "stream 模块，自动安装失败") {
+			t.Fatalf("应报 stream 模块自动安装失败: %v", err)
 		}
 		if panel := readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf")); panel != selfStealPanelSite {
 			t.Fatalf("报错时不应动站点:\n%s", panel)

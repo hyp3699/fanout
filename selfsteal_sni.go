@@ -666,6 +666,16 @@ func nginxLoadedStreamModules(mainContent string) map[string]bool {
 	// modules-enabled / modules 目录的 include 在主配置里很常见，一并看。
 	lp := panelPaths()
 	base := filepath.Dir(lp.NginxConfDir)
+	seen := map[string]bool{}
+	scanFile := func(p string) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		if blob, err := os.ReadFile(p); err == nil {
+			scan(string(blob))
+		}
+	}
 	for _, dir := range []string{
 		filepath.Join(base, "modules-enabled"),
 		filepath.Join(base, "modules"),
@@ -675,16 +685,21 @@ func nginxLoadedStreamModules(mainContent string) map[string]bool {
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
+			if e.IsDir() || strings.HasSuffix(e.Name(), ".so") {
 				continue
 			}
-			if blob, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil {
-				scan(string(blob))
-			}
+			scanFile(filepath.Join(dir, e.Name()))
 		}
+	}
+	// 主配置 include 的模块配置（RHEL 的 /usr/share/nginx/modules/*.conf 等）。
+	for _, f := range nginxIncludedModuleConfs(mainContent) {
+		scanFile(f)
 	}
 	return loaded
 }
+
+// nginxStdModuleDirs 是常见发行版放动态模块的目录（单测里清空，免得读到本机）。
+var nginxStdModuleDirs = []string{"/usr/lib/nginx/modules", "/usr/lib64/nginx/modules", "/etc/nginx/modules"}
 
 func detectNginxStreamSupport(mainContent string) nginxStreamSupport {
 	out, _ := adminExec("nginx", "-V")
@@ -727,9 +742,8 @@ func detectNginxStreamSupport(mainContent string) nginxStreamSupport {
 			dirs = append(dirs, filepath.Join(prefix, modulesPath))
 		}
 	}
-	dirs = append(dirs,
-		"/usr/lib/nginx/modules", "/usr/lib64/nginx/modules",
-		"/etc/nginx/modules", filepath.Join(prefix, "modules"))
+	dirs = append(dirs, nginxStdModuleDirs...)
+	dirs = append(dirs, filepath.Join(prefix, "modules"))
 	findSO := func(name string) string {
 		for _, d := range dirs {
 			p := filepath.Join(d, name)
@@ -1048,7 +1062,17 @@ func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
 	}
 	support := detectNginxStreamSupport(string(mainBlob))
 	if !support.Available {
-		return nil, fmt.Errorf("443 被 nginx 占用，但%s，不能按 SNI 分流共用 443；可装带 stream 模块的 nginx，或建节点时填非 443 端口（伪装效果打折）", support.Reason)
+		// v1.7.42：缺 stream 模块就自动装上再继续。
+		if err := installNginxStreamModuleFn(); err != nil {
+			return nil, fmt.Errorf("nginx 缺 stream 模块，自动安装失败：%v", err)
+		}
+		if mainBlob, err = os.ReadFile(mainPath); err != nil {
+			return nil, fmt.Errorf("读不到 nginx 主配置 %s", mainPath)
+		}
+		support = detectNginxStreamSupport(string(mainBlob))
+		if !support.Available {
+			return nil, fmt.Errorf("nginx 缺 stream 模块，自动安装失败：%s", support.Reason)
+		}
 	}
 
 	// 挑后端端口：避开伪装站/服务/入站/已有 nginx listen。
