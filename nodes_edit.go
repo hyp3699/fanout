@@ -1041,8 +1041,8 @@ func setNodeOptions(file string, opts nodeOptions) (*node, error) {
 		if err != nil {
 			return nil, err
 		}
-		if flow != "" && n.EncOn {
-			return nil, fmt.Errorf("开了 VLESS 加密不能用 Vision 流控")
+		if flow != "" && n.EncOn && !visionEncSupported() {
+			return nil, errVisionEncUnsupported
 		}
 		users, _ := ib["users"].([]any)
 		if len(users) == 0 {

@@ -206,6 +206,9 @@ const realityFlowNode = Object.assign({}, flowNode, { file: 'vless-reality-1.jso
 assert(ctx.nodeSheetHTML(realityFlowNode, '{}').includes('id="nFlowSave"'), 'Reality+TCP 面板也能改流控');
 assert(!ctx.nodeSheetHTML(Object.assign({}, realityFlowNode, { enc_on: true, users: [{ name: 'u1', uuid: 'x' }] }), '{}').includes('id="nFlowSave"'), '开了加密且无流控时不显示流控');
 assert(ctx.nodeSheetHTML(Object.assign({}, realityFlowNode, { enc_on: true }), '{}').includes('id="nFlowSave"'), '开了加密但还带 vision 的老节点显示流控好改回无');
+ctx.nodesState.vision_enc = true;
+assert(ctx.nodeSheetHTML(Object.assign({}, realityFlowNode, { enc_on: true, users: [{ name: 'u1', uuid: 'x' }] }), '{}').includes('id="nFlowSave"'), 'v1.7.28 内核支持 Vision+加密时，加密节点也能选流控');
+ctx.nodesState.vision_enc = false;
 assert(!ctx.nodeSheetHTML(Object.assign({}, flowNode, { kind: 'vless-ws' }), '{}').includes('id="nFlow"'), 'VLESS WS 面板没有 flow 区');
 const trojanNode = { file: 'trojan-tcp-tls-1.json', kind: 'trojan-tcp-tls', number: 1, tag: 'trojan-tcp-tls-1', protocol: 'trojan', port: 23462,
   users: [{ name: 'u1', password: 'p' }], port_ok: { tcp: true, udp: false }, cdn_domains: [], links: [], tls: true,
@@ -506,8 +509,17 @@ el('#ncEnc').checked = true;
 ctx.syncNcFlow();
 assert(el('#ncFlowWrap').hidden, '开 VLESS 加密隐藏流控');
 { const b = {}; ctx.ncFlowBody(b); assert(b.flow === undefined, '加密时不传 flow'); }
+// v1.7.28：内核支持 Vision + 加密（vision_enc）时，加密也显示流控，默认无，选 vision 才传
+ctx.nodesState.vision_enc = true;
+ctx.syncNcFlow();
+assert(!el('#ncFlowWrap').hidden && el('#ncFlow').value === '', '内核支持时开加密显示流控，默认无');
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === undefined, '加密默认无不传 flow'); }
+el('#ncFlow').value = 'xtls-rprx-vision';
+{ const b = {}; ctx.ncFlowBody(b); assert(b.flow === 'xtls-rprx-vision', '加密 + 选 vision 传 vision'); }
 el('#ncEnc').checked = false;
 ctx.syncNcFlow();
+assert(el('#ncFlow').value === 'xtls-rprx-vision', '关加密后 Reality 回到默认 vision');
+ctx.nodesState.vision_enc = false;
 el('#ncTransport').value = 'ws';
 ctx.updateComboTransport();
 assert(el('#ncFlowWrap').hidden, 'VLESS WS 不显示流控');

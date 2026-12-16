@@ -167,8 +167,11 @@ func setNodeEnc(file string, on bool) error {
 		}
 		ib["decryption"] = dec
 		encKey = enc
-		// v1.7.27：Vision 在加密连接上起不来（实测），开加密同时去掉全部用户的 flow。
-		stripped = setInboundFlow(ib, "")
+		// v1.7.27：老内核上 Vision 在加密连接上起不来（实测），开加密同时去掉全部用户的 flow；
+		// v1.7.28：内核支持 Vision + 加密（新构建标记）就保留 flow。
+		if !visionEncSupported() {
+			stripped = setInboundFlow(ib, "")
+		}
 	} else {
 		delete(ib, "decryption")
 	}

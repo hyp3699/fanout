@@ -831,10 +831,11 @@ function nodeSheetHTML(n, config){
   const isHy2 = n.kind === 'hysteria2';
   const isTuic = n.kind === 'tuic';
   // v1.7.27：流控 TCP+TLS / TCP+Reality；开了加密不显示（已带 flow 的老节点仍显示，好改回无）。
+  // v1.7.28：本机内核支持 Vision + VLESS 加密（vision_enc）时加密也显示。
   const canFlow = (n.kind === 'vless-tcp-tls' || n.kind === 'vless-reality');
   const isTrojan = n.protocol === 'trojan';
   const curFlow = ((n.users || []).find(u => u.flow) || {}).flow || '';
-  const showFlow = canFlow && (!n.enc_on || !!curFlow);
+  const showFlow = canFlow && (!n.enc_on || !!nodesState.vision_enc || !!curFlow);
   // cf隧道专用入站只显示隧道相关；普通节点不出现 cf隧道
   const canCDN = !n.quick && ['vless-ws', 'vmess-ws', 'trojan-ws', 'vless-xhttp', 'xhttp-udp-tls', 'vmess-xhttp', 'trojan-xhttp'].includes(n.kind);
   const canTunnel = canCDN;
@@ -2149,25 +2150,32 @@ function updateComboFields(){
 // v1.7.27：VLESS 流控只对 TCP + TLS / Reality 且没开 VLESS 加密时显示
 // （Vision 跑不了传输层、无 TLS、加密连接）。组合一变就回到该组合的默认：
 // Reality 默认 vision（同脚本模板），TLS 默认无。
+// v1.7.28：本机内核支持 Vision + VLESS 加密（/api/nodes 的 vision_enc）时，开加密也显示，
+// 加密时默认无（Vision + 加密要显式选，同后端默认）。
 var ncFlowCombo = '';
+function ncEncOn(){ return !!($('#ncEnc') && $('#ncEnc').checked); }
 function ncFlowOK(){
   return $('#ncProto').value === 'vless' && $('#ncTransport').value === 'tcp'
-    && ['tls', 'reality'].includes($('#ncSecurity').value) && !($('#ncEnc') && $('#ncEnc').checked);
+    && ['tls', 'reality'].includes($('#ncSecurity').value) && (!ncEncOn() || !!nodesState.vision_enc);
 }
 function syncNcFlow(){
   const ok = ncFlowOK();
   $('#ncFlowWrap').hidden = !ok;
-  const combo = ok ? $('#ncSecurity').value : '';
+  const combo = ok ? $('#ncSecurity').value + (ncEncOn() ? '+enc' : '') : '';
   if(combo !== ncFlowCombo){
     ncFlowCombo = combo;
     $('#ncFlow').value = combo === 'reality' ? 'xtls-rprx-vision' : '';
   }
 }
 // 只传与默认不同的值：Reality 选无传 none、TLS 选 vision 传 vision，
-// 默认值不传，老版本被控照旧能建。
+// 默认值不传，老版本被控照旧能建；加密时默认就是无，只在选了 vision 时传。
 function ncFlowBody(body){
   if(!ncFlowOK()) return;
   const v = $('#ncFlow').value, sec = $('#ncSecurity').value;
+  if(ncEncOn()){
+    if(v) body.flow = v;
+    return;
+  }
   if(sec === 'reality' && !v) body.flow = 'none';
   if(sec === 'tls' && v) body.flow = v;
 }

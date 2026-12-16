@@ -123,6 +123,7 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 		"quick":         listQuickTunnels(),
 		"public_ip":     hostPublicIP(),
 		"ips":           certIPOptions(),
+		"vision_enc":    visionEncSupported(), // v1.7.28：本机内核支持 VLESS 加密 + Vision
 	})
 }
 

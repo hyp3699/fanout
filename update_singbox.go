@@ -160,10 +160,16 @@ func checkSingboxUpdate() (*SingboxUpdateStatus, error) {
 		return nil, err
 	}
 	latest := strings.TrimSpace(rel.TagName)
+	has := versionLess(cur, latest)
+	// v1.7.28：同版本号重发的新构建（Release 说明里带 Vision + 加密标记 tag）也算有更新——
+	// 本机内核还是没标记的老构建时提示更新（版本号一样，光比版本号永远不会提示）。
+	if !has && !versionLess(latest, cur) && strings.Contains(rel.Body, visionEncBuildTag) && !visionEncSupported() {
+		has = true
+	}
 	return &SingboxUpdateStatus{
 		Current:   cur,
 		Latest:    latest,
-		HasUpdate: versionLess(cur, latest),
+		HasUpdate: has,
 		Notes:     strings.TrimSpace(rel.Body),
 		URL:       rel.HTMLURL,
 	}, nil
