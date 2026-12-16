@@ -4146,7 +4146,7 @@ async function run(name, want, fn){
     {id: 'w2', name: 'WARP-MASQUE', type: 'masque', endpoint: '162.159.198.2:443',
      created_at: '2026-12-16 17:31:00', account_type: 'unlimited', has_license: true,
      link: 'masque://BBB%3D@162.159.198.2:443?transport=h3#WARP-MASQUE',
-     json: '{"type":"masque-client"}'},
+     json: '{"type":"masque-client"}', throne: 'throne://add/eyJ0eXBlIjoibWFzcXVlIn0'},
   ]);
   const warpHTML = el('#warpnodes').innerHTML;
   assert(el('#wcount').textContent.includes('2'), 'WARP 节点数量统计');
@@ -4155,6 +4155,10 @@ async function run(name, want, fn){
   assert(warpHTML.includes('WARP+') && warpHTML.includes('免费版'), 'WARP 卡片显示账号类型');
   assert((warpHTML.match(/优选 endpoint/g) || []).length === 1, '优选 endpoint 只给 WireGuard 版');
   assert((warpHTML.match(/复制 JSON/g) || []).length === 1, '复制 JSON 只给 MASQUE 版');
+  // v1.7.35：MASQUE 保留 masque:// 主链接，另给 Throne 可导入的 throne://add/ 复制按钮
+  assert((warpHTML.match(/复制 Throne 链接/g) || []).length === 1 &&
+    warpHTML.includes('data-copy="throne://add/eyJ0eXBlIjoibWFzcXVlIn0"') &&
+    warpHTML.includes('data-link="masque://BBB%3D@162.159.198.2:443'), 'MASQUE 卡片 masque:// 与 Throne 链接并列');
   assert(warpHTML.includes('data-wact="regen"') && warpHTML.includes('data-wact="delete"') &&
     warpHTML.includes('data-wact="endpoint"'), 'WARP 卡片有改 endpoint / 重新生成 / 删除');
   assert(!warpHTML.includes('class="lqr"') && warpHTML.includes('data-qrtitle="WARP WireGuard"') &&

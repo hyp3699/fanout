@@ -113,6 +113,44 @@ func (w *warpIdentity) link() string {
 		"#" + w.Name
 }
 
+// throneMasqueLink 拼 Throne 的 MASQUE 分享链接：throne://add/ + base64url
+// （无填充）的 Throne masque 配置 JSON——即 Throne 自己 ExportJsonLink 的格式，
+// Throne Android 2.0.0+ / 桌面 1.4.x 都认（已发布版本不认 masque://），
+// 与 masque:// 并列给出。
+// 字段照 Throne masque::ParseFromJson：private_key 为 SEC1 DER base64，
+// peer_public_key 为 SPKI DER base64（钉住边缘证书），只走 HTTP/3。
+func (w *warpIdentity) throneMasqueLink() string {
+	host, portStr, err := net.SplitHostPort(w.Endpoint)
+	if err != nil {
+		host, portStr = w.Endpoint, "443"
+	}
+	port, _ := strconv.Atoi(portStr)
+	if port == 0 {
+		port = 443
+	}
+	addrs := []string{w.IPv4 + "/32"}
+	if w.IPv6 != "" {
+		addrs = append(addrs, w.IPv6+"/128")
+	}
+	doc := map[string]any{
+		"type":                     "masque",
+		"tag":                      w.Name,
+		"server":                   host,
+		"server_port":              port,
+		"private_key":              w.PrivateKey,
+		"address":                  addrs,
+		"mtu":                      1280,
+		"http_version":             3,
+		"disable_version_fallback": true,
+		"tls":                      map[string]any{"enabled": true, "server_name": warpMasqueSNI},
+	}
+	if w.PeerPublicKey != "" {
+		doc["peer_public_key"] = w.PeerPublicKey
+	}
+	blob, _ := json.Marshal(doc)
+	return "throne://add/" + base64.RawURLEncoding.EncodeToString(blob)
+}
+
 // masqueJSON 是 sing-box masque-client endpoint 片段（warp 模式），
 // 字段照 sing-box 文档：version 3 = HTTP/3，address 静态内网地址，
 // warp.private_key 是 enroll 的 P-256 私钥（SEC1 DER base64），
@@ -159,7 +197,8 @@ type warpPublic struct {
 	AccountType string `json:"account_type,omitempty"`
 	HasLicense  bool   `json:"has_license"`
 	Link        string `json:"link"`
-	JSON        string `json:"json,omitempty"` // MASQUE 的 sing-box masque-client endpoint 片段
+	JSON        string `json:"json,omitempty"`   // MASQUE 的 sing-box masque-client endpoint 片段
+	Throne      string `json:"throne,omitempty"` // MASQUE 的 throne://add/ 链接
 }
 
 func (w *warpIdentity) public() warpPublic {
@@ -173,6 +212,7 @@ func (w *warpIdentity) public() warpPublic {
 	}
 	if w.Type == "masque" {
 		p.JSON = w.masqueJSON()
+		p.Throne = w.throneMasqueLink()
 	}
 	return p
 }

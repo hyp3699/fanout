@@ -65,7 +65,7 @@ func TestWarpWireGuardLink(t *testing.T) {
 func TestWarpMasqueLinkAndJSON(t *testing.T) {
 	id := &warpIdentity{
 		Name: "WARP-MASQUE", Type: "masque",
-		PrivateKey: "MHcCAQEEIExample+Key/Bytes=", PeerPublicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEExample=",
+		PrivateKey: testMasquePriv(t), PeerPublicKey: testMasquePub(t),
 		IPv4: "172.16.0.2", IPv6: "2606:4700:110:8aea:1881:9d7c:58e3:4ae",
 		Endpoint: warpMasqueEndpoint,
 	}
@@ -74,6 +74,10 @@ func TestWarpMasqueLinkAndJSON(t *testing.T) {
 		"&sni=consumer-masque.cloudflareclient.com&insecure=1&keepalive=5#WARP-MASQUE"
 	if got := id.link(); got != want {
 		t.Fatalf("masque 链接格式不对:\n got %s\nwant %s", got, want)
+	}
+	if m, err := throneImportMasque(id.public().Throne); err != nil || m.Name != "WARP-MASQUE" ||
+		m.PrivateKey != id.PrivateKey || m.PeerPublicKey != id.PeerPublicKey || len(m.Address) != 2 {
+		t.Fatalf("Throne 链接导入不对: %v %+v", err, m)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(id.masqueJSON()), &doc); err != nil {
@@ -312,7 +316,8 @@ func TestWarpStoreAndHandlers(t *testing.T) {
 	}
 	node, _ := gen["node"].(map[string]any)
 	if node["name"] != "WARP-MASQUE" || node["type"] != "masque" ||
-		!strings.HasPrefix(node["link"].(string), "masque://") || node["json"] == "" {
+		!strings.HasPrefix(node["link"].(string), "masque://") || node["json"] == "" ||
+		!strings.HasPrefix(node["throne"].(string), "throne://add/") {
 		t.Fatalf("生成结果不对: %v", node)
 	}
 	id := node["id"].(string)
@@ -329,6 +334,10 @@ func TestWarpStoreAndHandlers(t *testing.T) {
 	}
 	if !strings.Contains(ep["node"].(map[string]any)["link"].(string), "@162.159.198.10:8095?") {
 		t.Fatalf("改完 endpoint 链接没跟上: %v", ep["node"])
+	}
+	if m, err := throneImportMasque(ep["node"].(map[string]any)["throne"].(string)); err != nil ||
+		m.Server != "162.159.198.10" || m.Port != 8095 {
+		t.Fatalf("改完 endpoint Throne 链接没跟上: %v %+v", err, m)
 	}
 	// MASQUE 不做优选
 	pr := call(handleWarpProbe, http.MethodPost, fmt.Sprintf(`{"id":%q}`, id))

@@ -3612,6 +3612,7 @@ function warpCardHTML(n){
     + '<div class="acts">'
     + '<button data-wact="endpoint">改 endpoint</button>'
     + (masque ? '' : '<button data-wact="probe">优选 endpoint</button>')
+    + (masque && n.throne ? '<button data-copy="' + esc(n.throne) + '">复制 Throne 链接</button>' : '')
     + (masque && n.json ? '<button data-wact="json">复制 JSON</button>' : '')
     + '<button data-wact="regen">重新生成</button>'
     + '<button data-wact="delete">删除</button>'
