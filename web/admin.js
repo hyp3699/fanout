@@ -568,8 +568,10 @@ async function showLinkQR(card, title){
   try{ q = await loadQR(); }catch(e){ $('#qrbody').innerHTML = '<div class="empty small">二维码加载失败</div>'; return toast('二维码加载失败', true); }
   let src;
   try{ src = qrDataURL(q, link); }catch(e){ $('#qrbody').innerHTML = '<div class="empty small">链接太长，生成不了二维码</div>'; return toast('链接太长，生成不了二维码', true); }
+  // 链接只显示截断预览，完整链接在二维码里；全文展开会把关闭按钮顶出屏幕
+  const preview = link.length > 96 ? link.slice(0, 96) + '…（共 ' + link.length + ' 字符）' : link;
   $('#qrbody').innerHTML = '<img class="qrimg" alt="二维码" src="' + esc(src) + '">'
-    + '<div class="share qrshare">' + esc(link) + '</div>';
+    + '<div class="share qrshare">' + esc(preview) + '</div>';
 }
 
 document.addEventListener('click', e => {
@@ -3604,7 +3606,9 @@ function warpCardHTML(n){
     + '<div class="top"><span class="name">' + esc(n.name) + '</span>'
     + '<span class="badge acc">' + (masque ? 'MASQUE' : 'WireGuard') + '</span>' + acct + '</div>'
     + '<div class="sub">' + esc(n.endpoint) + ' · ' + esc(n.created_at || '') + '</div>'
-    + '<div class="share">' + esc(n.link) + '</div>'
+    // 链接只显示截断预览，完整链接在 data-link/data-copy 里供复制与二维码
+    + '<div class="share">' + esc(n.link && n.link.length > 96
+        ? n.link.slice(0, 96) + '…（共 ' + n.link.length + ' 字符）' : (n.link || '')) + '</div>'
     + '<div class="acts">'
     + '<button data-wact="endpoint">改 endpoint</button>'
     + (masque ? '' : '<button data-wact="probe">优选 endpoint</button>')

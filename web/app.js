@@ -67,11 +67,12 @@ if(window.addEventListener) window.addEventListener('unhandledrejection', e => {
   lastUnhandledToast = now;
   toast('操作失败：' + String((e.reason && e.reason.message) || e.reason || '未知错误'), true);
 });
-async function copy(text){
+async function copy(text, label){
   // navigator.clipboard 只在 HTTPS/localhost 下存在，而面板通常是 http://IP 访问，
   // 所以必须留一条 execCommand 兜底路径，否则复制在正常使用场景里必然失败。
+  // 剪贴板里只能是传入的 text 本身，不混页面文字。
   if(navigator.clipboard && window.isSecureContext){
-    try{ await navigator.clipboard.writeText(text); toast('已复制'); return; }
+    try{ await navigator.clipboard.writeText(text); toast(label || '已复制'); return; }
     catch(e){}
   }
   const ta = document.createElement('textarea');
@@ -87,7 +88,7 @@ async function copy(text){
   try{ ok = document.execCommand('copy'); }catch(e){}
   ta.remove();
   if(prev && prev.focus) prev.focus();
-  toast(ok ? '已复制' : '复制失败，请手动选中', !ok);
+  toast(ok ? (label || '已复制') : '复制失败，请手动选中', !ok);
 }
 
 let view = {exits:[], inbounds:[], rules:[], panel:'', backend:'', public_ip:''};
@@ -868,7 +869,12 @@ async function openExitExport(slot, btn){
   if(btn) btn.disabled = false;
   curOvpn = d;
   $('#ovtitle').textContent = d.name || '';
-  $('#ovlink').textContent = d.link || '';
+  // 链接只显示截断预览：全文有几千字符，展开会把按钮区顶出屏幕（v1.7.32 手机实测）。
+  // 完整链接只进剪贴板/下载/二维码，不进页面文本，免得手动选中时混进页面文字。
+  const link = d.link || '';
+  $('#ovlink').textContent = link.length > 96
+    ? link.slice(0, 96) + '…（共 ' + link.length + ' 字符，点「复制链接」复制完整链接）'
+    : link;
   $('#ovtext').value = d.config || '';
   openModal('ovpnbox');
 }
@@ -891,8 +897,8 @@ $('#ovqr').onclick = () => {
     showLinkQR({dataset: {link: curOvpn.link}}, curOvpn.name || 'OpenVPN');
   else toast('二维码不可用', true);
 };
-$('#ovcopylink').onclick = () => { if(curOvpn) copy(curOvpn.link); };
-$('#ovcopy').onclick = () => { if(curOvpn) copy(curOvpn.config); };
+$('#ovcopylink').onclick = () => { if(curOvpn) copy(curOvpn.link, '链接已复制'); };
+$('#ovcopy').onclick = () => { if(curOvpn) copy(curOvpn.config, '配置已复制'); };
 
 // ---- 导出 ----
 $('#exportAll').onclick = async () => {

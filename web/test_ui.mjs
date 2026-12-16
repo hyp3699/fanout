@@ -1301,7 +1301,7 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
 // 加入同一组豁免；六个 id 共用一条合并的居中规则。
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 6, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗与二维码弹窗 qrbox');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 7, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox 与出口导出 ovpnbox');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
@@ -4174,16 +4174,30 @@ async function run(name, want, fn){
   assert(!el('#qrbox').classList.contains('open'), '二维码弹窗关闭可用');
   ctx.renderWarp([]);
   assert(el('#warpnodes').innerHTML.includes('还没有 WARP 节点'), 'WARP 空状态提示');
+  // v1.7.33：长链接卡片只显示截断预览，完整链接留 data-copy/data-link 供复制与二维码
+  const longWarp = 'masque://' + 'QUJD'.repeat(200) + '#WARP-MASQUE';
+  ctx.renderWarp([{id: 'w3', name: 'WARP-MASQUE', type: 'masque', endpoint: '162.159.198.2:443',
+    created_at: '2026-12-16 18:00:00', account_type: 'free', has_license: false, link: longWarp}]);
+  const warpLongHTML = el('#warpnodes').innerHTML;
+  assert(warpLongHTML.includes('…（共 ' + longWarp.length + ' 字符）') &&
+    warpLongHTML.includes('data-copy="' + longWarp + '"'),
+    'WARP 长链接截断预览，复制仍是完整链接');
+  ctx.renderWarp([]);
 }
 
 // ---- 出口导出到手机 ----
 {
   const realFetchOvpn = ctx.fetch;
+  // v1.7.33：用几千字符的长链接复现手机实测——全文展开曾把复制按钮顶出屏幕，
+  // 用户只能手动选中页面文字复制，剪贴板混进菜单词粘进 Throne 一堆警告。
+  const longLink = 'ovpn://' + 'QUJD'.repeat(900) + '#JP';
+  const longConfig = 'client\nremote vpn123456789.opengw.net 1194\n<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n<ca>\n'
+    + 'MIIB'.repeat(600) + '\n</ca>\n';
   ctx.fetch = async (url, opts) => {
     if (String(url).startsWith('api/exits/export?slot=0')) return { ok: true, status: 200, json: async () => ({
       name: '🇯🇵 日本 1.2.3.4', file_name: 'JP-vpn123456789.opengw.net.ovpn',
-      config: 'client\nremote vpn123456789.opengw.net 1194\n<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n',
-      link: 'ovpn://Y2xpZW50#JP',
+      config: longConfig,
+      link: longLink,
     })};
     if (String(url).startsWith('api/exits/export')) return { ok: false, status: 400,
       json: async () => ({ error: '这个出口没有存配置原文，重新创建出口后再导出' }) };
@@ -4194,9 +4208,35 @@ async function run(name, want, fn){
     '出口卡片有导出到手机按钮');
   await ctx.openExitExport(0);
   assert(el('#ovpnbox').classList.contains('open'), '点导出开弹窗');
-  assert(el('#ovlink').textContent.startsWith('ovpn://'), '弹窗有 ovpn:// 分享链接');
-  assert(el('#ovtext').value.includes('remote vpn123456789.opengw.net 1194') &&
-    el('#ovtext').value.includes('<auth-user-pass>'), '弹窗配置文本含 remote 与内嵌凭据');
+  assert(el('#ovlink').textContent.startsWith('ovpn://') && el('#ovlink').textContent.length < 200 &&
+    el('#ovlink').textContent.includes('共 ' + longLink.length + ' 字符'),
+    '弹窗链接只显示截断预览，不全文展开顶走按钮');
+  assert(el('#ovtext').value === longConfig, '弹窗配置文本是完整配置');
+  // 复制按钮：剪贴板内容严格等于链接/配置本身，不混页面文字，并有 toast
+  let wroteOvpn = null;
+  // toast 会被后台轮询提示覆盖，记录历史再断言
+  const toastHist = [];
+  const toastEl = el('#toast');
+  Object.defineProperty(toastEl, 'textContent', {
+    get(){ return this._tc || ''; },
+    set(v){ this._tc = v; toastHist.push(v); },
+  });
+  ctx.navigator = {clipboard: {writeText: async (t) => { wroteOvpn = t; }}};
+  win.isSecureContext = true;
+  el('#ovcopylink').onclick();
+  await new Promise(r => setTimeout(r, 10));
+  assert(wroteOvpn === longLink, '复制链接：剪贴板严格等于完整链接');
+  assert(toastHist.includes('链接已复制'), '复制链接成功有 toast');
+  el('#ovcopy').onclick();
+  await new Promise(r => setTimeout(r, 10));
+  assert(wroteOvpn === longConfig, '复制配置：剪贴板严格等于完整配置');
+  assert(toastHist.includes('配置已复制'), '复制配置成功有 toast');
+  // 弹窗布局 CSS：body 可收缩滚动、head/foot 固定、文本区封顶
+  const adminCssOvpn = fs.readFileSync('web/admin.css', 'utf8');
+  assert(adminCssOvpn.includes('#ovpnbox .sheet .body{flex:1 1 auto;min-height:0;overflow:auto}') &&
+    adminCssOvpn.includes('#ovpnbox .sheet .head,#ovpnbox .sheet .foot{flex:none}') &&
+    adminCssOvpn.includes('#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:96px;max-height:160px}'),
+    '导出弹窗 body 内部滚动、按钮区固定、配置框封顶');
   const webGoOvpn = fs.readFileSync('web.go', 'utf8');
   assert(webGoOvpn.includes('id="ovpnbox"') && webGoOvpn.includes('下载 .ovpn') &&
     webGoOvpn.includes('复制链接') && webGoOvpn.includes('复制配置') &&
