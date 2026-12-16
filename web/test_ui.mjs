@@ -4135,3 +4135,27 @@ async function run(name, want, fn){
   assert(el('#srGo').disabled === true && el('#srGo').textContent === '当前', '只有直连的点直连：当前');
   ctx.fetch = f6;
 }
+
+// ---- WARP 节点（v1.7.29）----
+{
+  ctx.renderWarp([
+    {id: 'w1', name: 'WARP', type: 'wireguard', endpoint: '162.159.192.6:2408',
+     created_at: '2026-12-16 17:30:00', account_type: 'free', has_license: false,
+     link: 'wg://162.159.192.6:2408?private_key=AAA%3D&local_address=172.16.0.2/32#WARP'},
+    {id: 'w2', name: 'WARP-MASQUE', type: 'masque', endpoint: '162.159.198.2:443',
+     created_at: '2026-12-16 17:31:00', account_type: 'unlimited', has_license: true,
+     link: 'masque://BBB%3D@162.159.198.2:443?transport=h3#WARP-MASQUE',
+     json: '{"type":"masque-client"}'},
+  ]);
+  const warpHTML = el('#warpnodes').innerHTML;
+  assert(el('#wcount').textContent.includes('2'), 'WARP 节点数量统计');
+  assert(warpHTML.includes('WireGuard') && warpHTML.includes('MASQUE'), 'WARP 卡片标注两种类型');
+  assert(warpHTML.includes('wg://162.159.192.6:2408') && warpHTML.includes('masque://'), 'WARP 卡片显示两种链接');
+  assert(warpHTML.includes('WARP+') && warpHTML.includes('免费版'), 'WARP 卡片显示账号类型');
+  assert((warpHTML.match(/优选 endpoint/g) || []).length === 1, '优选 endpoint 只给 WireGuard 版');
+  assert((warpHTML.match(/复制 JSON/g) || []).length === 1, '复制 JSON 只给 MASQUE 版');
+  assert(warpHTML.includes('data-wact="regen"') && warpHTML.includes('data-wact="delete"') &&
+    warpHTML.includes('data-wact="endpoint"'), 'WARP 卡片有改 endpoint / 重新生成 / 删除');
+  ctx.renderWarp([]);
+  assert(el('#warpnodes').innerHTML.includes('还没有 WARP 节点'), 'WARP 空状态提示');
+}

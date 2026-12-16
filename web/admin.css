@@ -366,3 +366,10 @@ button.wide{width:100%;justify-content:center;padding:9px}
 .tcm-bar .spacer{flex:1}
 .tcm-bar button{height:30px;padding:0 12px;font-size:12px}
 .tcm-bar button.on{color:#0b0e12;background:var(--accent,#4ea1ff);border-color:var(--accent,#4ea1ff)}
+
+/* WARP 节点卡片（v1.7.29）：链接框 + endpoint 优选结果 */
+.card .share{margin-top:8px;overflow-wrap:anywhere;word-break:break-all}
+.card .wprobe{margin-top:9px;border-top:1px solid var(--line);padding-top:9px}
+.card .wprobe .hint{margin:0 0 8px}
+.card .wprobe .wpres{display:flex;gap:6px;flex-wrap:wrap}
+.card .wprobe .wpres button{font-size:11px;padding:4px 9px}

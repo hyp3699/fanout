@@ -194,6 +194,13 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/cf/manage/origin-add", handleCFManageOriginAdd)
 	mux.HandleFunc("/api/cf/manage/origin-delete", handleCFManageOriginDelete)
 	mux.HandleFunc("/api/cf/manage/server-ip", handleCFManageServerIP)
+	// WARP 节点生成（Throne 式，流量不经过服务器）
+	mux.HandleFunc("/api/warp", handleWarpList)
+	mux.HandleFunc("/api/warp/generate", handleWarpGenerate)
+	mux.HandleFunc("/api/warp/delete", handleWarpDelete)
+	mux.HandleFunc("/api/warp/endpoint", handleWarpEndpoint)
+	mux.HandleFunc("/api/warp/regen", handleWarpRegen)
+	mux.HandleFunc("/api/warp/probe", handleWarpProbe)
 	// 系统
 	mux.HandleFunc("/api/system", handleSystem)
 	mux.HandleFunc("/api/system/service", handleSystemService)

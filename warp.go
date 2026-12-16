@@ -1,0 +1,1138 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/blake2s"
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/curve25519"
+)
+
+// WARP 节点生成（v1.7.29，Throne 式）：面板调 Cloudflare 客户端注册接口
+// 拿一个 WARP 身份，拼成 wg:// 分享链接发给客户端导入。流量是客户端直连
+// Cloudflare，服务器只负责生成和保存身份，不建入站、不建出站、不改路由，
+// 不中继任何流量。
+//
+// 注册流程照 Throne 的 core（core/internal/warp/register.go），此前已移植
+// 进 Exclave（ui/warp/WarpClient.kt），这里是同一套：本地生成 X25519
+// 密钥对，公钥 POST 到 api.cloudflareclient.com 的 reg 端点，回答里的
+// peer 公钥、endpoint、分配的内网地址、client_id（reserved 三字节）
+// 填进身份。注册接口是 Cloudflare 私有 API，可能变动或限流；429 时
+// 立即停下报错，不去挨个敲其他 host。
+//
+// 身份存 /etc/sing-box/warp-nodes.json（0600），含私钥；接口都在登录
+// 中间件之后、仅管理员可见；私钥不进日志、不进订阅。device token
+// 不落盘（绑定 license 在生成当下用，用完即弃）。
+
+var (
+	// 注册接口 host / 版本按 Throne 的顺序挨个试。Cloudflare 隔段时间
+	// 就换这个路径，不认的客户端回 429/404；注册全挂时先更新这里。
+	warpAPIHosts    = []string{"api.cloudflareclient.com", "api.devices.cloudflare.com"}
+	warpAPIVersions = []string{"v0a2158", "v0a2483"}
+	// 注册接口的基地址，单测里指向本地假服务器。
+	warpAPIBase = "" // 非空时覆盖 host 列表（形如 http://127.0.0.1:port）
+	warpHTTP    = &http.Client{Timeout: 20 * time.Second}
+)
+
+// warpIdentity 是一条已生成的 WARP 身份（落盘形态，含私钥）。
+type warpIdentity struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Type          string `json:"type"` // wireguard / masque
+	CreatedAt     string `json:"created_at"`
+	PrivateKey    string `json:"private_key"`
+	PeerPublicKey string `json:"peer_public_key"`
+	IPv4          string `json:"ipv4"`
+	IPv6          string `json:"ipv6,omitempty"`
+	Endpoint      string `json:"endpoint"`
+	Reserved      [3]int `json:"reserved"`
+	License       string `json:"license,omitempty"`
+	AccountType   string `json:"account_type,omitempty"` // free / unlimited（绑定 license 后）
+	DeviceID      string `json:"device_id,omitempty"`
+}
+
+// link 拼 wg:// 分享链接，格式与 Throne 生成的一致：
+// wg://{endpoint}?private_key=..&local_address={v4}/32-{v6}/128&mtu=1280
+//
+//	&public_key=..&reserved={r0}-{r1}-{r2}&persistent_keepalive_interval=30#{名称}
+//
+// MASQUE 固定参数（Throne/Exclave 同款）：endpoint 恒为 162.159.198.2:443
+// （注册回答给的 162.159.198.1 是普通 CDN 边缘，跑不了 MASQUE），
+// SNI consumer-masque.cloudflareclient.com，只走 HTTP/3（QUIC）——
+// Cloudflare 消费级 MASQUE 边缘在 TCP HTTP/2 上不提供 CONNECT-IP。
+const (
+	warpMasqueEndpoint = "162.159.198.2:443"
+	warpMasqueSNI      = "consumer-masque.cloudflareclient.com"
+)
+
+func (w *warpIdentity) link() string {
+	if w.Type == "masque" {
+		// Throne 的 MASQUE 没有标准分享链接（分享走 throne:// 深链）；
+		// 这里用 MahsaNG 的 masque:// 格式（MahsaNG / xray-knife /
+		// Hiddify / Shadowrocket 都读）：私钥放 userinfo，peer 公钥
+		// 不带——MASQUE 边缘是固定自签证书，读链接的客户端内置其
+		// 公钥或靠 insecure=1 跳过校验。完整字段在 JSON 里给。
+		return "masque://" + url.QueryEscape(w.PrivateKey) + "@" + w.Endpoint +
+			"?transport=h3&address=" + w.IPv4 + "/32&mtu=1280&sni=" + warpMasqueSNI +
+			"&insecure=1&keepalive=5#" + w.Name
+	}
+	local := w.IPv4 + "/32"
+	if w.IPv6 != "" {
+		local += "-" + w.IPv6 + "/128"
+	}
+	return "wg://" + w.Endpoint +
+		"?private_key=" + url.QueryEscape(w.PrivateKey) +
+		"&local_address=" + local +
+		"&mtu=1280" +
+		"&public_key=" + url.QueryEscape(w.PeerPublicKey) +
+		"&reserved=" + fmt.Sprintf("%d-%d-%d", w.Reserved[0], w.Reserved[1], w.Reserved[2]) +
+		"&persistent_keepalive_interval=30" +
+		"#" + w.Name
+}
+
+// masqueJSON 是 sing-box masque-client endpoint 片段（warp 模式），
+// 字段照 sing-box 文档：version 3 = HTTP/3，address 静态内网地址，
+// warp.private_key 是 enroll 的 P-256 私钥（SEC1 DER base64），
+// warp.peer_public_key 是边缘证书公钥（SPKI DER base64）做 pinning。
+func (w *warpIdentity) masqueJSON() string {
+	host, portStr, err := net.SplitHostPort(w.Endpoint)
+	if err != nil {
+		host, portStr = w.Endpoint, "443"
+	}
+	port, _ := strconv.Atoi(portStr)
+	addrs := []string{w.IPv4 + "/32"}
+	if w.IPv6 != "" {
+		addrs = append(addrs, w.IPv6+"/128")
+	}
+	doc := map[string]any{
+		"type":        "masque-client",
+		"tag":         w.Name,
+		"server":      host,
+		"server_port": port,
+		"version":     3,
+		"address":     addrs,
+		"mtu":         1280,
+		"warp": map[string]any{
+			"enabled":         true,
+			"private_key":     w.PrivateKey,
+			"peer_public_key": w.PeerPublicKey,
+		},
+		"tls": map[string]any{"server_name": warpMasqueSNI},
+	}
+	blob, _ := json.MarshalIndent(doc, "", "  ")
+	return string(blob)
+}
+
+// warpPublic 是给前端看的身份条目：带完整链接（含私钥，管理员导入要用），
+// 但不带 license 原文，只给是否已绑定与账号类型。
+type warpPublic struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	CreatedAt   string `json:"created_at"`
+	Endpoint    string `json:"endpoint"`
+	IPv4        string `json:"ipv4"`
+	IPv6        string `json:"ipv6,omitempty"`
+	AccountType string `json:"account_type,omitempty"`
+	HasLicense  bool   `json:"has_license"`
+	Link        string `json:"link"`
+	JSON        string `json:"json,omitempty"` // MASQUE 的 sing-box masque-client endpoint 片段
+}
+
+func (w *warpIdentity) public() warpPublic {
+	p := warpPublic{
+		ID: w.ID, Name: w.Name, Type: w.Type, CreatedAt: w.CreatedAt, Endpoint: w.Endpoint,
+		IPv4: w.IPv4, IPv6: w.IPv6, AccountType: w.AccountType,
+		HasLicense: w.License != "", Link: w.link(),
+	}
+	if p.Type == "" {
+		p.Type = "wireguard"
+	}
+	if w.Type == "masque" {
+		p.JSON = w.masqueJSON()
+	}
+	return p
+}
+
+// ---- 存储 ----
+
+var warpStoreMu sync.Mutex
+
+type warpStore struct {
+	Nodes []*warpIdentity `json:"nodes"`
+}
+
+func warpFilePath() string {
+	lp := panelPaths()
+	if lp.WarpFile != "" {
+		return lp.WarpFile
+	}
+	// 老单测的 layout 没这个字段时退回与 cf-creds.json 同目录。
+	if lp.CFCredsFile != "" {
+		return strings.TrimSuffix(lp.CFCredsFile, "cf-creds.json") + "warp-nodes.json"
+	}
+	return ""
+}
+
+// loadWarpStore 读身份列表；文件不存在或损坏返回空表。
+// 调用方须已持有 warpStoreMu（或只读快照时自行加锁，见 warpList）。
+func loadWarpStoreLocked() *warpStore {
+	s := &warpStore{}
+	path := warpFilePath()
+	if path == "" {
+		return s
+	}
+	if blob, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(blob, s)
+	}
+	if s.Nodes == nil {
+		s.Nodes = []*warpIdentity{}
+	}
+	return s
+}
+
+func saveWarpStoreLocked(s *warpStore) error {
+	path := warpFilePath()
+	if path == "" {
+		return fmt.Errorf("找不到 WARP 身份存储路径")
+	}
+	blob, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(blob, '\n'), 0600)
+}
+
+func warpList() []warpPublic {
+	warpStoreMu.Lock()
+	defer warpStoreMu.Unlock()
+	s := loadWarpStoreLocked()
+	out := make([]warpPublic, 0, len(s.Nodes))
+	for _, n := range s.Nodes {
+		out = append(out, n.public())
+	}
+	return out
+}
+
+// warpNextName 给新身份起名：WireGuard 版 WARP、WARP-2…，
+// MASQUE 版 WARP-MASQUE、WARP-MASQUE-2…（链接 fragment 用）。
+func warpNextName(s *warpStore, typ string) string {
+	base := "WARP"
+	if typ == "masque" {
+		base = "WARP-MASQUE"
+	}
+	used := map[string]bool{}
+	for _, n := range s.Nodes {
+		used[n.Name] = true
+	}
+	if !used[base] {
+		return base
+	}
+	for i := 2; ; i++ {
+		name := fmt.Sprintf("%s-%d", base, i)
+		if !used[name] {
+			return name
+		}
+	}
+}
+
+// sanitizeWarpName 清洗用户给的名字：链接 fragment 里不能有 # ? & 空格，
+// 统一换成连字符；限长 32。空着返回空（调用方用默认名）。
+func sanitizeWarpName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r == '#' || r == '?' || r == '&' || r == '/' || r == '\\' || r == ' ' || r == '\t':
+			b.WriteByte('-')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len([]rune(out)) > 32 {
+		out = string([]rune(out)[:32])
+	}
+	return out
+}
+
+// ---- 注册 ----
+
+// warpDevice 是注册接口返回的设备对象（只取用得上的字段）。
+type warpDevice struct {
+	ID            string
+	Token         string
+	License       string
+	AccountType   string
+	IPv4          string
+	IPv6          string
+	PeerPublicKey string
+	EndpointHost  string
+	EndpointV4    string
+	EndpointV6    string
+	ClientID      string
+}
+
+type warpRateLimited struct{ msg string }
+
+func (e *warpRateLimited) Error() string { return e.msg }
+
+// warpRegister 注册一个新 WARP 身份。tunnelType 为 wireguard / masque：
+// MASQUE 先按 WireGuard 注册设备，再 enroll 一把 P-256 密钥（见
+// warpEnrollMasque）。license 非空时顺带绑定 WARP+（绑定失败不毁身份：
+// 身份照常返回，bindErr 说明失败原因，免费版可用）。
+func warpRegister(ctx context.Context, tunnelType, license string) (*warpIdentity, error, error) {
+	if tunnelType != "wireguard" && tunnelType != "masque" {
+		return nil, nil, fmt.Errorf("未知 WARP 类型 %q", tunnelType)
+	}
+	priv, pub, err := warpGenKeyPair()
+	if err != nil {
+		return nil, nil, err
+	}
+	installID, err := warpUUID()
+	if err != nil {
+		return nil, nil, err
+	}
+	serial := make([]byte, 8)
+	if _, err := rand.Read(serial); err != nil {
+		return nil, nil, err
+	}
+	body, _ := json.Marshal(map[string]any{
+		"install_id":    installID,
+		"fcm_token":     "",
+		"tos":           time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"key":           pub,
+		"type":          "Android",
+		"model":         "PC",
+		"serial_number": hex.EncodeToString(serial),
+		"key_type":      "curve25519",
+		"tunnel_type":   "wireguard",
+		"locale":        "en_US",
+	})
+
+	hosts := warpAPIHosts
+	if warpAPIBase != "" {
+		hosts = []string{warpAPIBase}
+	}
+	var lastErr error
+	for _, host := range hosts {
+		for _, version := range warpAPIVersions {
+			dev, err := warpRegRequest(ctx, host, version, body)
+			if err != nil {
+				if _, ok := err.(*warpRateLimited); ok {
+					return nil, nil, err // 限流就停，不挨个敲其他 host
+				}
+				lastErr = err
+				continue
+			}
+			id := &warpIdentity{
+				Type:          tunnelType,
+				PrivateKey:    priv,
+				PeerPublicKey: dev.PeerPublicKey,
+				IPv4:          dev.IPv4,
+				IPv6:          dev.IPv6,
+				Endpoint:      warpPickEndpoint(dev),
+				Reserved:      warpReserved(dev.ClientID),
+				License:       dev.License,
+				AccountType:   dev.AccountType,
+				DeviceID:      dev.ID,
+			}
+			if tunnelType == "masque" {
+				enrolled, err := warpEnrollMasque(ctx, host, version, dev, id)
+				if err != nil {
+					if _, ok := err.(*warpRateLimited); ok {
+						return nil, nil, err
+					}
+					lastErr = err
+					continue
+				}
+				dev = enrolled
+			}
+			var bindErr error
+			if license != "" {
+				acct, err := warpBindLicense(ctx, host, version, dev, license)
+				if err != nil {
+					bindErr = err
+				} else {
+					id.License = license
+					if acct != "" {
+						id.AccountType = acct
+					}
+				}
+			}
+			return id, bindErr, nil
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("WARP 注册失败")
+	}
+	return nil, nil, lastErr
+}
+
+// warpEnrollMasque 给已注册设备 enroll 一把 P-256 ECDSA 密钥
+// （PATCH /reg/{id}，key_type secp256r1、tunnel_type masque，
+// Bearer token 认证），照 Throne core 的 enrollMASQUE：身份私钥是
+// P-256 私钥的 SEC1 DER，peer 公钥是回答里 PEM 的 SPKI DER，
+// endpoint 固定 162.159.198.2:443。返回 enroll 后的设备对象
+// （绑定 license 要用它的 id/token）。
+func warpEnrollMasque(ctx context.Context, host, version string, dev *warpDevice, id *warpIdentity) (*warpDevice, error) {
+	if dev.ID == "" || dev.Token == "" {
+		return nil, fmt.Errorf("注册回答里没有设备 id/token，enroll 不了 MASQUE")
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	privDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	body, _ := json.Marshal(map[string]any{
+		"key":         base64.StdEncoding.EncodeToString(pubDER),
+		"key_type":    "secp256r1",
+		"tunnel_type": "masque",
+	})
+	blob, err := warpDo(ctx, http.MethodPatch,
+		warpAPIURL(host, version, "/reg/"+url.PathEscape(dev.ID)), body, dev.Token)
+	if err != nil {
+		return nil, err
+	}
+	enrolled, err := warpParseDevice(blob)
+	if err != nil {
+		return nil, err
+	}
+	peerPub, err := warpParsePeerPublicKey(enrolled.PeerPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	id.PrivateKey = base64.StdEncoding.EncodeToString(privDER)
+	id.PeerPublicKey = peerPub
+	id.Endpoint = warpMasqueEndpoint
+	id.Reserved = [3]int{0, 0, 0}
+	if enrolled.IPv4 != "" {
+		id.IPv4 = enrolled.IPv4
+	}
+	if enrolled.IPv6 != "" {
+		id.IPv6 = enrolled.IPv6
+	}
+	if enrolled.License != "" {
+		id.License = enrolled.License
+	}
+	if enrolled.AccountType != "" {
+		id.AccountType = enrolled.AccountType
+	}
+	id.DeviceID = enrolled.ID
+	return enrolled, nil
+}
+
+// warpParsePeerPublicKey 把 enroll 回答里的 PEM 公钥剥成 SPKI DER 的
+// base64，并确认是 ECDSA 密钥。
+func warpParsePeerPublicKey(pemText string) (string, error) {
+	body := strings.NewReplacer(
+		"-----BEGIN PUBLIC KEY-----", "",
+		"-----END PUBLIC KEY-----", "",
+		"\n", "", "\r", "", " ", "",
+	).Replace(pemText)
+	der, err := base64.StdEncoding.DecodeString(body)
+	if err != nil {
+		return "", fmt.Errorf("MASQUE peer 公钥解析不了：%v", err)
+	}
+	pub, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return "", fmt.Errorf("MASQUE peer 公钥解析不了：%v", err)
+	}
+	if _, ok := pub.(*ecdsa.PublicKey); !ok {
+		return "", fmt.Errorf("MASQUE peer 公钥不是 ECDSA 密钥")
+	}
+	return base64.StdEncoding.EncodeToString(der), nil
+}
+
+func warpGenKeyPair() (privB64, pubB64 string, err error) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	return base64.StdEncoding.EncodeToString(key.Bytes()),
+		base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), nil
+}
+
+func warpUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// warpReserved 把 config.client_id（base64 的 3 字节）转成 reserved 三字节。
+func warpReserved(clientID string) [3]int {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(clientID))
+	if err != nil || len(raw) != 3 {
+		return [3]int{0, 0, 0}
+	}
+	return [3]int{int(raw[0]), int(raw[1]), int(raw[2])}
+}
+
+// warpPickEndpoint 选 endpoint：回答里的 host 是 engage.cloudflareclient.com，
+// 有些网络解析/路由不通，优先用同回答给的 v4 字面 IP；端口恒为 2408
+// （回答里带的 :0 没有意义）。都没有就退回域名。
+func warpPickEndpoint(dev *warpDevice) string {
+	if v4 := strings.Split(dev.EndpointV4, ":")[0]; v4 != "" {
+		return v4 + ":2408"
+	}
+	host := strings.Split(dev.EndpointHost, ":")[0]
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return host + ":2408"
+	}
+	return "engage.cloudflareclient.com:2408"
+}
+
+func warpAPIURL(host, version, path string) string {
+	if strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "https://") {
+		return host + "/" + version + path
+	}
+	return "https://" + host + "/" + version + path
+}
+
+// warpDo 发一次注册接口请求，请求头照 wgcf/Throne 的样子
+// （接口只认它认识的客户端）。
+func warpDo(ctx context.Context, method, url string, body []byte, token string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "okhttp/3.12.1")
+	req.Header.Set("CF-Client-Version", "a-6.30-3596")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := warpHTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("连不上 Cloudflare 注册接口：%v", err)
+	}
+	defer resp.Body.Close()
+	blob, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &warpRateLimited{msg: "Cloudflare 限流了注册请求（HTTP 429），等一会儿再试；一直这样可能是注册接口版本变了"}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("WARP 注册失败（HTTP %d）：%s", resp.StatusCode, trimOut(string(blob)))
+	}
+	return blob, nil
+}
+
+func warpRegRequest(ctx context.Context, host, version string, body []byte) (*warpDevice, error) {
+	blob, err := warpDo(ctx, http.MethodPost, warpAPIURL(host, version, "/reg"), body, "")
+	if err != nil {
+		return nil, err
+	}
+	return warpParseDevice(blob)
+}
+
+func warpParseDevice(blob []byte) (*warpDevice, error) {
+	var root struct {
+		ID      string `json:"id"`
+		Token   string `json:"token"`
+		Account struct {
+			License     string `json:"license"`
+			AccountType string `json:"account_type"`
+		} `json:"account"`
+		Config *struct {
+			ClientID  string `json:"client_id"`
+			Interface struct {
+				Addresses struct {
+					V4 string `json:"v4"`
+					V6 string `json:"v6"`
+				} `json:"addresses"`
+			} `json:"interface"`
+			Peers []struct {
+				PublicKey string `json:"public_key"`
+				Endpoint  struct {
+					Host string `json:"host"`
+					V4   string `json:"v4"`
+					V6   string `json:"v6"`
+				} `json:"endpoint"`
+			} `json:"peers"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(blob, &root); err != nil {
+		return nil, fmt.Errorf("WARP 注册回答解析不了：%v", err)
+	}
+	if root.Config == nil {
+		return nil, fmt.Errorf("WARP 注册回答里没有 config")
+	}
+	dev := &warpDevice{
+		ID: root.ID, Token: root.Token,
+		License: root.Account.License, AccountType: root.Account.AccountType,
+		IPv4:     root.Config.Interface.Addresses.V4,
+		IPv6:     root.Config.Interface.Addresses.V6,
+		ClientID: root.Config.ClientID,
+	}
+	if len(root.Config.Peers) > 0 {
+		p := root.Config.Peers[0]
+		dev.PeerPublicKey = p.PublicKey
+		dev.EndpointHost = p.Endpoint.Host
+		dev.EndpointV4 = p.Endpoint.V4
+		dev.EndpointV6 = p.Endpoint.V6
+	}
+	if dev.IPv4 == "" && dev.IPv6 == "" {
+		return nil, fmt.Errorf("WARP 注册回答里没有分配地址")
+	}
+	if dev.PeerPublicKey == "" {
+		return nil, fmt.Errorf("WARP 注册回答里没有 peer 公钥")
+	}
+	return dev, nil
+}
+
+// warpBindLicense 把 WARP+ license 绑到刚注册的设备上
+// （PUT /reg/{id}/account，wgcf 的做法）。返回账号类型。
+func warpBindLicense(ctx context.Context, host, version string, dev *warpDevice, license string) (string, error) {
+	if dev.ID == "" || dev.Token == "" {
+		return "", fmt.Errorf("注册回答里没有设备 id/token，绑不了 license")
+	}
+	body, _ := json.Marshal(map[string]any{"license": license})
+	blob, err := warpDo(ctx, http.MethodPut,
+		warpAPIURL(host, version, "/reg/"+url.PathEscape(dev.ID)+"/account"), body, dev.Token)
+	if err != nil {
+		// 错误里绝不能带 license 原文（会进操作日志）。
+		return "", fmt.Errorf("%s", strings.ReplaceAll(err.Error(), license, "***"))
+	}
+	var acct struct {
+		AccountType string `json:"account_type"`
+		License     string `json:"license"`
+	}
+	_ = json.Unmarshal(blob, &acct)
+	return acct.AccountType, nil
+}
+
+// ---- endpoint 优选（服务器侧探针） ----
+
+// 已知 WARP endpoint 网段与常用端口（Throne WarpPresets）。
+var (
+	warpEndpointRanges = []string{
+		"162.159.192.0/24",
+		"162.159.193.0/24",
+		"162.159.195.0/24",
+		"188.114.96.0/22",
+	}
+	warpEndpointPorts = []int{2408, 500, 1701, 4500}
+)
+
+type warpProbeResult struct {
+	Endpoint string `json:"endpoint"`
+	MS       int    `json:"ms"`
+}
+
+// warpProbeEndpoints 从服务器侧对候选 endpoint 发真实 WireGuard
+// 握手 initiation（必须用身份自己的私钥，endpoint 不回陌生静态密钥的
+// initiation），量往返时间。结果只是服务器网络的参考，客户端网络
+// 以客户端实测为准，界面上要注明。
+func warpProbeEndpoints(ctx context.Context, id *warpIdentity) ([]warpProbeResult, error) {
+	priv, err := base64.StdEncoding.DecodeString(id.PrivateKey)
+	if err != nil || len(priv) != 32 {
+		return nil, fmt.Errorf("身份私钥格式不对，测不了")
+	}
+	peerPub, err := base64.StdEncoding.DecodeString(id.PeerPublicKey)
+	if err != nil || len(peerPub) != 32 {
+		return nil, fmt.Errorf("peer 公钥格式不对，测不了")
+	}
+	type target struct {
+		ip   string
+		port int
+	}
+	var targets []target
+	for _, cidr := range warpEndpointRanges {
+		_, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			continue
+		}
+		base := ipnet.IP.To4()
+		ones, _ := ipnet.Mask.Size()
+		size := 1 << (32 - ones)
+		// 每个网段抽 12 个地址（避开 .0/.255 一类），四个常用端口都试。
+		seen := map[int]bool{}
+		for len(seen) < 12 {
+			var rb [2]byte
+			if _, err := rand.Read(rb[:]); err != nil {
+				break
+			}
+			off := int(binary.BigEndian.Uint16(rb[:])) % size
+			if off == 0 || off == size-1 || seen[off] {
+				continue
+			}
+			seen[off] = true
+			ip := make(net.IP, 4)
+			binary.BigEndian.PutUint32(ip, binary.BigEndian.Uint32(base)+uint32(off))
+			for _, port := range warpEndpointPorts {
+				targets = append(targets, target{ip.String(), port})
+			}
+		}
+	}
+	// 当前 endpoint 也放进候选，方便对比。
+	if host, port, err := net.SplitHostPort(id.Endpoint); err == nil {
+		if p, err := strconv.Atoi(port); err == nil {
+			targets = append(targets, target{host, p})
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var results []warpProbeResult
+	sem := make(chan struct{}, 64)
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		wg.Add(1)
+		go func(t target) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			ms, ok := warpProbeOne(ctx, priv, peerPub, id.Reserved, t.ip, t.port)
+			if !ok {
+				return
+			}
+			mu.Lock()
+			results = append(results, warpProbeResult{Endpoint: net.JoinHostPort(t.ip, strconv.Itoa(t.port)), MS: ms})
+			mu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+	sort.Slice(results, func(i, j int) bool { return results[i].MS < results[j].MS })
+	// 同一 IP 多个端口都通时只留最快的那个端口，列表别太长。
+	seenIP := map[string]bool{}
+	out := results[:0]
+	for _, r := range results {
+		host, _, _ := net.SplitHostPort(r.Endpoint)
+		if seenIP[host] {
+			continue
+		}
+		seenIP[host] = true
+		out = append(out, r)
+		if len(out) >= 10 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("服务器侧没测到可用的 WARP endpoint（UDP 可能被拦），可以手动改 endpoint；优选以客户端网络实测为准")
+	}
+	return out, nil
+}
+
+func warpProbeOne(ctx context.Context, priv, peerPub []byte, reserved [3]int, ip string, port int) (int, bool) {
+	pkt, err := warpHandshakeInitiation(priv, peerPub, reserved)
+	if err != nil {
+		return 0, false
+	}
+	d := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := d.DialContext(ctx, "udp", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		return 0, false
+	}
+	defer conn.Close()
+	start := time.Now()
+	_ = conn.SetDeadline(start.Add(900 * time.Millisecond))
+	if _, err := conn.Write(pkt); err != nil {
+		return 0, false
+	}
+	buf := make([]byte, 256)
+	n, err := conn.Read(buf)
+	if err != nil || n < 4 {
+		return 0, false
+	}
+	// 握手 response（type 2）或 cookie reply（type 3）都算 endpoint 活着。
+	if buf[0] != 2 && buf[0] != 3 {
+		return 0, false
+	}
+	return int(time.Since(start).Milliseconds()), true
+}
+
+// warpHandshakeInitiation 构造 WireGuard 握手 initiation 包
+// （Noise_IKpsk2，与 wireguard-go 的 CreateMessageInitiation 一致；
+// initiation 不混 preshared key）。reserved 三字节写进消息头。
+func warpHandshakeInitiation(priv, peerPub []byte, reserved [3]int) ([]byte, error) {
+	const (
+		construction = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
+		identifier   = "WireGuard v1 zx2c4 Jason@zx2c4.com"
+		labelMAC1    = "mac1----"
+	)
+	hash := func(parts ...[]byte) []byte {
+		h, _ := blake2s.New256(nil)
+		for _, p := range parts {
+			h.Write(p)
+		}
+		return h.Sum(nil)
+	}
+	kdf := func(chaining, input []byte, n int) [][]byte {
+		// HKDF-BLAKE2s：temp = HMAC(chaining, input)，
+		// out1 = HMAC(temp, 0x01)，out2 = HMAC(temp, out1 || 0x02)
+		hmac := func(key, data []byte) []byte {
+			h, _ := blake2s.New256(key)
+			h.Write(data)
+			return h.Sum(nil)
+		}
+		temp := hmac(chaining, input)
+		outs := make([][]byte, 0, n)
+		var prev []byte
+		for i := 1; i <= n; i++ {
+			prev = hmac(temp, append(append([]byte{}, prev...), byte(i)))
+			outs = append(outs, prev)
+		}
+		return outs
+	}
+	aeadSeal := func(key, plaintext, ad []byte) ([]byte, error) {
+		c, err := chacha20poly1305.New(key)
+		if err != nil {
+			return nil, err
+		}
+		return c.Seal(nil, make([]byte, chacha20poly1305.NonceSize), plaintext, ad), nil
+	}
+
+	chaining := hash([]byte(construction))
+	h := hash(chaining, []byte(identifier))
+	h = hash(h, peerPub)
+
+	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	ephPub := eph.PublicKey().Bytes()
+	chaining = kdf(chaining, ephPub, 1)[0]
+	h = hash(h, ephPub)
+
+	dh1, err := curve25519.X25519(eph.Bytes(), peerPub)
+	if err != nil {
+		return nil, err
+	}
+	keys := kdf(chaining, dh1, 2)
+	chaining = keys[0]
+	staticPub, err := curve25519.X25519(priv, curve25519.Basepoint)
+	if err != nil {
+		return nil, err
+	}
+	encStatic, err := aeadSeal(keys[1], staticPub, h)
+	if err != nil {
+		return nil, err
+	}
+	h = hash(h, encStatic)
+
+	dh2, err := curve25519.X25519(priv, peerPub)
+	if err != nil {
+		return nil, err
+	}
+	keys = kdf(chaining, dh2, 2)
+	chaining = keys[0]
+	encTS, err := aeadSeal(keys[1], warpTAI64N(time.Now()), h)
+	if err != nil {
+		return nil, err
+	}
+
+	msg := make([]byte, 0, 148)
+	msg = append(msg, 1, byte(reserved[0]), byte(reserved[1]), byte(reserved[2]))
+	var senderIdx [4]byte
+	if _, err := rand.Read(senderIdx[:]); err != nil {
+		return nil, err
+	}
+	msg = append(msg, senderIdx[:]...)
+	msg = append(msg, ephPub...)
+	msg = append(msg, encStatic...)
+	msg = append(msg, encTS...)
+	// mac1 = BLAKE2s-128(key = HASH("mac1----" || peerPub), msg)
+	macKey := hash([]byte(labelMAC1), peerPub)
+	mac, _ := blake2s.New128(macKey)
+	mac.Write(msg)
+	msg = append(msg, mac.Sum(nil)...)
+	msg = append(msg, make([]byte, 16)...) // mac2 留空（无 cookie 时为全零）
+	return msg, nil
+}
+
+// warpTAI64N 是 WireGuard 握手里的时间戳（TAI64N，12 字节）。
+func warpTAI64N(t time.Time) []byte {
+	// TAI64 标签：2^62 + unix 秒 + 10（TAI 与 UTC 的固定偏移近似，
+	// wireguard-go 用 tai64n.Now 同样做法）；纳秒部分 4 字节。
+	sec := uint64(t.Unix()) + (1 << 62) + 10
+	out := make([]byte, 12)
+	binary.BigEndian.PutUint64(out[:8], sec)
+	binary.BigEndian.PutUint32(out[8:], uint32(t.Nanosecond()))
+	return out
+}
+
+// ---- 接口（都在登录中间件之后） ----
+
+func handleWarpList(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodGet) {
+		return
+	}
+	c.ok(map[string]any{"nodes": warpList()})
+}
+
+type warpGenReq struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"` // wireguard（默认）/ masque
+	License string `json:"license"`
+}
+
+func handleWarpGenerate(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var req warpGenReq
+	if !c.decode(&req) {
+		return
+	}
+	typ := strings.TrimSpace(req.Type)
+	if typ == "" {
+		typ = "wireguard"
+	}
+	id, bindErr, err := warpRegister(r.Context(), typ, strings.TrimSpace(req.License))
+	if err != nil {
+		recordOp("生成 WARP 节点", "", err)
+		c.fail(http.StatusOK, "%s", err.Error())
+		return
+	}
+	warpStoreMu.Lock()
+	s := loadWarpStoreLocked()
+	if name := sanitizeWarpName(req.Name); name != "" {
+		id.Name = name
+	} else {
+		id.Name = warpNextName(s, typ)
+	}
+	uid, err := warpUUID()
+	if err != nil {
+		warpStoreMu.Unlock()
+		c.fail(http.StatusOK, "生成 id 失败：%v", err)
+		return
+	}
+	id.ID = uid
+	id.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
+	s.Nodes = append(s.Nodes, id)
+	err = saveWarpStoreLocked(s)
+	warpStoreMu.Unlock()
+	if err != nil {
+		recordOp("生成 WARP 节点", id.Name, err)
+		c.fail(http.StatusOK, "身份生成了但保存失败：%v", err)
+		return
+	}
+	recordOp("生成 WARP 节点", id.Name, bindErr)
+	resp := map[string]any{"ok": true, "node": id.public(), "nodes": warpList()}
+	if bindErr != nil {
+		resp["license_error"] = "license 绑定失败，身份按免费版保存：" + bindErr.Error()
+	}
+	c.ok(resp)
+}
+
+type warpIDReq struct {
+	ID       string `json:"id"`
+	Endpoint string `json:"endpoint"`
+	License  string `json:"license"`
+}
+
+func warpFindLocked(s *warpStore, id string) *warpIdentity {
+	for _, n := range s.Nodes {
+		if n.ID == id {
+			return n
+		}
+	}
+	return nil
+}
+
+func handleWarpDelete(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var req warpIDReq
+	if !c.decode(&req) {
+		return
+	}
+	warpStoreMu.Lock()
+	s := loadWarpStoreLocked()
+	found := warpFindLocked(s, req.ID)
+	if found == nil {
+		warpStoreMu.Unlock()
+		c.fail(http.StatusOK, "这个 WARP 节点不在了")
+		return
+	}
+	kept := s.Nodes[:0]
+	for _, n := range s.Nodes {
+		if n.ID != req.ID {
+			kept = append(kept, n)
+		}
+	}
+	s.Nodes = kept
+	err := saveWarpStoreLocked(s)
+	warpStoreMu.Unlock()
+	if err != nil {
+		c.fail(http.StatusOK, "删除保存失败：%v", err)
+		return
+	}
+	recordOp("删除 WARP 节点", found.Name, nil)
+	c.ok(map[string]any{"ok": true, "nodes": warpList()})
+}
+
+// handleWarpEndpoint 手动改 endpoint（IP:端口或域名:端口）。
+func handleWarpEndpoint(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var req warpIDReq
+	if !c.decode(&req) {
+		return
+	}
+	ep := strings.TrimSpace(req.Endpoint)
+	host, portStr, err := net.SplitHostPort(ep)
+	port, perr := strconv.Atoi(portStr)
+	if err != nil || perr != nil || host == "" || !validPort(port) ||
+		strings.ContainsAny(host, " \t/?#@") {
+		c.fail(http.StatusOK, "endpoint 格式不对，要 IP:端口 或 域名:端口")
+		return
+	}
+	warpStoreMu.Lock()
+	s := loadWarpStoreLocked()
+	n := warpFindLocked(s, req.ID)
+	if n == nil {
+		warpStoreMu.Unlock()
+		c.fail(http.StatusOK, "这个 WARP 节点不在了")
+		return
+	}
+	n.Endpoint = ep
+	err = saveWarpStoreLocked(s)
+	warpStoreMu.Unlock()
+	if err != nil {
+		c.fail(http.StatusOK, "保存失败：%v", err)
+		return
+	}
+	recordOp("改 WARP endpoint", n.Name+" "+ep, nil)
+	c.ok(map[string]any{"ok": true, "node": n.public(), "nodes": warpList()})
+}
+
+// handleWarpRegen 重新注册一个身份替换旧的（id 与名字不变，链接全换）。
+func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var req warpIDReq
+	if !c.decode(&req) {
+		return
+	}
+	warpStoreMu.Lock()
+	s := loadWarpStoreLocked()
+	old := warpFindLocked(s, req.ID)
+	warpStoreMu.Unlock()
+	if old == nil {
+		c.fail(http.StatusOK, "这个 WARP 节点不在了")
+		return
+	}
+	license := strings.TrimSpace(req.License)
+	if license == "" {
+		license = old.License // 原来绑过 license 的，重新生成时带上
+	}
+	typ := old.Type
+	if typ == "" {
+		typ = "wireguard"
+	}
+	fresh, bindErr, err := warpRegister(r.Context(), typ, license)
+	if err != nil {
+		recordOp("重新生成 WARP 节点", old.Name, err)
+		c.fail(http.StatusOK, "%s（旧身份没动）", err.Error())
+		return
+	}
+	warpStoreMu.Lock()
+	s = loadWarpStoreLocked()
+	n := warpFindLocked(s, req.ID)
+	if n == nil {
+		warpStoreMu.Unlock()
+		c.fail(http.StatusOK, "这个 WARP 节点不在了")
+		return
+	}
+	fresh.ID = n.ID
+	fresh.Name = n.Name
+	fresh.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
+	*n = *fresh
+	err = saveWarpStoreLocked(s)
+	warpStoreMu.Unlock()
+	if err != nil {
+		c.fail(http.StatusOK, "保存失败：%v", err)
+		return
+	}
+	recordOp("重新生成 WARP 节点", n.Name, bindErr)
+	resp := map[string]any{"ok": true, "node": n.public(), "nodes": warpList()}
+	if bindErr != nil {
+		resp["license_error"] = "license 绑定失败，身份按免费版保存：" + bindErr.Error()
+	}
+	c.ok(resp)
+}
+
+// handleWarpProbe 服务器侧 endpoint 优选（结果仅供参考）。
+func handleWarpProbe(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var req warpIDReq
+	if !c.decode(&req) {
+		return
+	}
+	warpStoreMu.Lock()
+	s := loadWarpStoreLocked()
+	n := warpFindLocked(s, req.ID)
+	var cp *warpIdentity
+	if n != nil {
+		v := *n
+		cp = &v
+	}
+	warpStoreMu.Unlock()
+	if cp == nil {
+		c.fail(http.StatusOK, "这个 WARP 节点不在了")
+		return
+	}
+	if cp.Type == "masque" {
+		c.fail(http.StatusOK, "MASQUE 版不做 endpoint 优选（固定 162.159.198.2:443），可以手动改 endpoint")
+		return
+	}
+	results, err := warpProbeEndpoints(r.Context(), cp)
+	if err != nil {
+		c.fail(http.StatusOK, "%s", err.Error())
+		return
+	}
+	c.ok(map[string]any{"ok": true, "results": results})
+}

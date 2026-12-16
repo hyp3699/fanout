@@ -45,6 +45,7 @@ type panelLayout struct {
 	CFTokenFile   string // /etc/sing-box/token
 	CFGlobalFile  string // 网页保存的 Global Key（脚本只放环境变量，这里落盘 0600）
 	CFCredsFile   string // 多凭证列表（命名凭证 + 各域名默认凭证，0600）
+	WarpFile      string // WARP 节点身份列表（/etc/sing-box/warp-nodes.json，0600，含私钥）
 	AcmeSh        string // acme.sh 路径
 	FanoutDir     string // /var/lib/fanout
 	SubServiceURL string // 订阅服务地址（脚本写死 127.0.0.1:18080）
@@ -86,6 +87,7 @@ func panelPaths() panelLayout {
 		CFTokenFile:    filepath.Join(base, "token"),
 		CFGlobalFile:   filepath.Join(base, "cf-global.json"),
 		CFCredsFile:    filepath.Join(base, "cf-creds.json"),
+		WarpFile:       filepath.Join(base, "warp-nodes.json"),
 		AcmeSh:         filepath.Join(homeDir(), ".acme.sh", "acme.sh"),
 		FanoutDir:      fanoutWorkDir(),
 		SubServiceURL:  "http://127.0.0.1:18080",

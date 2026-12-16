@@ -337,7 +337,7 @@ document.addEventListener('click', e => {
 });
 
 function loadPane(name){
-  if(name === 'nodes') loadNodes();
+  if(name === 'nodes'){ loadNodes(); loadWarp(true); }
   if(name === 'subs') loadSubs();
   if(name === 'infra') loadInfra();
   if(name === 'system'){ loadSystem(); }
@@ -3571,6 +3571,118 @@ document.addEventListener('click', e => {
   openFwManage(parseInt(btn.dataset.fwmanage, 10));
 });
 
+
+// ================= WARP 节点（v1.7.29） =================
+// Throne 式生成：面板向 Cloudflare 注册 WARP 身份（WireGuard / MASQUE
+// 两种），生成链接导入客户端，流量客户端直连 Cloudflare、不经过服务器。
+
+var warpState = [];
+
+async function loadWarp(quiet){
+  try{
+    const d = await api('/api/warp');
+    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    renderWarp(d.nodes || []);
+  }catch(e){ if(!quiet) toast('读取 WARP 节点失败', true); }
+}
+
+function renderWarp(nodes){
+  warpState = nodes;
+  const box = $('#warpnodes');
+  if(!box) return;
+  $('#wcount').textContent = nodes.length + ' 个';
+  box.innerHTML = nodes.length ? nodes.map(warpCardHTML).join('')
+    : '<div class="empty small">还没有 WARP 节点。点右上角「生成 WARP 节点」生成一个，链接导入客户端后流量直连 Cloudflare。</div>';
+}
+
+function warpCardHTML(n){
+  const masque = n.type === 'masque';
+  const acct = n.account_type === 'unlimited' ? tag('ok', 'WARP+')
+    : n.has_license ? tag('acc', '已绑 license') : tag('', '免费版');
+  return '<div class="card lcard" data-warp="' + esc(n.id) + '" data-link="' + esc(n.link) + '">'
+    + '<div class="top"><span class="name">' + esc(n.name) + '</span>'
+    + '<span class="badge acc">' + (masque ? 'MASQUE' : 'WireGuard') + '</span>' + acct + '</div>'
+    + '<div class="sub">' + esc(n.endpoint) + ' · ' + esc(n.created_at || '') + '</div>'
+    + '<div class="share">' + esc(n.link) + '</div><div class="lqr" hidden></div>'
+    + '<div class="acts">'
+    + '<button data-wact="endpoint">改 endpoint</button>'
+    + (masque ? '' : '<button data-wact="probe">优选 endpoint</button>')
+    + (masque && n.json ? '<button data-wact="json">复制 JSON</button>' : '')
+    + '<button data-wact="regen">重新生成</button>'
+    + '<button data-wact="delete">删除</button>'
+    + '<span class="spacer"></span>'
+    + '<button class="icon" data-lqr="1" title="二维码">' + ICON.qr + '</button>'
+    + '<button class="icon" data-copy="' + esc(n.link) + '" title="复制链接">' + ICON.copy + '</button>'
+    + '</div><div class="wprobe" hidden></div></div>';
+}
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest && e.target.closest('[data-wact]');
+  if(!btn) return;
+  const card = btn.closest('[data-warp]');
+  if(!card) return;
+  const id = card.dataset.warp;
+  const n = warpState.find(x => x.id === id) || {};
+  const act = btn.dataset.wact;
+  if(act === 'json'){
+    if(n.json) copy(n.json);
+    return;
+  }
+  if(act === 'delete'){
+    if(!(await confirmBox('删掉 WARP 节点 ' + (n.name || '') + '？身份（含私钥）会从服务器删掉，已导入客户端的链接不受影响，但面板里就找不回来了。', true))) return;
+    const d = await withBusy(btn, () => postJSON('/api/warp/delete', {id}));
+    if(d.error) return toast(d.error, true);
+    toast('已删除');
+    renderWarp(d.nodes || []);
+    return;
+  }
+  if(act === 'regen'){
+    if(!(await confirmBox('重新生成 ' + (n.name || '') + ' 的 WARP 身份？会向 Cloudflare 重新注册，链接全换，旧链接作废、客户端要重新导入。'))) return;
+    const d = await withBusy(btn, () => postJSON('/api/warp/regen', {id}));
+    if(d.error) return toast(d.error, true);
+    toast('已重新生成');
+    if(d.license_error) toast(d.license_error, true);
+    renderWarp(d.nodes || []);
+    return;
+  }
+  if(act === 'endpoint'){
+    const v = await promptBox('endpoint（IP:端口 或 域名:端口）', n.endpoint || '');
+    if(v === null) return;
+    const d = await withBusy(btn, () => postJSON('/api/warp/endpoint', {id, endpoint: v.trim()}));
+    if(d.error) return toast(d.error, true);
+    toast('endpoint 已改，重新复制链接导入客户端');
+    renderWarp(d.nodes || []);
+    return;
+  }
+  if(act === 'probe'){
+    const box = card.querySelector('.wprobe');
+    if(box){ box.hidden = false; box.innerHTML = '<div class="hint">服务器侧测速中…</div>'; }
+    const d = await withBusy(btn, () => postJSON('/api/warp/probe', {id}));
+    if(d.error){
+      if(box) box.innerHTML = '<div class="hint">' + esc(d.error) + '</div>';
+      return toast(d.error, true);
+    }
+    if(box){
+      box.innerHTML = '<div class="hint">服务器侧测速结果，仅供参考，优选以客户端网络实测为准。点一个就换成它：</div>'
+        + '<div class="wpres">' + (d.results || []).map(r =>
+          '<button data-wendpoint="' + esc(r.endpoint) + '">' + esc(r.endpoint) + ' · ' + r.ms + 'ms</button>').join('') + '</div>';
+    }
+    return;
+  }
+});
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest && e.target.closest('[data-wendpoint]');
+  if(!btn) return;
+  const card = btn.closest('[data-warp]');
+  if(!card) return;
+  const d = await withBusy(btn, () => postJSON('/api/warp/endpoint',
+    {id: card.dataset.warp, endpoint: btn.dataset.wendpoint}));
+  if(d.error) return toast(d.error, true);
+  toast('endpoint 已换，重新复制链接导入客户端');
+  renderWarp(d.nodes || []);
+});
+
 // ================= 初始化 =================
 
 function initAdmin(){
@@ -3596,6 +3708,22 @@ function initAdmin(){
   loadNodes(true);
 
   $('#nodeNew').onclick = openNodeCreate;
+  loadWarp(true);
+  $('#warpNew').onclick = () => {
+    $('#warpName').value = '';
+    $('#warpLicense').value = '';
+    openModal('warpbox');
+  };
+  $('#warpGo').onclick = async e => {
+    const body = {name: $('#warpName').value.trim(), type: $('#warpType').value,
+      license: $('#warpLicense').value.trim()};
+    const d = await withBusy((e && e.currentTarget), () => postJSON('/api/warp/generate', body));
+    if(d.error) return toast(d.error, true);
+    closeModal('warpbox');
+    toast('WARP 节点已生成，复制链接导入客户端');
+    if(d.license_error) toast(d.license_error, true);
+    renderWarp(d.nodes || []);
+  };
   $('#quickNew').onclick = async () => {
     if(!(await confirmBox('新建一个 cf 隧道？\n会建 127.0.0.1 上的 VMess WS 入站并立刻开 trycloudflare 隧道，域名每次重启都会变。'))) return;
     const d = await withBusy($('#quickNew'), () =>

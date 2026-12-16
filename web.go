@@ -159,6 +159,15 @@ const indexTemplate = `<!DOCTYPE html>
       <button class="primary" id="quickNew">新建 cf 隧道</button>
     </div>
     <div id="quicknodes"></div>
+
+    <div class="bar" style="margin-top:22px">
+      <h2>WARP 节点</h2>
+      <span class="count" id="wcount"></span>
+      <span class="spacer"></span>
+      <button class="primary" id="warpNew">生成 WARP 节点</button>
+    </div>
+    <div class="barhint">Throne 式生成：面板向 Cloudflare 注册 WARP 身份，生成 wg:// 链接导入客户端，流量客户端直连 Cloudflare，不经过这台服务器。</div>
+    <div id="warpnodes"></div>
   </section>
 
   <section class="pane" id="pane-subs">
@@ -1022,6 +1031,29 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="foot">
       <span class="spacer"></span>
       <button data-close="qswbox">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="warpbox">
+  <div class="sheet">
+    <div class="head">
+      <h2>生成 WARP 节点</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="warpbox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <label class="field"><span>类型</span><select id="warpType"><option value="wireguard">WireGuard（wg:// 链接）</option><option value="masque">MASQUE（masque:// 链接 + sing-box JSON）</option></select></label>
+      <label class="field"><span>名称（留空自动 WARP、WARP-MASQUE…）</span><input id="warpName" type="text" autocomplete="off" spellcheck="false" placeholder="WARP"></label>
+      <label class="field"><span>WARP+ license（可选，留空免费版）</span><input id="warpLicense" type="text" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx"></label>
+      <div class="hint">生成后得到 wg:// 链接，导入 Throne 等客户端即可，流量直连 Cloudflare、不经过这台服务器。身份（含私钥）存在服务器上，只在面板里看得到。</div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button data-close="warpbox">取消</button>
+      <button class="primary" id="warpGo">生成</button>
     </div>
   </div>
 </div>
