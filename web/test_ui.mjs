@@ -4175,3 +4175,36 @@ async function run(name, want, fn){
   ctx.renderWarp([]);
   assert(el('#warpnodes').innerHTML.includes('还没有 WARP 节点'), 'WARP 空状态提示');
 }
+
+// ---- 出口导出到手机 ----
+{
+  const realFetchOvpn = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).startsWith('api/exits/export?slot=0')) return { ok: true, status: 200, json: async () => ({
+      name: '🇯🇵 日本 1.2.3.4', file_name: 'JP-vpn123456789.opengw.net.ovpn',
+      config: 'client\nremote vpn123456789.opengw.net 1194\n<auth-user-pass>\nvpn\nvpn\n</auth-user-pass>\n',
+      link: 'ovpn://Y2xpZW50#JP',
+    })};
+    if (String(url).startsWith('api/exits/export')) return { ok: false, status: 400,
+      json: async () => ({ error: '这个出口没有存配置原文，重新创建出口后再导出' }) };
+    return realFetchOvpn(url, opts);
+  };
+  vm.runInContext(`view = {exits:[{slot:0, port:1080, country:'日本', host:'vpn123456789.opengw.net', status:'up', exit_ip:'1.2.3.4', socks_user:'u1', socks_pass:'p1', rules:[]}], rules:[], inbounds:[], public_ip:'5.6.7.8'}; renderExits();`, ctx);
+  assert(el('#list').innerHTML.includes('data-ovpn="0"') && el('#list').innerHTML.includes('导出到手机'),
+    '出口卡片有导出到手机按钮');
+  await ctx.openExitExport(0);
+  assert(el('#ovpnbox').classList.contains('open'), '点导出开弹窗');
+  assert(el('#ovlink').textContent.startsWith('ovpn://'), '弹窗有 ovpn:// 分享链接');
+  assert(el('#ovtext').value.includes('remote vpn123456789.opengw.net 1194') &&
+    el('#ovtext').value.includes('<auth-user-pass>'), '弹窗配置文本含 remote 与内嵌凭据');
+  const webGoOvpn = fs.readFileSync('web.go', 'utf8');
+  assert(webGoOvpn.includes('id="ovpnbox"') && webGoOvpn.includes('下载 .ovpn') &&
+    webGoOvpn.includes('复制链接') && webGoOvpn.includes('复制配置') &&
+    webGoOvpn.includes('流量不经过服务器') && webGoOvpn.includes('Throne 不认链接'),
+    '导出弹窗含下载/二维码/复制与兼容范围说明');
+  ctx.closeModal('ovpnbox');
+  await ctx.openExitExport(1);
+  assert(el('#toast').textContent.includes('重新创建出口后再导出'), '存量无配置时提示重新创建');
+  assert(!el('#ovpnbox').classList.contains('open'), '导出失败不开弹窗');
+  ctx.fetch = realFetchOvpn;
+}

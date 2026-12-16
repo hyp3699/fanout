@@ -248,6 +248,7 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 	mux.HandleFunc("/api/jobs", apiJobs(mgr))
 	mux.HandleFunc("/api/jobs/dismiss", apiJobDismiss(mgr))
 	mux.HandleFunc("/api/exits", apiExits(mgr))
+	mux.HandleFunc("/api/exits/export", apiExitExport(mgr))
 	mux.HandleFunc("/api/backend", apiBackendStatus)
 	// 入站只读：fanout 不建、不改、不删入站，只列出配置目录里已有的
 	mux.HandleFunc("/api/inbounds", apiInbounds)

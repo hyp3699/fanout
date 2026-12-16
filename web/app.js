@@ -11,7 +11,8 @@ const ICON = {
   trash:'<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
   x:'<svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
   lock:'<svg viewBox="0 0 24 24" class="lock"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
-  qr:'<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v7h-6"/></svg>'
+  qr:'<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v7h-6"/></svg>',
+  dl:'<svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 21h16"/></svg>'
 };
 
 // 界面挂在随机前缀下，请求一律走相对路径
@@ -132,6 +133,7 @@ function renderExits(){
       +   '<span class="socks"><button data-cred="' + e.slot + '" title="SOCKS5 访问凭据">'
       +     ICON.lock + ':' + e.port + '</button></span>'
       +   '<span class="acts">'
+      +     '<button class="icon" data-ovpn="' + e.slot + '" title="导出到手机（手机直连出口）">' + ICON.dl + '</button>'
       +     '<button class="icon" data-swap="' + e.slot + '" title="换一个节点">' + ICON.redo + '</button>'
       +     '<button class="icon" data-stop="' + e.slot + '" title="停止这个出口">' + ICON.stop + '</button>'
       +   '</span>'
@@ -548,6 +550,8 @@ document.addEventListener('click', async e => {
   }
   const cred = e.target.closest('[data-cred]');
   if(cred && cred.closest('#list')){ openCred(Number(cred.dataset.cred)); return; }
+  const ovpn = e.target.closest('[data-ovpn]');
+  if(ovpn && ovpn.closest('#list')){ openExitExport(Number(ovpn.dataset.ovpn), ovpn); return; }
   const job = e.target.closest('[data-job]');
   if(job){
     try{ await api('/api/jobs/dismiss?id=' + job.dataset.job, {method:'POST'}); }
@@ -850,6 +854,45 @@ $('#crsave').onclick = async e => {
   }catch(err){ toast(err.message, true); }
   btn.disabled = false;
 };
+
+// ---- 出口导出到手机 ----
+// 手机直连出口（Throne 添加 OpenVPN 导入 .ovpn / 粘贴配置文本），
+// 流量不经过服务器。分享链接是 ovpn:// 格式（Hiddify 等认，Throne 不认）。
+let curOvpn = null;
+
+async function openExitExport(slot, btn){
+  if(btn) btn.disabled = true;
+  let d;
+  try{ d = await api('/api/exits/export?slot=' + slot); }
+  catch(err){ toast(err.message, true); if(btn) btn.disabled = false; return; }
+  if(btn) btn.disabled = false;
+  curOvpn = d;
+  $('#ovtitle').textContent = d.name || '';
+  $('#ovlink').textContent = d.link || '';
+  $('#ovtext').value = d.config || '';
+  openModal('ovpnbox');
+}
+
+$('#ovdl').onclick = () => {
+  if(!curOvpn) return;
+  const blob = new Blob([curOvpn.config], {type: 'application/x-openvpn-profile'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = curOvpn.file_name || 'exit.ovpn';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('已下载 ' + a.download);
+};
+$('#ovqr').onclick = () => {
+  if(!curOvpn) return;
+  if(typeof showLinkQR === 'function')
+    showLinkQR({dataset: {link: curOvpn.link}}, curOvpn.name || 'OpenVPN');
+  else toast('二维码不可用', true);
+};
+$('#ovcopylink').onclick = () => { if(curOvpn) copy(curOvpn.link); };
+$('#ovcopy').onclick = () => { if(curOvpn) copy(curOvpn.config); };
 
 // ---- 导出 ----
 $('#exportAll').onclick = async () => {
