@@ -205,8 +205,9 @@ type node struct {
 	Host      string `json:"host,omitempty"`
 	TLS       bool   `json:"tls"`
 	Reality   bool   `json:"reality"`
-	EncOn     bool   `json:"enc_on"` // VLESS 入站开了加密（decryption 字段在）
-	encKey    string `json:"-"`      // 客户端 encryption 密钥，由 decryption 推导，只放内存
+	SelfSteal bool   `json:"self_steal,omitempty"` // Reality 偷自己（handshake 指本机伪装站）
+	EncOn     bool   `json:"enc_on"`               // VLESS 入站开了加密（decryption 字段在）
+	encKey    string `json:"-"`                    // 客户端 encryption 密钥，由 decryption 推导，只放内存
 	SNI       string `json:"sni,omitempty"`
 	Handshake string `json:"handshake,omitempty"`
 	CertPath  string `json:"cert_path,omitempty"`
@@ -527,6 +528,8 @@ func describeNode(file string, doc map[string]any) *node {
 			n.Reality = true
 			if hs := obj(r["handshake"]); hs != nil {
 				n.Handshake = str(hs["server"])
+				// handshake 指本机 = 偷自己伪装站（v1.7.38）
+				n.SelfSteal = n.Handshake == "127.0.0.1"
 			}
 			if n.SNI == "" {
 				n.SNI = n.Handshake
@@ -924,6 +927,13 @@ type nodeCreateSpec struct {
 	Flow           string          `json:"flow"`             // VLESS 流控（v1.7.27）：xtls-rprx-vision / none；空 = 该类型默认（Reality+TCP vision，TCP+TLS 无）
 	FallbackServer string          `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
 	FallbackPort   int             `json:"fallback_port"`    // Trojan fallback 端口
+
+	// v1.7.38 Reality 偷自己：SNI 用自己域名（Domain 的证书），
+	// handshake 目标指本机 nginx 伪装站（127.0.0.1:8443 一带），
+	// 不再借第三方站点的脸。SelfStealService 是伪装站三选一
+	// （speedtest/filebrowser/cloudreve），建入站前先把伪装站开好。
+	SelfSteal        bool   `json:"self_steal"`
+	SelfStealService string `json:"self_steal_service"`
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -938,6 +948,22 @@ var realitySites = []string{
 
 // defaultRealitySNI 返回脚本默认伪装域名。
 func defaultRealitySNI() string { return realitySites[6] }
+
+// realityHandshake 是 Reality 的 handshake 目标：普通模式借第三方
+// 站点（目标就是 SNI 本身）；偷自己模式指本机 nginx 伪装站，
+// 探测连接整条转给自己的真网站。
+func realityHandshake(spec nodeCreateSpec, sni string) map[string]any {
+	if spec.SelfSteal {
+		return map[string]any{
+			"server":      "127.0.0.1",
+			"server_port": selfStealHandshakePort(),
+		}
+	}
+	return map[string]any{
+		"server":      sni,
+		"server_port": 443,
+	}
+}
 
 // buildInboundDoc 按脚本的模板生成一份入站配置。
 // 返回的 user 是主用户（脚本里第一个用户），链接就用它。
@@ -1032,6 +1058,19 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		}
 		certPath, keyPath, sni, useTLS = c, k, spec.Domain, true
 	case "reality":
+		if spec.SelfSteal {
+			// 偷自己：SNI 必须是自己域名且有真证书（nginx 伪装站
+			// 拿它跟探测者握手），handshake 目标在下面改指本机。
+			sni = strings.TrimSpace(spec.Domain)
+			if !validDomain(sni) {
+				return nil, user, fmt.Errorf("偷自己要选一个已有域名证书的域名（先在「Nginx与证书」申请）")
+			}
+			c, k := certPathsFor(sni)
+			if !pathExists(c) || !pathExists(k) {
+				return nil, user, fmt.Errorf("没有找到 %s 的证书（%s），请先在「Nginx与证书」申请", sni, c)
+			}
+			break
+		}
 		sni = strings.TrimSpace(spec.SNI)
 		if sni == "" {
 			sni = defaultRealitySNI()
@@ -1067,11 +1106,8 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			"enabled":     true,
 			"server_name": sni,
 			"reality": map[string]any{
-				"enabled": true,
-				"handshake": map[string]any{
-					"server":      sni,
-					"server_port": 443,
-				},
+				"enabled":     true,
+				"handshake":   realityHandshake(spec, sni),
 				"private_key": priv,
 				"short_id":    []any{shortID},
 			},
@@ -1252,11 +1288,8 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			"enabled":     true,
 			"server_name": sni,
 			"reality": map[string]any{
-				"enabled": true,
-				"handshake": map[string]any{
-					"server":      sni,
-					"server_port": 443,
-				},
+				"enabled":     true,
+				"handshake":   realityHandshake(spec, sni),
 				"private_key": priv,
 				"short_id":    []any{shortID},
 			},
@@ -1555,6 +1588,29 @@ func createNode(spec nodeCreateSpec) (*node, error) {
 	if !ok {
 		return nil, fmt.Errorf("不支持的入站类型 %q", spec.Kind)
 	}
+	if spec.SelfSteal {
+		// 偷自己只对 Reality 入站有意义；先把伪装站开好（装选中的
+		// 服务、写 nginx 站点），入站 handshake 才有地方指。
+		// 下载网盘二进制可能要一会儿，放在 confMu 外面，别堵别的入站操作。
+		if info.TLS != "reality" {
+			return nil, fmt.Errorf("偷自己只能用在 Reality 入站上")
+		}
+		service := strings.TrimSpace(spec.SelfStealService)
+		if service == "" {
+			if cur := loadSelfStealState(); cur.Enabled && cur.Domain == strings.TrimSpace(spec.Domain) {
+				service = cur.Service
+			} else {
+				service = selfStealSpeedtest
+			}
+		}
+		if _, err := enableSelfSteal(spec.Domain, service); err != nil {
+			return nil, fmt.Errorf("偷自己伪装站没开起来: %w", err)
+		}
+		if spec.Port == 0 {
+			// 正常 HTTPS 站都在 443，Reality 站 443 伪装最完整。
+			spec.Port = 443
+		}
+	}
 	confMu.Lock()
 	defer confMu.Unlock()
 	number := nextNodeNumber(info.Kind)
@@ -1741,6 +1797,11 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	host := hostPublicIP()
 	if host == "" {
 		host = "<本机IP>"
+	}
+	if n.SelfSteal && n.SNI != "" {
+		// 偷自己链接地址直接用域名（DNS 本来就指这台服务器），
+		// 地址/SNI/证书全对得上。
+		host = n.SNI
 	}
 	port := n.Port
 	path := n.Path

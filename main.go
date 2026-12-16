@@ -203,6 +203,10 @@ func main() {
 		// 手动停掉的没有 .want 标记，不会被复活。
 		quickSyncWatchdog()
 
+		// 偷自己伪装站选了测速站时，测速监听是面板进程自己起的，
+		// 重启后接回来（网盘是 systemd 单元，不用管）。
+		ensureSelfStealRuntime()
+
 		mgr.WatchHealth()
 	}()
 

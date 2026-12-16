@@ -201,6 +201,13 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/warp/endpoint", handleWarpEndpoint)
 	mux.HandleFunc("/api/warp/regen", handleWarpRegen)
 	mux.HandleFunc("/api/warp/probe", handleWarpProbe)
+	// Reality 偷自己伪装站（测速/File Browser/Cloudreve 三选一）
+	mux.HandleFunc("/api/selfsteal", handleSelfSteal)
+	mux.HandleFunc("/api/selfsteal/enable", handleSelfStealEnable)
+	mux.HandleFunc("/api/selfsteal/disable", handleSelfStealDisable)
+	mux.HandleFunc("/api/selfsteal/service", handleSelfStealService)
+	mux.HandleFunc("/api/selfsteal/password", handleSelfStealPassword)
+	mux.HandleFunc("/api/selfsteal/log", handleSelfStealLog)
 	// 系统
 	mux.HandleFunc("/api/system", handleSystem)
 	mux.HandleFunc("/api/system/service", handleSystemService)

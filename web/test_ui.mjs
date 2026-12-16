@@ -4263,6 +4263,40 @@ async function run(name, want, fn){
   ctx.renderWarp([]);
 }
 
+// ---- Reality 偷自己伪装站（v1.7.38）----
+{
+  ctx.renderSelfSteal({
+    enabled: true, domain: 'drive.example.com', service: 'cloudreve', nginx_port: 8443,
+    cert_domains: ['drive.example.com'],
+    services: [
+      {id: 'speedtest', label: '测速站', installed: true, active: false},
+      {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
+      {id: 'cloudreve', label: 'Cloudreve 云盘', installed: true, active: true,
+       version: '4.19.1', admin: 'admin@cloudreve.org', password: 'testpass123'},
+    ],
+  });
+  const ssHTML = el('#selfsteal').innerHTML;
+  assert(el('#sscount').textContent.includes('Cloudreve') && el('#sscount').textContent.includes('drive.example.com'),
+    '偷自己区标题显示当前服务与域名');
+  assert(ssHTML.includes('admin@cloudreve.org') && ssHTML.includes('testpass123'),
+    '偷自己区显示网盘管理员账号密码');
+  assert(ssHTML.includes('测速站') && ssHTML.includes('File Browser 网盘') && ssHTML.includes('Cloudreve 云盘'),
+    '伪装站三选一都在');
+  assert(ssHTML.includes('data-ssact="enable"') && ssHTML.includes('data-ssact="disable"')
+    && ssHTML.includes('data-ssact="password"') && ssHTML.includes('data-ssact="log"'),
+    '偷自己区有切换/关闭/改密码/日志按钮');
+  assert(ssHTML.includes('灰云朵'), '偷自己区提醒 DNS 灰云朵');
+  ctx.renderSelfSteal({enabled: false, domain: '', service: '', nginx_port: 8443,
+    cert_domains: [], services: [
+      {id: 'speedtest', label: '测速站', installed: true, active: false},
+      {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
+      {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
+    ]});
+  assert(el('#selfsteal').innerHTML.includes('还没开启')
+    && el('#selfsteal').innerHTML.includes('还没有域名证书'),
+    '偷自己未开启且没证书时有提示');
+}
+
 // ---- 出口导出到手机 ----
 {
   const realFetchOvpn = ctx.fetch;

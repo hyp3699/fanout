@@ -167,6 +167,14 @@ const indexTemplate = `<!DOCTYPE html>
       <button class="primary" id="warpNew">生成 WARP 节点</button>
     </div>
     <div id="warpnodes"></div>
+
+    <div class="bar" style="margin-top:22px">
+      <h2>Reality 偷自己伪装站</h2>
+      <span class="count" id="sscount"></span>
+      <span class="spacer"></span>
+      <button id="ssRefresh">刷新</button>
+    </div>
+    <div id="selfsteal"></div>
   </section>
 
   <section class="pane" id="pane-subs">
@@ -573,7 +581,17 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field" style="margin-top:12px"><span>端口（留空自动挑一个空闲端口）</span>
         <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
       <div id="ncSNIWrap"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
-      <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
+      <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label>
+      <label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己（用自己域名 + 本机伪装站，不借第三方站点）</label>
+      <div id="ncSelfStealWrap" hidden>
+        <label class="field"><span>自己域名（要有域名证书）</span><select id="ncSSDomain"></select></label>
+        <label class="field"><span>伪装站服务（三选一）</span><select id="ncSSService">
+          <option value="speedtest">测速站</option>
+          <option value="filebrowser">File Browser 网盘</option>
+          <option value="cloudreve">Cloudreve 云盘</option>
+        </select></label>
+        <div class="hintline">域名 DNS 必须灰云朵直指这台服务器（开 CF 代理就对不上了）；入站端口留空默认 443。伪装站只听本机回环，探测者看到的是你的真网站。网盘管理员密码在节点页「Reality 偷自己伪装站」区看。</div>
+      </div></div>
       <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>

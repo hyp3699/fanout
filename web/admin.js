@@ -399,7 +399,7 @@ function nodeBadges(n){
   if(n.hop_on) out.push(tag('acc', '端口跳跃' + (n.hop_range ? ' ' + n.hop_range : '')));
   if(n.obfs_on) out.push(tag('acc', hy2ObfsName(n.obfs_type) + ' 混淆'));
   if(n.tls && !n.reality) out.push(tag('', 'TLS'));
-  if(n.reality) out.push(tag('warn', 'Reality'));
+  if(n.reality) out.push(tag('warn', n.self_steal ? 'Reality 偷自己' : 'Reality'));
   return out.join('');
 }
 
@@ -2096,7 +2096,13 @@ function openNodeCreate(){
   $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
   $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = ''; ncFlowCombo = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
+  $('#ncSelfSteal').checked = false; $('#ncSelfStealWrap').hidden = true;
   fillCertSelect('#ncDomain');
+  fillCertSelect('#ncSSDomain');
+  if(ssState && ssState.enabled){
+    if(ssState.domain) $('#ncSSDomain').value = ssState.domain;
+    if(ssState.service) $('#ncSSService').value = ssState.service;
+  }
   ncCertKindShown = ''; // 证书下拉按当前组合重建（自签类入站第一项是自签证书）
   updateComboProto();
   ncSrvRender();
@@ -3706,6 +3712,112 @@ document.addEventListener('click', async e => {
   renderWarp(d.nodes || []);
 });
 
+// ================= Reality 偷自己伪装站 =================
+
+var ssState = null;
+
+async function loadSelfSteal(quiet){
+  try{
+    const d = await api('/api/selfsteal');
+    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    renderSelfSteal(d);
+  }catch(e){ if(!quiet) toast('读取偷自己伪装站失败', true); }
+}
+
+function renderSelfSteal(d){
+  ssState = d;
+  const box = $('#selfsteal');
+  if(!box) return;
+  const cur = (d.services || []).find(x => x.id === d.service) || {};
+  $('#sscount').textContent = d.enabled ? (cur.label || '') + ' · ' + (d.domain || '') : '未开启';
+  const domains = d.cert_domains || [];
+  const domainOpts = domains.length
+    ? domains.map(x => '<option' + (x === d.domain ? ' selected' : '') + '>' + esc(x) + '</option>').join('')
+    : '<option value="">（还没有域名证书，先去「Nginx与证书」申请）</option>';
+  const svcOpts = (d.services || []).map(x =>
+    '<option value="' + esc(x.id) + '"' + (x.id === d.service ? ' selected' : '') + '>'
+    + esc(x.label) + (x.installed && x.id !== 'speedtest' ? '（已装）' : '') + '</option>').join('');
+  let html = '<div class="card lcard"><div class="top"><span class="name">'
+    + (d.enabled ? esc(d.domain) : '还没开启') + '</span>'
+    + (d.enabled ? tag('ok', cur.label || '') + (cur.active ? tag('ok', '运行中') : tag('warn', '没在跑'))
+                 : tag('', '未开启'))
+    + '</div>'
+    + '<div class="sub">Reality 探测连接转到本机真网站：域名/证书/网站/IP 全对得上。'
+    + '域名 DNS 必须灰云朵直指这台服务器。伪装站只听本机回环 ' + (d.nginx_port || 8443) + '。</div>';
+  if(d.enabled && cur.admin){
+    html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
+      + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
+  }
+  html += '<label class="field"><span>自己域名（要有域名证书）</span><select id="ssDomain">'
+    + domainOpts + '</select></label>'
+    + '<label class="field"><span>伪装站服务（三选一，切换时旧网盘文件保留）</span><select id="ssService">'
+    + svcOpts + '</select></label>'
+    + '<div class="rowbtn" style="flex-wrap:wrap">'
+    + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换 / 重新开启' : '开启伪装站') + '</button>';
+  if(d.enabled){
+    html += '<button data-ssact="restart">重启服务</button>'
+      + '<button data-ssact="stop">停止服务</button>'
+      + '<button data-ssact="start">启动服务</button>'
+      + '<button data-ssact="log">日志</button>';
+    if(cur.admin) html += '<button data-ssact="password">改管理员密码</button>';
+    html += '<button class="danger" data-ssact="disable">关闭伪装站</button>';
+  }
+  html += '</div></div>';
+  box.innerHTML = html;
+  dselEnhanceAll();
+}
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest && e.target.closest('[data-ssact]');
+  if(!btn) return;
+  const act = btn.dataset.ssact;
+  if(act === 'enable'){
+    const domain = $('#ssDomain').value, service = $('#ssService').value;
+    if(!domain) return toast('先选一个已有域名证书的域名', true);
+    const d = await withBusy(btn, () => postJSON('/api/selfsteal/enable', {domain, service}));
+    if(d.error) return toast(d.error, true);
+    toast('伪装站已开启');
+    renderSelfSteal(d);
+    return;
+  }
+  if(act === 'disable'){
+    if(!(await confirmBox('关闭偷自己伪装站？\n网盘文件保留。注意：已建的偷自己 Reality 入站探测连接将无处可转，伪装失效。'))) return;
+    const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));
+    if(d.error) return toast(d.error, true);
+    toast('伪装站已关闭');
+    renderSelfSteal(d);
+    return;
+  }
+  if(act === 'start' || act === 'stop' || act === 'restart'){
+    const d = await withBusy(btn, () => postJSON('/api/selfsteal/service', {action: act}));
+    if(d.error) return toast(d.error, true);
+    toast('已' + (act === 'start' ? '启动' : act === 'stop' ? '停止' : '重启'));
+    renderSelfSteal(d);
+    return;
+  }
+  if(act === 'password'){
+    const v = await promptBox('新的管理员密码（至少 8 位）', '');
+    if(v === null) return;
+    const d = await withBusy(btn, () => postJSON('/api/selfsteal/password',
+      {service: ssState && ssState.service, password: v.trim()}));
+    if(d.error) return toast(d.error, true);
+    toast('管理员密码已改');
+    renderSelfSteal(d);
+    return;
+  }
+  if(act === 'log'){
+    $('#logtitle').textContent = '伪装站日志';
+    $('#logtext').value = '读取中…';
+    openModal('logbox');
+    let d;
+    try{ d = await api('/api/selfsteal/log'); }
+    catch(err){ d = {error: String((err && err.message) || err)}; }
+    $('#logtext').value = d.error ? '读取失败：' + d.error : (d.log || '（空）');
+    $('#logcopy').onclick = () => copy($('#logtext').value);
+    return;
+  }
+});
+
 // ================= 初始化 =================
 
 function initAdmin(){
@@ -3732,6 +3844,13 @@ function initAdmin(){
 
   $('#nodeNew').onclick = openNodeCreate;
   loadWarp(true);
+  loadSelfSteal(true);
+  if($('#ssRefresh')) $('#ssRefresh').onclick = async e => {
+    await withBusy((e && e.currentTarget), () => loadSelfSteal()); toast('已刷新');
+  };
+  if($('#ncSelfSteal')) $('#ncSelfSteal').onchange = () => {
+    $('#ncSelfStealWrap').hidden = !$('#ncSelfSteal').checked;
+  };
   $('#warpNew').onclick = () => {
     $('#warpName').value = '';
     $('#warpLicense').value = '';
@@ -3773,6 +3892,13 @@ function initAdmin(){
       // （只在选了自签证书时传，空着就用共享自签证书）。
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
       self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
+    if($('#ncSecurity').value === 'reality' && $('#ncSelfSteal') && $('#ncSelfSteal').checked){
+      if(!$('#ncSSDomain').value) return toast('偷自己要选一个已有域名证书的域名', true);
+      body.self_steal = true;
+      body.self_steal_service = $('#ncSSService').value;
+      body.domain = $('#ncSSDomain').value;
+      body.sni = '';
+    }
     if($('#ncProto').value === 'tuic') body.congestion = $('#ncCongestion').value;
     ncFlowBody(body);
     if($('#ncProto').value === 'trojan'){
