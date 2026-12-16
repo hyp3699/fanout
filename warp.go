@@ -648,6 +648,20 @@ var (
 		"188.114.96.0/22",
 	}
 	warpEndpointPorts = []int{2408, 500, 1701, 4500}
+	// 常用端口全测不到时第二阶段扩的全部已知端口（Throne WarpPresets 54 个）。
+	warpEndpointAllPorts = []int{
+		500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934,
+		939, 942, 943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014,
+		1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138,
+		3476, 3581, 3854, 4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152,
+		7156, 7281, 7559, 8319, 8742, 8854, 8886,
+	}
+	// 探针全灭时仍给用户手动点选的常用 endpoint。
+	warpEndpointCandidates = []string{
+		"162.159.192.1:2408", "162.159.193.1:2408", "162.159.195.1:2408",
+		"188.114.96.1:2408", "188.114.97.1:2408", "188.114.98.1:2408",
+		"188.114.99.1:2408", "engage.cloudflareclient.com:2408",
+	}
 )
 
 type warpProbeResult struct {
@@ -655,11 +669,41 @@ type warpProbeResult struct {
 	MS       int    `json:"ms"`
 }
 
+// warpProbeStats 是探针的错误分类计数，界面据此说清失败原因，
+// 不再一律归因「UDP 可能被拦」。
+type warpProbeStats struct {
+	Tried       int `json:"tried"`       // 试过的 endpoint 数
+	Answered    int `json:"answered"`    // 有回包的
+	SendErrors  int `json:"send_errors"` // 本地发送失败（dial/write 报错）
+	NoReply     int `json:"no_reply"`    // 发出去了、超时没回包
+	Unreachable int `json:"unreachable"` // 收到 ICMP 不可达一类读错误
+}
+
+type warpProbeOutcome struct {
+	Results    []warpProbeResult `json:"results"`
+	Candidates []string          `json:"candidates"` // 全灭时手动点选的常用 endpoint
+	Message    string            `json:"message,omitempty"`
+	Stats      warpProbeStats    `json:"stats"`
+}
+
+type warpProbeStatus int
+
+const (
+	warpProbeAnswered warpProbeStatus = iota
+	warpProbeNoReply
+	warpProbeSendError
+	warpProbeUnreachable
+	warpProbeBadReply
+)
+
 // warpProbeEndpoints 从服务器侧对候选 endpoint 发真实 WireGuard
 // 握手 initiation（必须用身份自己的私钥，endpoint 不回陌生静态密钥的
 // initiation），量往返时间。结果只是服务器网络的参考，客户端网络
-// 以客户端实测为准，界面上要注明。
-func warpProbeEndpoints(ctx context.Context, id *warpIdentity) ([]warpProbeResult, error) {
+// 以客户端实测为准，界面上要注明。两阶段照 Throne/Exclave finder：
+// 先常用端口（每目标先 plain、没回包再带 AmneziaWG junk 重试），
+// 全灭再扩到全部已知端口。无论成败都返回 outcome（全灭时带候选
+// 列表与分类统计），error 只留给身份本身的问题。
+func warpProbeEndpoints(ctx context.Context, id *warpIdentity) (*warpProbeOutcome, error) {
 	priv, err := base64.StdEncoding.DecodeString(id.PrivateKey)
 	if err != nil || len(priv) != 32 {
 		return nil, fmt.Errorf("身份私钥格式不对，测不了")
@@ -668,118 +712,211 @@ func warpProbeEndpoints(ctx context.Context, id *warpIdentity) ([]warpProbeResul
 	if err != nil || len(peerPub) != 32 {
 		return nil, fmt.Errorf("peer 公钥格式不对，测不了")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out := &warpProbeOutcome{Candidates: warpCandidates(id.Endpoint)}
+
 	type target struct {
 		ip   string
 		port int
 	}
-	var targets []target
-	for _, cidr := range warpEndpointRanges {
-		_, ipnet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			continue
-		}
-		base := ipnet.IP.To4()
-		ones, _ := ipnet.Mask.Size()
-		size := 1 << (32 - ones)
-		// 每个网段抽 12 个地址（避开 .0/.255 一类），四个常用端口都试。
-		seen := map[int]bool{}
-		for len(seen) < 12 {
-			var rb [2]byte
-			if _, err := rand.Read(rb[:]); err != nil {
-				break
-			}
-			off := int(binary.BigEndian.Uint16(rb[:])) % size
-			if off == 0 || off == size-1 || seen[off] {
+	sample := func(perRange int, ports []int) []target {
+		var targets []target
+		seen := map[string]bool{}
+		for _, cidr := range warpEndpointRanges {
+			_, ipnet, err := net.ParseCIDR(cidr)
+			if err != nil {
 				continue
 			}
-			seen[off] = true
-			ip := make(net.IP, 4)
-			binary.BigEndian.PutUint32(ip, binary.BigEndian.Uint32(base)+uint32(off))
-			for _, port := range warpEndpointPorts {
-				targets = append(targets, target{ip.String(), port})
+			base := ipnet.IP.To4()
+			ones, _ := ipnet.Mask.Size()
+			size := 1 << (32 - ones)
+			hosts := map[int]bool{}
+			for len(hosts) < perRange {
+				var rb [2]byte
+				if _, err := rand.Read(rb[:]); err != nil {
+					break
+				}
+				off := int(binary.BigEndian.Uint16(rb[:])) % size
+				if off == 0 || off == size-1 || hosts[off] {
+					continue
+				}
+				hosts[off] = true
+				ip := make(net.IP, 4)
+				binary.BigEndian.PutUint32(ip, binary.BigEndian.Uint32(base)+uint32(off))
+				for _, port := range ports {
+					key := ip.String() + ":" + strconv.Itoa(port)
+					if !seen[key] {
+						seen[key] = true
+						targets = append(targets, target{ip.String(), port})
+					}
+				}
 			}
 		}
-	}
-	// 当前 endpoint 也放进候选，方便对比。
-	if host, port, err := net.SplitHostPort(id.Endpoint); err == nil {
-		if p, err := strconv.Atoi(port); err == nil {
-			targets = append(targets, target{host, p})
-		}
+		return targets
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	var mu sync.Mutex
-	var results []warpProbeResult
-	sem := make(chan struct{}, 64)
-	var wg sync.WaitGroup
-	for _, t := range targets {
-		wg.Add(1)
-		go func(t target) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-sem }()
-			ms, ok := warpProbeOne(ctx, priv, peerPub, id.Reserved, t.ip, t.port)
-			if !ok {
-				return
-			}
-			mu.Lock()
-			results = append(results, warpProbeResult{Endpoint: net.JoinHostPort(t.ip, strconv.Itoa(t.port)), MS: ms})
-			mu.Unlock()
-		}(t)
+	run := func(targets []target, attempts int, timeout time.Duration, concurrency int) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, concurrency)
+		for _, t := range targets {
+			wg.Add(1)
+			go func(t target) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				best := -1
+				var last warpProbeStatus = warpProbeNoReply
+				for attempt := 0; attempt < attempts; attempt++ {
+					ms, st := warpProbeOne(ctx, priv, peerPub, id.Reserved, t.ip, t.port, attempt > 0, timeout)
+					last = st
+					if st == warpProbeAnswered && (best < 0 || ms < best) {
+						best = ms
+						break // 有回包就够了，不必再试
+					}
+				}
+				mu.Lock()
+				out.Stats.Tried++
+				if best >= 0 {
+					out.Stats.Answered++
+					out.Results = append(out.Results, warpProbeResult{
+						Endpoint: net.JoinHostPort(t.ip, strconv.Itoa(t.port)), MS: best})
+				} else {
+					switch last {
+					case warpProbeSendError:
+						out.Stats.SendErrors++
+					case warpProbeUnreachable:
+						out.Stats.Unreachable++
+					default:
+						out.Stats.NoReply++
+					}
+				}
+				mu.Unlock()
+			}(t)
+		}
+		wg.Wait()
 	}
-	wg.Wait()
-	sort.Slice(results, func(i, j int) bool { return results[i].MS < results[j].MS })
+
+	// 阶段一：常用端口；当前 endpoint 也放进候选，方便对比。
+	phase1 := sample(16, warpEndpointPorts)
+	if host, port, err := net.SplitHostPort(id.Endpoint); err == nil {
+		if p, err := strconv.Atoi(port); err == nil {
+			phase1 = append(phase1, target{host, p})
+		}
+	}
+	run(phase1, 2, 1100*time.Millisecond, 64)
+	// 阶段二：全灭才扩到全部已知端口（新抽样、带 junk、单次尝试）。
+	if len(out.Results) == 0 && ctx.Err() == nil {
+		run(sample(3, warpEndpointAllPorts), 1, 900*time.Millisecond, 96)
+	}
+
+	sort.Slice(out.Results, func(i, j int) bool { return out.Results[i].MS < out.Results[j].MS })
 	// 同一 IP 多个端口都通时只留最快的那个端口，列表别太长。
 	seenIP := map[string]bool{}
-	out := results[:0]
-	for _, r := range results {
+	kept := out.Results[:0]
+	for _, r := range out.Results {
 		host, _, _ := net.SplitHostPort(r.Endpoint)
 		if seenIP[host] {
 			continue
 		}
 		seenIP[host] = true
-		out = append(out, r)
-		if len(out) >= 10 {
+		kept = append(kept, r)
+		if len(kept) >= 10 {
 			break
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("服务器侧没测到可用的 WARP endpoint（UDP 可能被拦），可以手动改 endpoint；优选以客户端网络实测为准")
+	out.Results = kept
+	if out.Results == nil {
+		out.Results = []warpProbeResult{}
 	}
+	out.Message = warpProbeMessage(out.Stats)
 	return out, nil
 }
 
-func warpProbeOne(ctx context.Context, priv, peerPub []byte, reserved [3]int, ip string, port int) (int, bool) {
+// warpCandidates 是全灭时给手动点选的常用 endpoint（当前 endpoint 排第一）。
+func warpCandidates(current string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, ep := range append([]string{current}, warpEndpointCandidates...) {
+		ep = strings.TrimSpace(ep)
+		if ep == "" || seen[ep] {
+			continue
+		}
+		seen[ep] = true
+		out = append(out, ep)
+	}
+	return out
+}
+
+// warpProbeMessage 按分类统计生成失败说明；有结果时返回空串。
+func warpProbeMessage(st warpProbeStats) string {
+	if st.Answered > 0 {
+		return ""
+	}
+	switch {
+	case st.Tried > 0 && st.SendErrors == st.Tried:
+		return fmt.Sprintf("探针包一个都没发出去（本地发送失败 %d 次）：服务器出站网络或路由有问题，先查服务器能不能往外发 UDP。也可以点下面常用 endpoint 手动换上，在客户端验证。", st.SendErrors)
+	case st.Unreachable > 0 && st.NoReply == 0 && st.SendErrors == 0:
+		return fmt.Sprintf("试了 %d 个 endpoint，全部收到不可达回复：这台服务器到 Cloudflare WARP 网段的 UDP 路由不通。可以点下面常用 endpoint 手动换上，在客户端验证。", st.Tried)
+	default:
+		return fmt.Sprintf("试了 %d 个 endpoint，握手包都发出去了但没回包：可能是 Cloudflare 对这台服务器的 IP 不回、或出站 UDP 被防火墙/安全组拦。可以点下面常用 endpoint 手动换上，在客户端验证；优选以客户端网络实测为准。", st.Tried)
+	}
+}
+
+// warpProbeOne 对一个 endpoint 发一次握手 initiation 并等回包。
+// junk=true 时先发 4 个 AmneziaWG 式随机包（Throne WarpPresets
+// Jc=4/Jmin=40/Jmax=70），绕开只认 WireGuard 特征的 DPI。
+func warpProbeOne(ctx context.Context, priv, peerPub []byte, reserved [3]int, ip string, port int, junk bool, timeout time.Duration) (int, warpProbeStatus) {
 	pkt, err := warpHandshakeInitiation(priv, peerPub, reserved)
 	if err != nil {
-		return 0, false
+		return 0, warpProbeSendError
 	}
 	d := net.Dialer{Timeout: 2 * time.Second}
 	conn, err := d.DialContext(ctx, "udp", net.JoinHostPort(ip, strconv.Itoa(port)))
 	if err != nil {
-		return 0, false
+		return 0, warpProbeSendError
 	}
 	defer conn.Close()
 	start := time.Now()
-	_ = conn.SetDeadline(start.Add(900 * time.Millisecond))
+	_ = conn.SetDeadline(start.Add(timeout))
+	if junk {
+		for i := 0; i < 4; i++ {
+			var rb [1]byte
+			_, _ = rand.Read(rb[:])
+			junkPkt := make([]byte, 40+int(rb[0])%31)
+			_, _ = rand.Read(junkPkt)
+			_, _ = conn.Write(junkPkt)
+		}
+	}
 	if _, err := conn.Write(pkt); err != nil {
-		return 0, false
+		return 0, warpProbeSendError
 	}
+	sender := binary.LittleEndian.Uint32(pkt[4:8])
 	buf := make([]byte, 256)
-	n, err := conn.Read(buf)
-	if err != nil || n < 4 {
-		return 0, false
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			if os.IsTimeout(err) {
+				return 0, warpProbeNoReply
+			}
+			return 0, warpProbeUnreachable
+		}
+		if n < 8 {
+			continue
+		}
+		// 握手 response（type 2，92 字节）或 cookie reply（type 3，64 字节）
+		// 都算 endpoint 活着；receiver index 必须对上本次 sender。
+		typ := binary.LittleEndian.Uint32(buf[:4]) & 0xff
+		if (typ != 2 && typ != 3) || binary.LittleEndian.Uint32(buf[4:8]) != sender {
+			continue
+		}
+		return int(time.Since(start).Milliseconds()), warpProbeAnswered
 	}
-	// 握手 response（type 2）或 cookie reply（type 3）都算 endpoint 活着。
-	if buf[0] != 2 && buf[0] != 3 {
-		return 0, false
-	}
-	return int(time.Since(start).Milliseconds()), true
 }
 
 // warpHandshakeInitiation 构造 WireGuard 握手 initiation 包
@@ -863,10 +1000,17 @@ func warpHandshakeInitiation(priv, peerPub []byte, reserved [3]int) ([]byte, err
 	}
 
 	msg := make([]byte, 0, 148)
-	msg = append(msg, 1, byte(reserved[0]), byte(reserved[1]), byte(reserved[2]))
+	// 消息头先按标准 WireGuard 写 type=1 + reserved 三字节为零；
+	// mac1 必须在这个形态上算（wireguard-go marshal 后 AddMacs，
+	// sing-box 的 ClientBind 是在 mac 算完之后才把 reserved 盖到
+	// buf[1:4] 上，Cloudflare 验 mac1 时也按 reserved 为零验）。
+	// 先写 reserved 再算 mac1 会让 mac1 对不上、被边缘静默丢弃。
+	msg = append(msg, 1, 0, 0, 0)
 	var senderIdx [4]byte
-	if _, err := rand.Read(senderIdx[:]); err != nil {
-		return nil, err
+	for binary.LittleEndian.Uint32(senderIdx[:]) == 0 {
+		if _, err := rand.Read(senderIdx[:]); err != nil {
+			return nil, err
+		}
 	}
 	msg = append(msg, senderIdx[:]...)
 	msg = append(msg, ephPub...)
@@ -878,6 +1022,10 @@ func warpHandshakeInitiation(priv, peerPub []byte, reserved [3]int) ([]byte, err
 	mac.Write(msg)
 	msg = append(msg, mac.Sum(nil)...)
 	msg = append(msg, make([]byte, 16)...) // mac2 留空（无 cookie 时为全零）
+	// mac 算完再盖 reserved 三字节（同 sing-box ClientBind.Send）。
+	msg[1] = byte(reserved[0])
+	msg[2] = byte(reserved[1])
+	msg[3] = byte(reserved[2])
 	return msg, nil
 }
 
@@ -1129,10 +1277,12 @@ func handleWarpProbe(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusOK, "MASQUE 版不做 endpoint 优选（固定 162.159.198.2:443），可以手动改 endpoint")
 		return
 	}
-	results, err := warpProbeEndpoints(r.Context(), cp)
+	outcome, err := warpProbeEndpoints(r.Context(), cp)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", err.Error())
 		return
 	}
-	c.ok(map[string]any{"ok": true, "results": results})
+	c.ok(map[string]any{"ok": true, "results": outcome.Results,
+		"candidates": outcome.Candidates, "message": outcome.Message,
+		"stats": outcome.Stats})
 }

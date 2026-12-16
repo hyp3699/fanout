@@ -502,9 +502,9 @@ document.addEventListener('click', async e => {
 function linkCardHTML(l, tag){
   return '<div class="client lcard" data-link="' + esc(l) + '"><div class="crow">'
     + (tag ? '<span class="cemail">' + esc(tag) + '</span>' : '') + '<span class="spacer"></span>'
-    + '<button class="icon" data-lqr="1" title="二维码">' + ICON.qr + '</button>'
+    + '<button class="icon" data-lqr="1" data-qrtitle="' + esc(tag || '') + '" title="二维码">' + ICON.qr + '</button>'
     + '<button class="icon" data-copy="' + esc(l) + '" title="复制">' + ICON.copy + '</button></div>'
-    + '<div class="share">' + esc(l) + '</div><div class="lqr" hidden></div></div>';
+    + '<div class="share">' + esc(l) + '</div></div>';
 }
 
 function linkCardsHTML(links, l6){
@@ -556,24 +556,25 @@ function qrDataURL(q, text){
   return c.createDataURL(4, 2);
 }
 
-async function toggleLinkQR(card){
-  const box = card && card.querySelector('.lqr');
-  if(!box) return;
-  if(!box.hidden){ box.hidden = true; return; }
-  if(!box.dataset.done){
-    let q;
-    try{ q = await loadQR(); }catch(e){ return toast('二维码加载失败', true); }
-    let src;
-    try{ src = qrDataURL(q, card.dataset.link || ''); }catch(e){ return toast('链接太长，生成不了二维码', true); }
-    box.innerHTML = '<img alt="" src="' + esc(src) + '">';
-    box.dataset.done = '1';
-  }
-  box.hidden = false;
+// 二维码统一弹窗显示（普通节点链接、WARP 节点都走这里），不再在链接下方内嵌展开。
+async function showLinkQR(card, title){
+  if(!card) return;
+  const link = card.dataset.link || '';
+  const scheme = (link.split('://')[0] || '').toUpperCase();
+  $('#qrtitle').textContent = '二维码' + (title ? ' · ' + title : '') + (scheme ? '（' + scheme + '）' : '');
+  $('#qrbody').innerHTML = '<div class="empty small">生成中…</div>';
+  openModal('qrbox');
+  let q;
+  try{ q = await loadQR(); }catch(e){ $('#qrbody').innerHTML = '<div class="empty small">二维码加载失败</div>'; return toast('二维码加载失败', true); }
+  let src;
+  try{ src = qrDataURL(q, link); }catch(e){ $('#qrbody').innerHTML = '<div class="empty small">链接太长，生成不了二维码</div>'; return toast('链接太长，生成不了二维码', true); }
+  $('#qrbody').innerHTML = '<img class="qrimg" alt="二维码" src="' + esc(src) + '">'
+    + '<div class="share qrshare">' + esc(link) + '</div>';
 }
 
 document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('[data-lqr]');
-  if(b) toggleLinkQR(b.closest('.lcard'));
+  if(b) showLinkQR(b.closest('.lcard'), b.dataset.qrtitle || '');
 });
 
 async function showNodeConfig(file){
@@ -3603,7 +3604,7 @@ function warpCardHTML(n){
     + '<div class="top"><span class="name">' + esc(n.name) + '</span>'
     + '<span class="badge acc">' + (masque ? 'MASQUE' : 'WireGuard') + '</span>' + acct + '</div>'
     + '<div class="sub">' + esc(n.endpoint) + ' · ' + esc(n.created_at || '') + '</div>'
-    + '<div class="share">' + esc(n.link) + '</div><div class="lqr" hidden></div>'
+    + '<div class="share">' + esc(n.link) + '</div>'
     + '<div class="acts">'
     + '<button data-wact="endpoint">改 endpoint</button>'
     + (masque ? '' : '<button data-wact="probe">优选 endpoint</button>')
@@ -3611,7 +3612,7 @@ function warpCardHTML(n){
     + '<button data-wact="regen">重新生成</button>'
     + '<button data-wact="delete">删除</button>'
     + '<span class="spacer"></span>'
-    + '<button class="icon" data-lqr="1" title="二维码">' + ICON.qr + '</button>'
+    + '<button class="icon" data-lqr="1" data-qrtitle="' + esc(n.name + ' ' + (masque ? 'MASQUE' : 'WireGuard')) + '" title="二维码">' + ICON.qr + '</button>'
     + '<button class="icon" data-copy="' + esc(n.link) + '" title="复制链接">' + ICON.copy + '</button>'
     + '</div><div class="wprobe" hidden></div></div>';
 }
@@ -3656,16 +3657,27 @@ document.addEventListener('click', async e => {
   }
   if(act === 'probe'){
     const box = card.querySelector('.wprobe');
-    if(box){ box.hidden = false; box.innerHTML = '<div class="hint">服务器侧测速中…</div>'; }
+    if(box){ box.hidden = false; box.innerHTML = '<div class="hint">服务器侧测速中（常用端口测不到会自动扩端口再测一轮，可能要十几秒）…</div>'; }
     const d = await withBusy(btn, () => postJSON('/api/warp/probe', {id}));
     if(d.error){
       if(box) box.innerHTML = '<div class="hint">' + esc(d.error) + '</div>';
       return toast(d.error, true);
     }
     if(box){
-      box.innerHTML = '<div class="hint">服务器侧测速结果，仅供参考，优选以客户端网络实测为准。点一个就换成它：</div>'
-        + '<div class="wpres">' + (d.results || []).map(r =>
-          '<button data-wendpoint="' + esc(r.endpoint) + '">' + esc(r.endpoint) + ' · ' + r.ms + 'ms</button>').join('') + '</div>';
+      const st = d.stats || {};
+      const statLine = st.tried ? '（试了 ' + st.tried + ' 个：有回包 ' + (st.answered || 0)
+        + '、无回包 ' + (st.no_reply || 0) + '、不可达 ' + (st.unreachable || 0)
+        + '、发送失败 ' + (st.send_errors || 0) + '）' : '';
+      if((d.results || []).length){
+        box.innerHTML = '<div class="hint">服务器侧测速结果，仅供参考，优选以客户端网络实测为准。点一个就换成它：' + esc(statLine) + '</div>'
+          + '<div class="wpres">' + d.results.map(r =>
+            '<button data-wendpoint="' + esc(r.endpoint) + '">' + esc(r.endpoint) + ' · ' + r.ms + 'ms</button>').join('') + '</div>';
+      }else{
+        box.innerHTML = '<div class="hint">' + esc(d.message || '服务器侧没测到可用的 WARP endpoint。') + '</div>'
+          + '<div class="hint">常用 endpoint（点一个手动换上，再在客户端验证）：</div>'
+          + '<div class="wpres">' + (d.candidates || []).map(ep =>
+            '<button data-wendpoint="' + esc(ep) + '">' + esc(ep) + '</button>').join('') + '</div>';
+      }
     }
     return;
   }

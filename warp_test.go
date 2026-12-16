@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/blake2s"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -357,7 +358,10 @@ func TestWarpHandshakeInitiation(t *testing.T) {
 	if len(msg) != 148 || msg[0] != 1 || msg[1] != 9 || msg[2] != 8 || msg[3] != 7 {
 		t.Fatalf("initiation 头不对: len=%d head=%v", len(msg), msg[:4])
 	}
-	// mac1 校验
+	// mac1 校验：必须按 reserved 为零的消息头算（wireguard-go marshal
+	// 后 AddMacs，sing-box ClientBind 在 mac 算完后才盖 reserved；
+	// 先盖 reserved 再算 mac1 会被 Cloudflare 边缘静默丢弃——
+	// v1.7.29 优选全灭就是这个 bug）。包上 reserved 三字节照常在。
 	hash := func(parts ...[]byte) []byte {
 		h, _ := blake2s.New256(nil)
 		for _, p := range parts {
@@ -366,10 +370,20 @@ func TestWarpHandshakeInitiation(t *testing.T) {
 		return h.Sum(nil)
 	}
 	macKey := hash([]byte("mac1----"), responder.PublicKey().Bytes())
+	zeroed := append([]byte{}, msg[:116]...)
+	zeroed[1], zeroed[2], zeroed[3] = 0, 0, 0
 	mac, _ := blake2s.New128(macKey)
-	mac.Write(msg[:116])
+	mac.Write(zeroed)
 	if string(mac.Sum(nil)) != string(msg[116:132]) {
-		t.Fatal("mac1 对不上")
+		t.Fatal("mac1 对不上（应按 reserved 为零算）")
+	}
+	macBad, _ := blake2s.New128(macKey)
+	macBad.Write(msg[:116])
+	if string(macBad.Sum(nil)) == string(msg[116:132]) {
+		t.Fatal("mac1 不应覆盖 reserved 三字节")
+	}
+	if msg[1] != 9 || msg[2] != 8 || msg[3] != 7 {
+		t.Fatal("reserved 三字节没盖上")
 	}
 	// responder 侧重演 Noise 流程，解出 initiator 静态公钥
 	chaining := hash([]byte("Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"))
@@ -428,6 +442,7 @@ func TestWarpProbeOne(t *testing.T) {
 		}
 		resp := make([]byte, 92)
 		resp[0] = 2
+		copy(resp[4:8], buf[4:8]) // receiver = 本次 sender
 		_, err = conn.WriteTo(resp, addr)
 		replied <- err == nil
 	}()
@@ -436,9 +451,9 @@ func TestWarpProbeOne(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(conn.LocalAddr().String())
 	port := 0
 	fmt.Sscan(portStr, &port)
-	ms, ok := warpProbeOne(context.Background(), initiator.Bytes(),
-		responder.PublicKey().Bytes(), [3]int{1, 2, 3}, host, port)
-	if !ok {
+	ms, st := warpProbeOne(context.Background(), initiator.Bytes(),
+		responder.PublicKey().Bytes(), [3]int{1, 2, 3}, host, port, false, time.Second)
+	if st != warpProbeAnswered {
 		if <-replied {
 			t.Fatal("探针包到了、回应也发出了，但没收到")
 		}
@@ -447,4 +462,35 @@ func TestWarpProbeOne(t *testing.T) {
 		t.Skip("本地 UDP 被沙箱拦了，探针测不了")
 	}
 	_ = ms
+}
+
+// 优选失败分类文案与候选列表（离线可验，不发包）。
+func TestWarpProbeMessageAndCandidates(t *testing.T) {
+	if m := warpProbeMessage(warpProbeStats{Tried: 10, Answered: 1}); m != "" {
+		t.Fatalf("有结果时不应有失败文案: %q", m)
+	}
+	m := warpProbeMessage(warpProbeStats{Tried: 10, SendErrors: 10})
+	if !strings.Contains(m, "没发出去") {
+		t.Fatalf("发送全失败文案不对: %q", m)
+	}
+	m = warpProbeMessage(warpProbeStats{Tried: 10, Unreachable: 10})
+	if !strings.Contains(m, "不可达") {
+		t.Fatalf("不可达文案不对: %q", m)
+	}
+	m = warpProbeMessage(warpProbeStats{Tried: 300, NoReply: 300})
+	if !strings.Contains(m, "没回包") || strings.Contains(m, "UDP 可能被拦") {
+		t.Fatalf("无回包文案不对（不应默认归因 UDP 被拦）: %q", m)
+	}
+	c := warpCandidates("162.159.192.6:2408")
+	if len(c) < 5 || c[0] != "162.159.192.6:2408" {
+		t.Fatalf("候选列表不对: %v", c)
+	}
+	c = warpCandidates("162.159.192.1:2408")
+	seen := map[string]int{}
+	for _, ep := range c {
+		seen[ep]++
+		if seen[ep] > 1 {
+			t.Fatalf("候选列表有重复: %v", c)
+		}
+	}
 }

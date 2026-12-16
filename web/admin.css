@@ -154,6 +154,14 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
 #updbox .sheet .body{flex:none}
 #updbox .sheet .foot{border-radius:0 0 6px 6px}
 
+/* 二维码弹窗：同 confirmbox 豁免手机全屏抽屉，居中小对话框 */
+#qrbox.modal{padding:20px;align-items:center;justify-content:center}
+#qrbox .sheet{width:min(380px,calc(100vw - 48px));height:auto;max-height:86vh;min-height:0;border-radius:6px;border:1px solid var(--line)}
+#qrbox .sheet .body{flex:none;text-align:center}
+#qrbox .sheet .foot{border-radius:0 0 6px 6px}
+#qrbox .qrimg{width:min(280px,70vw);height:auto;background:#fff;padding:10px;border-radius:6px}
+#qrbox .qrshare{margin-top:10px;text-align:left}
+
 /* v1.5.35：CF 管理的四个子弹窗（添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则）
    也豁免手机全屏抽屉，跟 confirmbox / updbox 同款：居中、高度由内容定。
    域名管理弹窗内容多（解析记录列表），body 保持 flex:1 内部滚动，不压扁。

@@ -1301,7 +1301,7 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
 // 加入同一组豁免；六个 id 共用一条合并的居中规则。
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 5, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组与安全验证窗（v1.7.21）');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 6, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗与二维码弹窗 qrbox');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
@@ -3425,6 +3425,7 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   const cards = h.split('class="client lcard"').length - 1;
   assert(cards === 3 && h.indexOf('>IPv4<') >= 0 && h.indexOf('>IPv6<') >= 0 && h.indexOf('>IPv4<') < h.indexOf('>IPv6<'), 'IP 直连 + 有 IPv6：IPv4、IPv6 两张卡，CDN 链接一张');
   assert(h.includes('data-copy="' + L6.replace(/&/g, '&amp;') + '"') && h.split('data-lqr').length - 1 === 3, '每张卡各有复制和二维码');
+  assert(!h.includes('class="lqr"'), '普通节点链接卡不再内嵌展开二维码');
   assert(el('#lktitle').textContent === '分享链接 · A', '标题用节点名');
   responses['api/nodes/detail?file=b.json'] = {node: {tag: 'B', protocol: 'vless', links: [L4]}};
   await ctx.showNodeLinks('b.json');
@@ -4156,6 +4157,21 @@ async function run(name, want, fn){
   assert((warpHTML.match(/复制 JSON/g) || []).length === 1, '复制 JSON 只给 MASQUE 版');
   assert(warpHTML.includes('data-wact="regen"') && warpHTML.includes('data-wact="delete"') &&
     warpHTML.includes('data-wact="endpoint"'), 'WARP 卡片有改 endpoint / 重新生成 / 删除');
+  assert(!warpHTML.includes('class="lqr"') && warpHTML.includes('data-qrtitle="WARP WireGuard"') &&
+    warpHTML.includes('data-qrtitle="WARP-MASQUE MASQUE"'), 'WARP 二维码走弹窗（带名称/类型），不在链接下方内嵌展开');
+  const webGoWarp = fs.readFileSync('web.go', 'utf8');
+  assert(!webGoWarp.includes('Throne 式生成') && webGoWarp.includes('id="qrbox"') &&
+    webGoWarp.includes('data-close="qrbox"'), 'WARP 区文案无「Throne 式生成」，二维码弹窗已内置');
+  // 二维码弹窗：点开有图、标题带名称/类型、能关
+  const qctx2 = vm.createContext({});
+  vm.runInContext(fs.readFileSync('web/vendor/qrcode.js', 'utf8'), qctx2);
+  ctx.window.qrcode = qctx2.qrcode;
+  await ctx.showLinkQR({dataset: {link: 'wg://162.159.192.6:2408?private_key=AAA%3D#WARP'}}, 'WARP WireGuard');
+  assert(el('#qrbox').classList.contains('open'), '点二维码开弹窗');
+  assert(el('#qrbody').innerHTML.includes('qrimg') && el('#qrbody').innerHTML.includes('<img'), '弹窗内有二维码图');
+  assert(el('#qrtitle').textContent.includes('WARP WireGuard') && el('#qrtitle').textContent.includes('WG'), '弹窗标题带节点名称与链接类型');
+  ctx.closeModal('qrbox');
+  assert(!el('#qrbox').classList.contains('open'), '二维码弹窗关闭可用');
   ctx.renderWarp([]);
   assert(el('#warpnodes').innerHTML.includes('还没有 WARP 节点'), 'WARP 空状态提示');
 }
