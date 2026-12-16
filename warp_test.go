@@ -5,12 +5,14 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	stdhmac "crypto/hmac"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	stdhash "hash"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -390,10 +392,14 @@ func TestWarpHandshakeInitiation(t *testing.T) {
 	h := hash(chaining, []byte("WireGuard v1 zx2c4 Jason@zx2c4.com"))
 	h = hash(h, responder.PublicKey().Bytes())
 	ephPub := msg[8:40]
+	// KDF 用的是 RFC 2104 HMAC-BLAKE2s（wireguard-go noise-helpers.go 的
+	// HMAC1/HMAC2），不是 keyed BLAKE2s——v1.7.30 及之前用错成 keyed
+	// 模式，Cloudflare 解不开静态公钥、一个回包都没有。这里用标准库
+	// crypto/hmac 独立实现，不复用被测代码。
 	hmac := func(key, data []byte) []byte {
-		hh, _ := blake2s.New256(key)
-		hh.Write(data)
-		return hh.Sum(nil)
+		m := stdhmac.New(func() stdhash.Hash { hh, _ := blake2s.New256(nil); return hh }, key)
+		m.Write(data)
+		return m.Sum(nil)
 	}
 	kdf := func(chaining, input []byte, n int) [][]byte {
 		temp := hmac(chaining, input)
@@ -423,6 +429,21 @@ func TestWarpHandshakeInitiation(t *testing.T) {
 	if string(staticPub) != string(initiator.PublicKey().Bytes()) {
 		t.Fatal("解出的静态公钥不对")
 	}
+	// 再解时间戳段（静态-静态 DH），确认整条 Noise 链都对。
+	h = hash(h, msg[40:88])
+	ss, err := curve25519.X25519(responder.Bytes(), staticPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys = kdf(keys[0], ss, 2)
+	aead2, err := chacha20poly1305.New(keys[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := aead2.Open(nil, make([]byte, chacha20poly1305.NonceSize), msg[88:116], h)
+	if err != nil || len(ts) != 12 {
+		t.Fatalf("responder 解不开时间戳段: %v", err)
+	}
 }
 
 // 探针：本地 UDP 服务回一个 type 2 包，应测到延迟。
@@ -442,7 +463,8 @@ func TestWarpProbeOne(t *testing.T) {
 		}
 		resp := make([]byte, 92)
 		resp[0] = 2
-		copy(resp[4:8], buf[4:8]) // receiver = 本次 sender
+		copy(resp[4:8], []byte{0xde, 0xad, 0xbe, 0xef}) // 对端自己的 sender
+		copy(resp[8:12], buf[4:8])                      // receiver = 本次 sender
 		_, err = conn.WriteTo(resp, addr)
 		replied <- err == nil
 	}()

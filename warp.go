@@ -6,6 +6,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	stdhash "hash"
 	"io"
 	"net"
 	"net/http"
@@ -909,10 +911,22 @@ func warpProbeOne(ctx context.Context, priv, peerPub []byte, reserved [3]int, ip
 		if n < 8 {
 			continue
 		}
-		// 握手 response（type 2，92 字节）或 cookie reply（type 3，64 字节）
-		// 都算 endpoint 活着；receiver index 必须对上本次 sender。
-		typ := binary.LittleEndian.Uint32(buf[:4]) & 0xff
-		if (typ != 2 && typ != 3) || binary.LittleEndian.Uint32(buf[4:8]) != sender {
+		// 握手 response（type 2，92 字节：type|sender|receiver|…）或
+		// cookie reply（type 3，64 字节：type|receiver|…）都算 endpoint
+		// 活着；其中的 receiver index 必须对上本次 sender。
+		var recv uint32
+		switch buf[0] {
+		case 2:
+			if n < 12 {
+				continue
+			}
+			recv = binary.LittleEndian.Uint32(buf[8:12])
+		case 3:
+			recv = binary.LittleEndian.Uint32(buf[4:8])
+		default:
+			continue
+		}
+		if recv != sender {
 			continue
 		}
 		return int(time.Since(start).Milliseconds()), warpProbeAnswered
@@ -939,9 +953,7 @@ func warpHandshakeInitiation(priv, peerPub []byte, reserved [3]int) ([]byte, err
 		// HKDF-BLAKE2s：temp = HMAC(chaining, input)，
 		// out1 = HMAC(temp, 0x01)，out2 = HMAC(temp, out1 || 0x02)
 		hmac := func(key, data []byte) []byte {
-			h, _ := blake2s.New256(key)
-			h.Write(data)
-			return h.Sum(nil)
+			return warpHMAC(key, data)
 		}
 		temp := hmac(chaining, input)
 		outs := make([][]byte, 0, n)
@@ -1027,6 +1039,14 @@ func warpHandshakeInitiation(priv, peerPub []byte, reserved [3]int) ([]byte, err
 	msg[2] = byte(reserved[1])
 	msg[3] = byte(reserved[2])
 	return msg, nil
+}
+
+// warpHMAC 是 WireGuard KDF 用的 HMAC-BLAKE2s-256（RFC 2104 HMAC，
+// 不是 BLAKE2s 的 keyed 模式；keyed BLAKE2s 只用于 mac1/mac2）。
+func warpHMAC(key, data []byte) []byte {
+	m := hmac.New(func() stdhash.Hash { h, _ := blake2s.New256(nil); return h }, key)
+	m.Write(data)
+	return m.Sum(nil)
 }
 
 // warpTAI64N 是 WireGuard 握手里的时间戳（TAI64N，12 字节）。
