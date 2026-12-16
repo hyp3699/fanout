@@ -790,7 +790,9 @@ func buildSelfStealStreamConf(st selfStealState, wrap bool, loadModules []string
 		indent = "    "
 	}
 	fmt.Fprintf(&b, "%smap $ssl_preread_server_name $fanout_selfsteal_backend {\n", indent)
-	fmt.Fprintf(&b, "%s    ~^$ 127.0.0.1:%d;\n", indent, st.NginxPort)
+	// 无 SNI（按 IP 直连的扫描）转伪装站。map 里空串要写 ""：
+	// 正则 ~^$ 匹配不到空值，会落到 default 把原有 https 站点露出去。
+	fmt.Fprintf(&b, "%s    \"\" 127.0.0.1:%d;\n", indent, st.NginxPort)
 	fmt.Fprintf(&b, "%s    ~*^%s\\.?$ 127.0.0.1:%d;\n", indent, domainRe, st.RealityPort)
 	fmt.Fprintf(&b, "%s    default 127.0.0.1:%d;\n", indent, st.HTTPSPort)
 	fmt.Fprintf(&b, "%s}\n", indent)
@@ -875,7 +877,7 @@ func parseSelfStealStreamPorts(st *selfStealState) {
 		return
 	}
 	text := string(blob)
-	if m := regexp.MustCompile(`~\^\$\s+127\.0\.0\.1:(\d+);`).FindStringSubmatch(text); m != nil && st.NginxPort == 0 {
+	if m := regexp.MustCompile(`(?:~\^\$|"")\s+127\.0\.0\.1:(\d+);`).FindStringSubmatch(text); m != nil && st.NginxPort == 0 {
 		st.NginxPort, _ = strconv.Atoi(m[1])
 	}
 	if m := regexp.MustCompile(`default\s+127\.0\.0\.1:(\d+);`).FindStringSubmatch(text); m != nil && st.HTTPSPort == 0 {

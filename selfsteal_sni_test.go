@@ -111,7 +111,7 @@ func TestSelfStealStreamConfRender(t *testing.T) {
 		"load_module /usr/lib/nginx/modules/ngx_stream_module.so;",
 		"stream {",
 		"map $ssl_preread_server_name $fanout_selfsteal_backend",
-		`~^$ 127.0.0.1:8443;`,
+		`"" 127.0.0.1:8443;`,
 		`~*^drive\.example\.com\.?$ 127.0.0.1:18443;`,
 		"default 127.0.0.1:18444;",
 		"listen 443;",
@@ -299,8 +299,11 @@ func TestCreateSelfStealNodeSNI(t *testing.T) {
 	if st.StreamInstalled || st.Mode != "" {
 		t.Fatalf("删最后一个节点应撤分流: %+v", st)
 	}
-	if !st.Enabled {
-		t.Fatal("伪装站本身应保持开启")
+	if st.Enabled {
+		t.Fatal("删最后一个偷自己节点应关掉伪装站（节点没了伪装站就没地方管）")
+	}
+	if pathExists(filepath.Join(lp.NginxConfDir, selfStealNginxConf)) {
+		t.Fatal("伪装站 nginx 配置应删掉")
 	}
 	if panel := readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf")); panel != selfStealPanelSite {
 		t.Fatalf("面板站应恢复原样:\n%s", panel)

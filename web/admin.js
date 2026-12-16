@@ -871,16 +871,14 @@ function nodeSheetHTML(n, config){
     + '<div class="sec"><h3>用户<button data-credall="1" style="margin-left:auto">全部换新</button></h3>'
     + (users || '<div class="hintline">这个入站还没有用户</div>') + '</div>'
 
-    + (n.quick ? '' : (n.self_steal_mode === 'sni'
-      ? '<div class="sec"><h3>修改端口</h3><div class="hintline">SNI 分流节点对外固定 443、本机后端端口由分流管理，不能在这里改；要换端口请删掉重建并填非 443 端口。</div></div>'
-      : ('<div class="sec"><h3>修改端口</h3>'
+    + ((n.quick || n.self_steal_mode === 'sni') ? '' : (('<div class="sec"><h3>修改端口</h3>'
       + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
       + '<button class="primary" id="nPortSave">保存</button></div></div>')))
 
     + (n.self_steal ? ('<div class="sec"><h3>偷自己伪装站</h3>'
-      + '<div id="nSelfStealBox"><div class="hintline">正在读取伪装站状态…</div></div></div>') : '')
+      + '<div id="nSelfStealBox"></div></div>') : '')
 
-    + ((isReality && !n.self_steal) ? ('<div class="sec"><h3>Reality 伪装域名</h3>'
+    + ((isReality && n.self_steal_mode !== 'sni') ? ('<div class="sec"><h3>' + (n.self_steal ? '切回普通 Reality' : 'Reality 伪装域名') + '</h3>'
       + '<div class="rowbtn"><select id="nSNI" style="flex:1;min-width:150px">'
       + (nodesState.reality_sites || []).map(s => '<option' + (n.sni === s ? ' selected' : '') + '>' + esc(s) + '</option>').join('')
       + '</select><button class="primary" id="nSNISave">保存</button></div>'
@@ -1019,11 +1017,15 @@ function bindNodeSheet(n){
     if(!p) return toast('端口要填数字', true);
     run('/api/nodes/port', {file: file, port: p}, '端口已改', (e && e.currentTarget));
   };
-  if($('#nSNISave')) $('#nSNISave').onclick = e => run('/api/nodes/reality', {file, sni: $('#nSNI').value}, 'Reality 域名已改', (e && e.currentTarget));
+  const sniRun = async (btn, v) => {
+    if(n.self_steal && !(await confirmBox('切回普通 Reality？'))) return;
+    run('/api/nodes/reality', {file, sni: v}, 'Reality 域名已改', btn);
+  };
+  if($('#nSNISave')) $('#nSNISave').onclick = e => sniRun((e && e.currentTarget), $('#nSNI').value);
   if($('#nSNICustomSave')) $('#nSNICustomSave').onclick = e => {
     const v = $('#nSNICustom').value.trim();
     if(!v) return toast('先填域名', true);
-    run('/api/nodes/reality', {file, sni: v}, 'Reality 域名已改', (e && e.currentTarget));
+    sniRun((e && e.currentTarget), v);
   };
   if($('#nHopOn')) $('#nHopOn').onclick = e => {
     const min = Number($('#nHopMin').value), max = Number($('#nHopMax').value);
@@ -2107,7 +2109,7 @@ function openNodeCreate(){
   $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
   $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = ''; ncFlowCombo = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
-  $('#ncSelfSteal').checked = false; $('#ncSelfStealWrap').hidden = true;
+  $('#ncSelfSteal').checked = false; syncNcSelfSteal();
   fillCertSelect('#ncDomain');
   fillCertSelect('#ncSSDomain');
   if(ssState && ssState.enabled){
@@ -2213,6 +2215,17 @@ function syncNcSelfDomain(){
     const inp = $('#ncSelfDomain');
     if(inp && !inp.value.trim()) inp.value = 'www.bing.com';
   }
+}
+
+// 偷自己勾上时 Reality 伪装域名 / 自定义域名两项隐藏且不提交（SNI 用自己域名）。
+function ncSelfStealOn(){
+  return $('#ncSecurity').value === 'reality' && !!($('#ncSelfSteal') && $('#ncSelfSteal').checked)
+    && !$('#ncSNIWrap').hidden;
+}
+function syncNcSelfSteal(){
+  const on = !!($('#ncSelfSteal') && $('#ncSelfSteal').checked);
+  $('#ncSelfStealWrap').hidden = !on;
+  $('#ncSNIFields').hidden = on;
 }
 
 function fillCertSelect(sel, includeSelf){
@@ -3748,36 +3761,28 @@ function renderSelfSteal(d){
     '<option value="' + esc(x.id) + '"' + (x.id === d.service ? ' selected' : '') + '>'
     + esc(x.label) + (x.installed && x.id !== 'speedtest' ? '（已装）' : '') + '</option>').join('');
   let html = '<div class="top"><span class="name">'
-    + (d.enabled ? esc(d.domain) : '还没开启') + '</span>'
+    + (d.enabled ? esc(d.domain) : '未开启') + '</span>'
     + (d.enabled ? tag('ok', cur.label || '') + (cur.active ? tag('ok', '运行中') : tag('warn', '没在跑'))
-                 : tag('', '未开启'))
-    + '</div>'
-    + '<div class="sub">伪装站所有偷自己节点共用，在任一偷自己节点管理里操作都是同一个。'
-    + 'Reality 探测连接转到本机真网站：域名/证书/网站/IP 全对得上。'
-    + '域名 DNS 必须灰云朵直指这台服务器。伪装站只听本机回环 ' + (d.nginx_port || 8443) + '。'
-    + (d.enabled && d.mode === 'sni'
-      ? '443 共用方式：nginx 按 SNI 分流（Reality 本机端口 ' + (d.reality_port || '-') + '，原有 https 站点本机端口 ' + (d.https_port || '-') + '，链接仍是域名:443）。代价：sing-box 看到的来源 IP 是 127.0.0.1，按 IP 限速/日志来源受影响，按用户限速不受影响。'
-      : (d.enabled && d.mode === 'direct'
-        ? '443 共用方式：Reality 直接听 443。'
-        : (d.enabled ? '443 共用方式：分流未安装，建偷自己 443 节点时按占用情况决定直连还是 SNI 分流。' : '')))
+                 + (d.mode === 'sni' ? tag('', 'SNI 分流') : (d.mode === 'direct' ? tag('', '直连 443') : ''))
+                 : '')
     + '</div>';
   if(d.enabled && cur.admin){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
   }
-  html += '<label class="field"><span>自己域名（要有域名证书）</span><select id="ssDomain">'
+  html += '<label class="field"><span>自己域名</span><select id="ssDomain">'
     + domainOpts + '</select></label>'
-    + '<label class="field"><span>伪装站服务（三选一，切换时旧网盘文件保留）</span><select id="ssService">'
+    + '<label class="field"><span>伪装站</span><select id="ssService">'
     + svcOpts + '</select></label>'
     + '<div class="rowbtn" style="flex-wrap:wrap">'
-    + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换 / 重新开启' : '开启伪装站') + '</button>';
+    + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换' : '开启') + '</button>';
   if(d.enabled){
     html += '<button data-ssact="restart">重启服务</button>'
       + '<button data-ssact="stop">停止服务</button>'
       + '<button data-ssact="start">启动服务</button>'
       + '<button data-ssact="log">日志</button>';
     if(cur.admin) html += '<button data-ssact="password">改管理员密码</button>';
-    html += '<button class="danger" data-ssact="disable">关闭伪装站</button>';
+    html += '<button class="danger" data-ssact="disable">关闭</button>';
   }
   html += '</div>';
   box.innerHTML = html;
@@ -3798,7 +3803,7 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'disable'){
-    if(!(await confirmBox('关闭偷自己伪装站？\n网盘文件保留。SNI 分流会一并撤掉并恢复原有 443 站点。注意：已建的偷自己 Reality 入站探测连接将无处可转，伪装失效。'))) return;
+    if(!(await confirmBox('关闭伪装站？'))) return;
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));
     if(d.error) return toast(d.error, true);
     toast('伪装站已关闭');
@@ -3861,9 +3866,7 @@ function initAdmin(){
 
   $('#nodeNew').onclick = openNodeCreate;
   loadWarp(true);
-  if($('#ncSelfSteal')) $('#ncSelfSteal').onchange = () => {
-    $('#ncSelfStealWrap').hidden = !$('#ncSelfSteal').checked;
-  };
+  if($('#ncSelfSteal')) $('#ncSelfSteal').onchange = syncNcSelfSteal;
   $('#warpNew').onclick = () => {
     $('#warpName').value = '';
     $('#warpLicense').value = '';
@@ -3899,14 +3902,15 @@ function initAdmin(){
   $('#ncGo').onclick = async () => {
     const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
       security: $('#ncSecurity').value, port: Number($('#ncPort').value) || 0,
-      sni: $('#ncSNICustom').value.trim() || $('#ncSNI').value, domain: $('#ncDomain').value,
+      sni: ncSelfStealOn() ? '' : ($('#ncSNICustom').value.trim() || $('#ncSNI').value), domain: $('#ncDomain').value,
       handshake: $('#ncHandshake').value.trim(),
       // v1.5.19：VLESS 加密复选框（只在 VLESS 协议下显示）；自签证书域名
       // （只在选了自签证书时传，空着就用共享自签证书）。
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
       self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
-    if($('#ncSecurity').value === 'reality' && $('#ncSelfSteal') && $('#ncSelfSteal').checked){
-      if(!$('#ncSSDomain').value) return toast('偷自己要选一个已有域名证书的域名', true);
+    if(ncSelfStealOn()){
+      if(!$('#ncSSDomain').value) return toast('先选自己域名', true);
+      if(ncSrvPicked().length > 1) return toast('偷自己一次只能建一台', true);
       body.self_steal = true;
       body.self_steal_service = $('#ncSSService').value;
       body.domain = $('#ncSSDomain').value;
@@ -3943,8 +3947,7 @@ function initAdmin(){
       const d = await withBusy(btn, () => postJSON('/api/nodes/create', body));
       if(d.error) return toast(d.error, true);
       closeModal('nodecreate');
-      toast('已添加 ' + (d.node && d.node.tag || body.protocol)
-        + (body.self_steal ? '，伪装站已自动安装，网盘管理员在该节点管理里看' : ''));
+      toast('已添加 ' + (d.node && d.node.tag || body.protocol));
       loadNodes();
       return;
     }

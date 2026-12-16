@@ -38,10 +38,18 @@ func loadNode(file string) (*node, map[string]any, error) {
 
 // deleteNode 删入站：临时隧道、端口规则、流量统计用户、配置与链接一起清掉。
 func deleteNode(file string, removeCDN bool) error {
+	return deleteNodeWith(file, removeCDN, nil)
+}
+
+// deleteNodeWith 同 deleteNode；cr 非空时删 CDN 用它（主面板经 mTLS
+// 逐次带来的凭证，子机本身不存凭证），空时用本机第一条命名凭证。
+func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 	if removeCDN {
 		// 先在锁外删 CDN（要走网络），免得拖住别的新建/删除
 		if n, _, err := loadNode(file); err == nil {
-			cr := firstNamedCred()
+			if cr == nil {
+				cr = firstNamedCred()
+			}
 			for _, d := range n.CDNDomains {
 				_ = cfDeleteCDN(cr, d)
 			}
@@ -90,10 +98,11 @@ func deleteNode(file string, removeCDN bool) error {
 	_ = refreshUserSubs()
 	_ = doc
 	if n.SelfSteal {
-		// 删掉最后一个偷自己节点：撤 SNI 分流、恢复原 443 站点。
-		if err := removeSelfStealStreamIfNoNodes(); err != nil {
+		// 删掉最后一个偷自己节点：伪装站整个关掉（撤 SNI 分流、恢复原
+		// 443 站点、删伪装站 nginx 配置、停服务；网盘文件保留）。
+		if err := selfStealCleanupIfNoNodes(); err != nil {
 			_ = applySingboxReload()
-			return fmt.Errorf("节点已删除，但撤 SNI 分流失败: %w", err)
+			return fmt.Errorf("节点已删除，但关伪装站失败: %w", err)
 		}
 	}
 	return applySingboxReload()
@@ -380,6 +389,19 @@ func setRealitySNI(file, sni string) error {
 	if tls == nil || r == nil || tls["enabled"] != true {
 		return fmt.Errorf("这个入站不是 Reality 配置")
 	}
+	// 偷自己节点改伪装域名 = 切回普通 Reality：handshake 改回借第三方
+	// 站点 443（不改的话还指着本机 8443，伪装站证书对不上新 SNI），
+	// 链接地址从自己域名换回本机 IP。SNI 分流的只听回环，切不回去。
+	selfSteal := n.SelfSteal
+	host := ""
+	if selfSteal {
+		if n.SelfStealMode == selfStealModeSNI {
+			return fmt.Errorf("SNI 分流的偷自己节点不能切回普通 Reality，请删掉重建")
+		}
+		if host = hostPublicIP(); host == "" {
+			return fmt.Errorf("拿不到本机公网 IP，切不回普通 Reality")
+		}
+	}
 	tls["server_name"] = sni
 	hs := obj(r["handshake"])
 	if hs == nil {
@@ -387,17 +409,37 @@ func setRealitySNI(file, sni string) error {
 		r["handshake"] = hs
 	}
 	hs["server"] = sni
+	if selfSteal {
+		hs["server_port"] = 443
+	}
 	if err := saveNodeDoc(file, doc); err != nil {
 		return err
 	}
 	urlFile := nodeURLFile(n)
 	if blob, err := os.ReadFile(urlFile); err == nil {
 		body := replaceQueryParam(string(blob), "sni", sni)
+		if selfSteal && n.SNI != "" {
+			body = replaceLinkHost(body, n.SNI, host)
+		}
 		_ = writeFileAtomic(urlFile, []byte(body), 0644)
 	}
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
+	if selfSteal {
+		if err := selfStealCleanupIfNoNodes(); err != nil {
+			_ = applySingboxReload()
+			return fmt.Errorf("已切回普通 Reality，但关伪装站失败: %w", err)
+		}
+	}
 	return applySingboxReload()
+}
+
+// replaceLinkHost 把链接里「@旧主机:」换成「@新主机:」（IPv6 加方括号）。
+func replaceLinkHost(text, oldHost, newHost string) string {
+	if strings.Contains(newHost, ":") && !strings.HasPrefix(newHost, "[") {
+		newHost = "[" + newHost + "]"
+	}
+	return strings.ReplaceAll(text, "@"+oldHost+":", "@"+newHost+":")
 }
 
 // replaceQueryParam 把所有链接里的某个参数换成新值（保留其余部分）。

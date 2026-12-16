@@ -612,6 +612,12 @@ func reloadCertServices() error {
 // 用命名凭证续期成功后，把它记为该域名的默认凭证。
 // 返回值里 credName 是本次续期用的凭证名字（自签时为空），供 handler 记 oplog。
 func renewCert(domain, credID string) (*certItem, string, string, error) {
+	return renewCertWith(domain, credID, nil)
+}
+
+// renewCertWith 同 renewCert；once 非空时用它（主面板操作子机时按请求带来的
+// 凭证），不记默认、用完删掉 acme.sh 的保存，子机上不留凭证。
+func renewCertWith(domain, credID string, once *cfCreds) (*certItem, string, string, error) {
 	item := certByDomain(domain)
 	if item == nil {
 		return nil, "", "", fmt.Errorf("没有找到 %s 的证书", domain)
@@ -624,7 +630,16 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 	// 自签不需要凭证；acme 与 Origin CA 先把凭证定下来
 	var creds *cfCreds
 	var credName, namedID string
-	if kind == "acme" || kind == "origin_ca" {
+	if (kind == "acme" || kind == "origin_ca") && once != nil {
+		creds, credName = once, "主面板凭证"
+		if kind == "acme" {
+			defer func() {
+				acmeScrubMu.Lock()
+				scrubAcmeSavedCF()
+				acmeScrubMu.Unlock()
+			}()
+		}
+	} else if kind == "acme" || kind == "origin_ca" {
 		var err error
 		creds, credName, namedID, err = resolveRenewCreds(domain, credID)
 		if err != nil {
@@ -683,6 +698,11 @@ func renewCert(domain, credID string) (*certItem, string, string, error) {
 // deleteCert 删证书。被入站/Nginx 用着的拒绝删（脚本同样的保护），
 // 删除是挪进回收目录而不是 rm -rf。
 func deleteCert(domain string, deleteDNS bool) (string, error) {
+	return deleteCertWith(domain, deleteDNS, nil)
+}
+
+// deleteCertWith 同 deleteCert；cr 非空时删 DNS 用它（主面板带来的凭证）。
+func deleteCertWith(domain string, deleteDNS bool, cr *cfCreds) (string, error) {
 	if !validDomain(strings.TrimPrefix(domain, "*.")) {
 		return "", fmt.Errorf("域名格式无效")
 	}
@@ -713,7 +733,10 @@ func deleteCert(domain string, deleteDNS bool) (string, error) {
 	}
 	dnsNote := ""
 	if deleteDNS {
-		if err := cfDeleteCDN(firstNamedCred(), domain); err != nil {
+		if cr == nil {
+			cr = firstNamedCred()
+		}
+		if err := cfDeleteCDN(cr, domain); err != nil {
 			dnsNote = "；但 Cloudflare DNS 没删掉：" + err.Error()
 		} else {
 			dnsNote = "；Cloudflare DNS 已删除"

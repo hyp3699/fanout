@@ -210,11 +210,18 @@ func handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		File      string `json:"file"`
 		RemoveCDN bool   `json:"remove_cdn"`
+		cfOnce
 	}
 	if !c.decode(&body) {
 		return
 	}
-	err := deleteNode(body.File, body.RemoveCDN)
+	// 主面板操作子机时删 CDN 的凭证按请求带来，只用这一次。
+	once, err := body.cfOnce.creds()
+	if err != nil {
+		c.fail(http.StatusOK, "%s", err.Error())
+		return
+	}
+	err = scrubCredErr(deleteNodeWith(body.File, body.RemoveCDN, once), once)
 	recordOp("删除入站", body.File, err)
 	if err != nil {
 		c.failNode(err)

@@ -910,7 +910,8 @@ func serverProxy(store *serverStore, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Fanout-Server"))
 		r.Header.Del("X-Fanout-Server")
-		if id == "" || id == "local" || store == nil || panelOnlyPath(r.URL.Path) {
+		// Cloudflare 凭证只在主面板：凭证列表/状态/读域名选了子机也在本机处理。
+		if id == "" || id == "local" || store == nil || panelOnlyPath(r.URL.Path) || masterCFPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -922,6 +923,9 @@ func serverProxy(store *serverStore, next http.Handler) http.Handler {
 		p, ok := cleanAPIPath(r.URL.Path)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "只能转发 /api/ 接口"})
+			return
+		}
+		if !store.prepareChildForward(w, r, e, p) {
 			return
 		}
 		store.forwardToAgent(w, r, e, p)

@@ -653,6 +653,34 @@ assert(el('#ncSelfDomain').value === 'my.example.com', '改过的自签域名保
 await el('#ncGo').onclick();
 assert(lastCreateBody && lastCreateBody.self_domain === 'my.example.com', '自签域名进提交体');
 assert(lastCreateBody && lastCreateBody.domain === '', '选自签时证书域名为空');
+// v1.7.41：勾偷自己时隐藏 Reality 伪装域名 / 自定义域名两项且不提交，取消勾选又显示
+el('#ncProto').value = 'vless';
+ctx.updateComboProto();
+el('#ncEnc').checked = false;
+el('#ncTransport').value = 'tcp';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'reality';
+ctx.updateComboFields();
+assert(!el('#ncSNIWrap').hidden && !el('#ncSNIFields').hidden, '没勾偷自己时显示伪装域名两项');
+el('#ncSNICustom').value = 'www.custom.com';
+el('#ncSNI').value = 'www.iij.ad.jp';
+el('#ncSelfSteal').checked = true;
+el('#ncSelfSteal').onchange();
+assert(el('#ncSNIFields').hidden && !el('#ncSelfStealWrap').hidden, '勾偷自己隐藏伪装域名两项、显示偷自己选项');
+el('#ncSSDomain').value = 'node.example.com';
+el('#ncSSService').value = 'speedtest';
+lastCreateBody = null;
+await el('#ncGo').onclick();
+assert(lastCreateBody && lastCreateBody.self_steal === true && lastCreateBody.sni === ''
+  && !JSON.stringify(lastCreateBody).includes('www.custom.com') && !JSON.stringify(lastCreateBody).includes('www.iij.ad.jp')
+  && lastCreateBody.domain === 'node.example.com', '偷自己提交体不带隐藏的伪装域名');
+el('#ncSelfSteal').checked = false;
+el('#ncSelfSteal').onchange();
+assert(!el('#ncSNIFields').hidden && el('#ncSelfStealWrap').hidden, '取消偷自己恢复伪装域名两项');
+lastCreateBody = null;
+await el('#ncGo').onclick();
+assert(lastCreateBody && !lastCreateBody.self_steal && lastCreateBody.sni === 'www.custom.com', '取消偷自己后照常提交自定义域名');
+el('#ncSNICustom').value = '';
 // v1.5.39：Hysteria2 添加时可开端口跳跃与混淆
 el('#ncProto').value = 'hysteria2';
 ctx.updateComboProto();
@@ -4276,9 +4304,9 @@ async function run(name, want, fn){
     ],
   });
   const ssHTML = el('#nSelfStealBox').innerHTML;
-  assert(ssHTML.includes('Cloudreve') && ssHTML.includes('drive.example.com')
-    && ssHTML.includes('所有偷自己节点共用'),
-    '偷自己管理区显示当前服务与域名并说明共用');
+  assert(ssHTML.includes('Cloudreve') && ssHTML.includes('drive.example.com'),
+    '偷自己管理区显示当前服务与域名');
+  assert(!ssHTML.includes('hintline') && !ssHTML.includes('class="sub"'), '偷自己管理区没有说明文字');
   assert(ssHTML.includes('admin@cloudreve.org') && ssHTML.includes('testpass123'),
     '偷自己区显示网盘管理员账号密码');
   assert(ssHTML.includes('测速站') && ssHTML.includes('File Browser 网盘') && ssHTML.includes('Cloudreve 云盘'),
@@ -4286,7 +4314,6 @@ async function run(name, want, fn){
   assert(ssHTML.includes('data-ssact="enable"') && ssHTML.includes('data-ssact="disable"')
     && ssHTML.includes('data-ssact="password"') && ssHTML.includes('data-ssact="log"'),
     '偷自己区有切换/关闭/改密码/日志按钮');
-  assert(ssHTML.includes('灰云朵'), '偷自己区提醒 DNS 灰云朵');
   // SNI 分流模式：明示共用方式、后端端口与来源 IP 代价。
   ctx.renderSelfSteal({
     enabled: true, domain: 'drive.example.com', service: 'speedtest', nginx_port: 8443,
@@ -4299,20 +4326,16 @@ async function run(name, want, fn){
     ],
   });
   const sniHTML = el('#nSelfStealBox').innerHTML;
-  assert(sniHTML.includes('nginx 按 SNI 分流') && sniHTML.includes('18443')
-    && sniHTML.includes('18444') && sniHTML.includes('链接仍是域名:443'),
-    '偷自己区明示 SNI 分流模式与后端端口');
-  assert(sniHTML.includes('来源 IP 是 127.0.0.1') && sniHTML.includes('按用户限速不受影响'),
-    '偷自己区注明 SNI 分流来源 IP 代价');
+  assert(sniHTML.includes('SNI 分流'), '偷自己区标出 SNI 分流模式');
   ctx.renderSelfSteal({enabled: false, domain: '', service: '', nginx_port: 8443,
     cert_domains: [], services: [
       {id: 'speedtest', label: '测速站', installed: true, active: false},
       {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
       {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
     ]});
-  assert(el('#nSelfStealBox').innerHTML.includes('还没开启')
+  assert(el('#nSelfStealBox').innerHTML.includes('未开启')
     && el('#nSelfStealBox').innerHTML.includes('还没有域名证书'),
-    '偷自己未开启且没证书时有提示');
+    '偷自己未开启且没证书时标出');
   // v1.7.40：节点页独立伪装站卡片已删，管理区只在偷自己节点弹窗里。
   const webGo = fs.readFileSync('web.go', 'utf8');
   assert(!webGo.includes('id="selfsteal"') && !webGo.includes('id="sscount"')
@@ -4324,7 +4347,12 @@ async function run(name, want, fn){
   const ssSheet = ctx.nodeSheetHTML(Object.assign({}, realityNode,
     { self_steal: true, self_steal_mode: 'sni', sni: 'drive.example.com' }), '{}');
   assert(ssSheet.includes('id="nSelfStealBox"') && ssSheet.includes('偷自己伪装站')
-    && !ssSheet.includes('Reality 伪装域名'), '偷自己节点管理里有伪装站管理区、无借站 SNI 区');
+    && !ssSheet.includes('Reality 伪装域名') && !ssSheet.includes('切回普通 Reality')
+    && !ssSheet.includes('id="nPort"'), 'SNI 分流偷自己节点：有伪装站区、无改 SNI/改端口区');
+  const ssDirect = ctx.nodeSheetHTML(Object.assign({}, realityNode,
+    { self_steal: true, self_steal_mode: 'direct', sni: 'drive.example.com' }), '{}');
+  assert(ssDirect.includes('切回普通 Reality') && ssDirect.includes('id="nSNISave"')
+    && ssDirect.includes('id="nPort"'), '直连偷自己节点能切回普通 Reality');
   const plainSheet = ctx.nodeSheetHTML(realityNode, '{}');
   assert(!plainSheet.includes('nSelfStealBox'), '普通 Reality 节点管理里没有伪装站区');
 }

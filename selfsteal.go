@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -197,6 +198,9 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 	}
 	if !nginxInstalled() {
 		return selfStealState{}, fmt.Errorf("本机没有安装 nginx，偷自己伪装站需要 nginx")
+	}
+	if err := selfStealDNSCheck(domain); err != nil {
+		return selfStealState{}, err
 	}
 	if desiredPort == 0 {
 		desiredPort = 443
@@ -470,6 +474,12 @@ func removeSelfStealStreamIfNoNodes() error {
 // buildSelfStealNginxConf 渲染伪装站 nginx 配置：只听回环 8443，
 // 根路径反代到选中服务；80 跳 HTTPS（普通网站的样子）。
 func buildSelfStealNginxConf(st selfStealState, certPath, keyPath string) string {
+	// 「http2 on;」要 nginx ≥ 1.25.1，Debian 12 / Ubuntu 22.04 自带的
+	// 1.22 / 1.18 不认，nginx -t 直接失败；老版本用 listen … http2。
+	listenH2, h2On := " http2", ""
+	if selfStealNginxHTTP2On() {
+		listenH2, h2On = "", "\n    http2 on;"
+	}
 	return fmt.Sprintf(`# fanout Reality 偷自己伪装站（%s）：只听本机回环，
 # Reality 入站把探测连接整条转到这里。不要改成对外监听，
 # 否则同一网站会在两个端口出现，反而露馅。
@@ -481,8 +491,7 @@ server {
     }
 }
 server {
-    listen 127.0.0.1:%d ssl;
-    http2 on;
+    listen 127.0.0.1:%d ssl%s;%s
     server_name %s;
     ssl_certificate %s;
     ssl_certificate_key %s;
@@ -502,8 +511,92 @@ server {
         proxy_request_buffering off;
     }
 }
-`, selfStealServiceLabel(st.Service), st.Domain, st.NginxPort, st.Domain,
+`, selfStealServiceLabel(st.Service), st.Domain, st.NginxPort, listenH2, h2On, st.Domain,
 		certPath, keyPath, st.servicePort())
+}
+
+// selfStealNginxHTTP2On 本机 nginx 是否认「http2 on;」（≥ 1.25.1）。
+// 读不到版本按老版本处理（listen … http2 新版也认，只多一条弃用警告）。
+var selfStealNginxHTTP2On = func() bool {
+	v, err := nginxCurrentVersion()
+	if err != nil || v == "" {
+		return false
+	}
+	return !nginxVersionLess(v, "1.25.1")
+}
+
+// selfStealDNSCheck 偷自己域名必须灰云直指本机：链接地址就是域名，
+// 解析到别处（开了 CF 代理 / 指向另一台 VPS）时客户端连的根本不是这台。
+// 解析失败（网络问题）不拦，NXDOMAIN 与指向别处才报错。单测替换。
+var selfStealDNSCheck = checkSelfStealDNS
+
+func checkSelfStealDNS(domain string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, domain)
+	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			return fmt.Errorf("%s 还没解析，先把它灰云解析到本机", domain)
+		}
+		return nil
+	}
+	own := map[string]bool{}
+	for _, ip := range localIPs() {
+		own[ip] = true
+	}
+	if ip := hostPublicIP(); ip != "" {
+		own[ip] = true
+	}
+	if ip := hostGlobalIPv6(); ip != "" {
+		own[ip] = true
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	var got []string
+	for _, a := range addrs {
+		ip := a.IP.String()
+		if own[ip] {
+			return nil
+		}
+		got = append(got, ip)
+	}
+	if len(got) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s 解析到 %s，不是本机；偷自己要灰云直指本机", domain, strings.Join(got, ","))
+}
+
+// selfStealCleanupIfNoNodes 最后一个偷自己节点没了（删除或切回普通
+// Reality）：整个伪装站关掉（撤分流、删站点、停服务，网盘文件保留）。
+// 伪装站只在偷自己节点的管理里能看到，节点没了留着它就成了没人管的孤儿。
+func selfStealCleanupIfNoNodes() error {
+	if len(scanSelfStealNodes()) > 0 {
+		return nil
+	}
+	st := loadSelfStealState()
+	if !st.Enabled && !st.StreamInstalled && !selfStealStreamPresent() {
+		return nil
+	}
+	_, err := disableSelfSteal()
+	return err
+}
+
+// migrateSelfStealStreamConf v1.7.39/40 写的分流配置用 ~^$ 匹配无 SNI，
+// nginx 匹配不到空值，按 IP 扫 443 会看到原有 https 站点。启动时就地改成 ""。
+func migrateSelfStealStreamConf() {
+	path := nginxStreamConfFile()
+	blob, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(blob, []byte("~^$ 127.0.0.1:")) {
+		return
+	}
+	next := bytes.Replace(blob, []byte("~^$ 127.0.0.1:"), []byte(`"" 127.0.0.1:`), 1)
+	selfStealMu.Lock()
+	defer selfStealMu.Unlock()
+	if _, err := applyNginxChanges([]nginxFileChange{{Path: path, Data: next, Mode: 0644}}); err != nil {
+		log.Printf("偷自己分流配置升级失败: %v", err)
+	}
 }
 
 // ---- 第三方二进制：官方 Release 下载 + SHA256 校验 ----
@@ -1219,6 +1312,7 @@ func speedtestRunning() bool {
 // ensureSelfStealRuntime 面板启动时把测速监听接回来（网盘是 systemd
 // 单元自己会起来；nginx 站点文件也在盘上）。
 func ensureSelfStealRuntime() {
+	migrateSelfStealStreamConf()
 	st := loadSelfStealState()
 	if st.Enabled && st.Service == selfStealSpeedtest && st.SpeedPort > 0 {
 		if err := startSpeedtestServer(st.SpeedPort); err != nil {

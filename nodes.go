@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // 这里处理 sing-box-08.sh 建的入站：读写 /etc/sing-box/conf/{类型}-{编号}.json。
@@ -2494,6 +2496,14 @@ func portInUse(port int, proto string) bool {
 	}
 	l, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
+		// 没权限绑低端口（非 root 跑）不等于被占：没人听就算空闲。
+		if errors.Is(err, syscall.EACCES) {
+			c, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 300*time.Millisecond)
+			if derr != nil {
+				return false
+			}
+			_ = c.Close()
+		}
 		return true
 	}
 	_ = l.Close()

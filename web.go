@@ -573,17 +573,16 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label></div>
       <label class="field" style="margin-top:12px"><span>端口（留空自动挑一个空闲端口）</span>
         <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
-      <div id="ncSNIWrap"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
-      <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label>
-      <label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己（用自己域名 + 本机伪装站，不借第三方站点）</label>
-      <div id="ncSelfStealWrap" hidden>
-        <label class="field"><span>自己域名（要有域名证书）</span><select id="ncSSDomain"></select></label>
-        <label class="field"><span>伪装站服务（三选一）</span><select id="ncSSService">
+      <div id="ncSNIWrap"><div id="ncSNIFields"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
+      <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
+      <label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己</label>
+      <div id="ncSelfStealWrap" style="margin-top:8px" hidden>
+        <label class="field"><span>自己域名</span><select id="ncSSDomain"></select></label>
+        <label class="field"><span>伪装站</span><select id="ncSSService">
           <option value="speedtest">测速站</option>
           <option value="filebrowser">File Browser 网盘</option>
           <option value="cloudreve">Cloudreve 云盘</option>
         </select></label>
-        <div class="hintline">域名 DNS 必须灰云朵直指这台服务器（开 CF 代理就对不上了）；入站端口留空默认 443。443 空闲时 Reality 直接听，443 被 nginx 占时自动按 SNI 分流共用（链接仍是域名:443），被其他程序占会报错；填非 443 端口则直连该端口。伪装站只听本机回环，探测者看到的是你的真网站。创建时自动安装所选网站并写 nginx 配置；网盘管理员账号密码建好后在该节点的管理里看。</div>
       </div></div>
       <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
       <div id="ncTLSWrap">

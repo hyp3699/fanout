@@ -123,6 +123,8 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	}
 	fake := &fakeExec{out: map[string]string{}}
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable
+	oldDNS := selfStealDNSCheck
+	selfStealDNSCheck = func(string) error { return nil }
 	layoutOverride = &lp
 	adminExec = fake.run
 	adminExecEnv = func(env []string, name string, args ...string) (string, error) {
@@ -133,6 +135,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	nodeRemarkEmoji = "🌐"
 	t.Cleanup(func() {
 		layoutOverride = oldLayout
+		selfStealDNSCheck = oldDNS
 		adminExec = oldExec
 		adminExecEnv = oldExecEnv
 		cmdAvailable = oldAvail

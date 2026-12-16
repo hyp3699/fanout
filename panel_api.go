@@ -209,6 +209,9 @@ func handleCertIssue(w http.ResponseWriter, r *http.Request) {
 		item, logs, e = issueCert(cr, spec)
 		return e
 	})
+	if once, _ := spec.cfOnce.creds(); once != nil {
+		logs = scrubCredText(logs, once)
+	}
 	recordOp("申请证书", func() string {
 		if spec.Zone != "" {
 			return spec.Zone + "/" + spec.Mode
@@ -230,11 +233,20 @@ func handleCertDelete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Domain    string `json:"domain"`
 		DeleteDNS bool   `json:"delete_dns"`
+		cfOnce
 	}
 	if !c.decode(&body) {
 		return
 	}
-	note, err := deleteCert(body.Domain, body.DeleteDNS)
+	// 主面板操作子机时凭证按请求带来（cf_token / cf_email+cf_key），只用这一次。
+	once, err := body.cfOnce.creds()
+	if err != nil {
+		c.fail(http.StatusOK, "%s", err.Error())
+		return
+	}
+	note, err := deleteCertWith(body.Domain, body.DeleteDNS, once)
+	note = scrubCredText(note, once)
+	err = scrubCredErr(err, once)
 	recordOp("删除证书", body.Domain, err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
@@ -253,8 +265,15 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Domain string `json:"domain"`
 		CredID string `json:"cred_id"`
+		cfOnce
 	}
 	if !c.decode(&body) {
+		return
+	}
+	// 主面板操作子机时凭证按请求带来（cf_token / cf_email+cf_key），只用这一次。
+	once, err := body.cfOnce.creds()
+	if err != nil {
+		c.fail(http.StatusOK, "%s", err.Error())
 		return
 	}
 	if !certIssueMu.TryLock() {
@@ -262,7 +281,9 @@ func handleCertRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer certIssueMu.Unlock()
-	item, logs, credName, err := renewCert(body.Domain, body.CredID)
+	item, logs, credName, err := renewCertWith(body.Domain, body.CredID, once)
+	logs = scrubCredText(logs, once)
+	err = scrubCredErr(err, once)
 	detail := body.Domain
 	if credName != "" {
 		detail += "（凭证：" + credName + "）"
