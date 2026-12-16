@@ -258,7 +258,8 @@ details.cfonce[open] summary{margin-bottom:10px}
 .termkeys::-webkit-scrollbar{display:none}
 .termkeys button{flex:0 0 auto;min-width:42px;height:36px;padding:0 9px;white-space:nowrap;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   touch-action:manipulation;-webkit-user-select:none;user-select:none}
-.termkeys button:hover:not(:disabled),.termkeys button:focus{border-color:var(--line)}
+.termkeys button:focus{border-color:var(--line)}
+@media (hover:hover){.termkeys button:hover:not(:disabled){border-color:var(--line)}}
 .termkeys button.on,.termkeys button.on:hover:not(:disabled){color:#0b0e12;background:var(--accent,#4ea1ff);border-color:var(--accent,#4ea1ff)}
 .termview.kbd .termkeys{padding-bottom:4px}
 .termsheet{position:absolute;inset:0;z-index:2;background:#0b0e12;display:flex;flex-direction:column}
@@ -306,7 +307,7 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 .fmname span{overflow:hidden;text-overflow:ellipsis;white-space:pre}
 .fmname svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--dim);stroke-width:2}
 .fmname.dir svg{stroke:var(--accent)}
-.fmname:hover span{color:var(--accent)}
+@media (hover:hover){.fmname:hover span{color:var(--accent)}}
 .fmmeta{color:var(--dim);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .fmacts{display:flex;gap:4px;margin-left:auto}
 .fmacts button{font-size:11px;padding:3px 8px}

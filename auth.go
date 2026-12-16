@@ -772,7 +772,9 @@ input{width:100%;box-sizing:border-box;background:#0e1116;border:1px solid #262c
   color:#dde3ec;border-radius:4px;padding:7px 9px;font:inherit}
 input:focus{outline:none;border-color:#4a9eda}
 button{width:100%;margin-top:14px;background:#4a9eda;border:0;color:#0b0e12;
-  font:inherit;font-weight:600;border-radius:4px;padding:8px;cursor:pointer}
+  font:inherit;font-weight:600;border-radius:4px;padding:8px;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+button:focus:not(:focus-visible){outline:none}
 [hidden]{display:none}
 .err{color:#c25450;font-size:11px;margin-top:10px;min-height:14px}
 button.alt{margin-top:8px;background:transparent;border:1px solid #262c36;color:#dde3ec;font-weight:400}

@@ -1205,6 +1205,41 @@ assert(!adminSrc.includes("$('#sysver')") && !adminSrc.includes("$('#sysRefresh'
 assert(!adminSrc.includes("'/api/cf/cred'"), '申请证书保存凭证不再调已废弃的全局凭证接口');
 assert(adminSrc.includes("postJSON('/api/cf/creds', save)"), '申请证书保存凭证走命名凭证接口');
 
+// ---- v1.7.37：触屏点按后按钮不残留悬停边框/背景（全局，静态检查 app.css + admin.css） ----
+{
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '');
+  const bad = [];
+  for (const f of ['web/app.css', 'web/admin.css']) {
+    const t = strip(fs.readFileSync(f, 'utf8'));
+    // 逐个规则扫描，记录外层 @media 条件
+    const stack = []; let buf = '';
+    for (const ch of t) {
+      if (ch === '{') { stack.push(buf.trim()); buf = ''; }
+      else if (ch === '}') { stack.pop(); buf = ''; }
+      else if (ch === ';' && !stack.length) buf = '';
+      else buf += ch;
+      if (ch === '{') {
+        const sel = stack[stack.length - 1];
+        if (sel.startsWith('@')) continue;
+        if (!sel.includes(':hover')) continue;
+        const media = stack.slice(0, -1).join(' ');
+        const guarded = /\(hover:\s*(hover|none)\)/.test(media);
+        // 激活态（.on）带 :hover 只是为了保持选中色，不算悬停样式
+        const onlyActive = sel.split(',').every(x => !x.includes(':hover') || /\.on\b/.test(x));
+        if (!guarded && !onlyActive) bad.push(f + ': ' + sel);
+      }
+    }
+  }
+  assert(bad.length === 0, '所有 :hover 样式都包在 @media (hover:hover) 里，触屏点过不留边框' + (bad.length ? '：' + bad.join(' | ') : ''));
+  const appCss = fs.readFileSync('web/app.css', 'utf8');
+  assert(/html\{-webkit-tap-highlight-color:transparent\}/.test(appCss), '全局去掉触屏点按高亮');
+  assert(appCss.includes('button:focus:not(:focus-visible)') && /button:focus-visible[^{]*\{outline:1px solid/.test(appCss),
+    '按钮焦点框只给键盘（:focus-visible）');
+  const admCss = fs.readFileSync('web/admin.css', 'utf8');
+  assert(admCss.includes('.termkeys button.on,.termkeys button.on:hover:not(:disabled){color:#0b0e12;background:var(--accent'),
+    '终端快捷栏 Ctrl/Alt 锁定态（.on）保留高亮');
+}
+
 // ---- 输入框黑底（静态检查 app.css） ----
 const css = fs.readFileSync('web/app.css', 'utf8');
 assert(css.includes('color-scheme: dark'), '全局样式声明 color-scheme: dark');
@@ -2781,7 +2816,8 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   document.querySelectorAll = realQSA;
   assert(vis1 && vis2, 'Ctrl 亮起 / 熄灭同步到按钮（class on + aria-pressed）');
   const css = fs.readFileSync('web/admin.css', 'utf8');
-  assert(/\.termkeys button:hover:not\(:disabled\),\.termkeys button:focus\{border-color:var\(--line\)\}/.test(css), '手机上 hover / focus 粘滞不再像「亮着」');
+  assert(css.includes('.termkeys button:focus{border-color:var(--line)}') &&
+    css.includes('@media (hover:hover){.termkeys button:hover:not(:disabled){border-color:var(--line)}}'), '手机上 hover / focus 粘滞不再像「亮着」');
 
   // 文档级监听：同 CloudSSH，不拦 pointerdown / mousedown（按钮照常拿焦点），只在 click 里处理
   const fire = (type, k) => {
