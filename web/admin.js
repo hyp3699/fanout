@@ -3576,8 +3576,7 @@ document.addEventListener('click', e => {
 
 
 // ================= WARP 节点（v1.7.29） =================
-// Throne 式生成：面板向 Cloudflare 注册 WARP 身份（WireGuard / MASQUE
-// 两种），生成链接导入客户端，流量客户端直连 Cloudflare、不经过服务器。
+// 面板向 Cloudflare 注册 WARP 身份（WireGuard / MASQUE），生成链接导入客户端。
 
 var warpState = [];
 
@@ -3595,7 +3594,7 @@ function renderWarp(nodes){
   if(!box) return;
   $('#wcount').textContent = nodes.length + ' 个';
   box.innerHTML = nodes.length ? nodes.map(warpCardHTML).join('')
-    : '<div class="empty small">还没有 WARP 节点。点右上角「生成 WARP 节点」生成一个，链接导入客户端后流量直连 Cloudflare。</div>';
+    : '<div class="empty small">还没有 WARP 节点</div>';
 }
 
 function warpCardHTML(n){
@@ -3609,17 +3608,26 @@ function warpCardHTML(n){
     // 链接只显示截断预览，完整链接在 data-link/data-copy 里供复制与二维码
     + '<div class="share">' + esc(n.link && n.link.length > 96
         ? n.link.slice(0, 96) + '…（共 ' + n.link.length + ' 字符）' : (n.link || '')) + '</div>'
-    + '<div class="acts">'
-    + '<button data-wact="endpoint">改 endpoint</button>'
-    + (masque ? '' : '<button data-wact="probe">优选 endpoint</button>')
-    + (masque && n.throne ? '<button data-copy="' + esc(n.throne) + '">复制 Throne 链接</button>' : '')
-    + (masque && n.json ? '<button data-wact="json">复制 JSON</button>' : '')
-    + '<button data-wact="regen">重新生成</button>'
-    + '<button data-wact="delete">删除</button>'
-    + '<span class="spacer"></span>'
-    + '<button class="icon" data-lqr="1" data-qrtitle="' + esc(n.name + ' ' + (masque ? 'MASQUE' : 'WireGuard')) + '" title="二维码">' + ICON.qr + '</button>'
-    + '<button class="icon" data-copy="' + esc(n.link) + '" title="复制链接">' + ICON.copy + '</button>'
-    + '</div><div class="wprobe" hidden></div></div>';
+    + warpActsHTML(n, masque)
+    + '<div class="wprobe" hidden></div></div>';
+}
+
+// v1.7.36：按钮固定三行网格，任何屏宽都不换行、不重排：
+// 第一行 改 endpoint | 优选 endpoint 或 复制 Throne 链接 | 复制 JSON，
+// 第二行 重新生成 | 删除，第三行 二维码 | 复制链接。
+function warpActsHTML(n, masque){
+  const row = (btns) => '<div class="wrow" style="--n:' + btns.length + '">' + btns.join('') + '</div>';
+  const b = (act, text) => '<button type="button" data-wact="' + act + '" title="' + text + '">' + text + '</button>';
+  const r1 = [b('endpoint', '改 endpoint')];
+  if(masque){ if(n.throne) r1.push(b('throne', '复制 Throne 链接')); }
+  else r1.push(b('probe', '优选 endpoint'));
+  if(n.json) r1.push(b('json', '复制 JSON'));
+  const r3 = '<button type="button" class="icon" data-lqr="1" data-qrtitle="'
+    + esc(n.name + ' ' + (masque ? 'MASQUE' : 'WireGuard')) + '" title="二维码">' + ICON.qr + '</button>'
+    + '<button type="button" class="icon" data-wact="link" title="复制链接">' + ICON.copy + '</button>';
+  return '<div class="wacts">' + row(r1)
+    + row([b('regen', '重新生成'), b('delete', '删除')])
+    + '<div class="wrow wicons" style="--n:2">' + r3 + '</div></div>';
 }
 
 document.addEventListener('click', async e => {
@@ -3630,12 +3638,13 @@ document.addEventListener('click', async e => {
   const id = card.dataset.warp;
   const n = warpState.find(x => x.id === id) || {};
   const act = btn.dataset.wact;
-  if(act === 'json'){
-    if(n.json) copy(n.json);
+  if(act === 'json' || act === 'throne' || act === 'link'){
+    const v = act === 'json' ? n.json : act === 'throne' ? n.throne : n.link;
+    if(v) copy(v, act === 'json' ? '已复制 JSON' : act === 'throne' ? '已复制 Throne 链接' : '已复制链接');
     return;
   }
   if(act === 'delete'){
-    if(!(await confirmBox('删掉 WARP 节点 ' + (n.name || '') + '？身份（含私钥）会从服务器删掉，已导入客户端的链接不受影响，但面板里就找不回来了。', true))) return;
+    if(!(await confirmBox('删除 WARP 节点 ' + (n.name || '') + '？', true))) return;
     const d = await withBusy(btn, () => postJSON('/api/warp/delete', {id}));
     if(d.error) return toast(d.error, true);
     toast('已删除');
@@ -3643,7 +3652,7 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'regen'){
-    if(!(await confirmBox('重新生成 ' + (n.name || '') + ' 的 WARP 身份？会向 Cloudflare 重新注册，链接全换，旧链接作废、客户端要重新导入。'))) return;
+    if(!(await confirmBox('重新生成 ' + (n.name || '') + '？旧链接作废。'))) return;
     const d = await withBusy(btn, () => postJSON('/api/warp/regen', {id}));
     if(d.error) return toast(d.error, true);
     toast('已重新生成');
@@ -3656,13 +3665,13 @@ document.addEventListener('click', async e => {
     if(v === null) return;
     const d = await withBusy(btn, () => postJSON('/api/warp/endpoint', {id, endpoint: v.trim()}));
     if(d.error) return toast(d.error, true);
-    toast('endpoint 已改，重新复制链接导入客户端');
+    toast('endpoint 已改');
     renderWarp(d.nodes || []);
     return;
   }
   if(act === 'probe'){
     const box = card.querySelector('.wprobe');
-    if(box){ box.hidden = false; box.innerHTML = '<div class="hint">服务器侧测速中（常用端口测不到会自动扩端口再测一轮，可能要十几秒）…</div>'; }
+    if(box){ box.hidden = false; box.innerHTML = '<div class="hint">测速中…</div>'; }
     const d = await withBusy(btn, () => postJSON('/api/warp/probe', {id}));
     if(d.error){
       if(box) box.innerHTML = '<div class="hint">' + esc(d.error) + '</div>';
@@ -3670,16 +3679,13 @@ document.addEventListener('click', async e => {
     }
     if(box){
       const st = d.stats || {};
-      const statLine = st.tried ? '（试了 ' + st.tried + ' 个：有回包 ' + (st.answered || 0)
-        + '、无回包 ' + (st.no_reply || 0) + '、不可达 ' + (st.unreachable || 0)
-        + '、发送失败 ' + (st.send_errors || 0) + '）' : '';
+      const statLine = st.tried ? '（' + (st.answered || 0) + '/' + st.tried + ' 有回包）' : '';
       if((d.results || []).length){
-        box.innerHTML = '<div class="hint">服务器侧测速结果，仅供参考，优选以客户端网络实测为准。点一个就换成它：' + esc(statLine) + '</div>'
+        box.innerHTML = '<div class="hint">服务器侧测速' + esc(statLine) + '</div>'
           + '<div class="wpres">' + d.results.map(r =>
             '<button data-wendpoint="' + esc(r.endpoint) + '">' + esc(r.endpoint) + ' · ' + r.ms + 'ms</button>').join('') + '</div>';
       }else{
-        box.innerHTML = '<div class="hint">' + esc(d.message || '服务器侧没测到可用的 WARP endpoint。') + '</div>'
-          + '<div class="hint">常用 endpoint（点一个手动换上，再在客户端验证）：</div>'
+        box.innerHTML = '<div class="hint">' + esc(d.message || '没测到可用 endpoint') + '</div>'
           + '<div class="wpres">' + (d.candidates || []).map(ep =>
             '<button data-wendpoint="' + esc(ep) + '">' + esc(ep) + '</button>').join('') + '</div>';
       }
@@ -3696,7 +3702,7 @@ document.addEventListener('click', async e => {
   const d = await withBusy(btn, () => postJSON('/api/warp/endpoint',
     {id: card.dataset.warp, endpoint: btn.dataset.wendpoint}));
   if(d.error) return toast(d.error, true);
-  toast('endpoint 已换，重新复制链接导入客户端');
+  toast('endpoint 已换');
   renderWarp(d.nodes || []);
 });
 
@@ -3737,7 +3743,7 @@ function initAdmin(){
     const d = await withBusy((e && e.currentTarget), () => postJSON('/api/warp/generate', body));
     if(d.error) return toast(d.error, true);
     closeModal('warpbox');
-    toast('WARP 节点已生成，复制链接导入客户端');
+    toast('WARP 节点已生成');
     if(d.license_error) toast(d.license_error, true);
     renderWarp(d.nodes || []);
   };

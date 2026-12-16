@@ -341,7 +341,7 @@ func TestWarpStoreAndHandlers(t *testing.T) {
 	}
 	// MASQUE 不做优选
 	pr := call(handleWarpProbe, http.MethodPost, fmt.Sprintf(`{"id":%q}`, id))
-	if pr["error"] == nil || !strings.Contains(pr["error"].(string), "不做 endpoint 优选") {
+	if pr["error"] == nil || !strings.Contains(pr["error"].(string), "不做优选") {
 		t.Fatalf("MASQUE 优选应拒绝: %v", pr)
 	}
 	// 删除

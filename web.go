@@ -166,7 +166,6 @@ const indexTemplate = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button class="primary" id="warpNew">生成 WARP 节点</button>
     </div>
-    <div class="barhint">面板向 Cloudflare 注册 WARP 身份，生成链接导入客户端，流量客户端直连 Cloudflare，不经过这台服务器。</div>
     <div id="warpnodes"></div>
   </section>
 
@@ -1067,10 +1066,9 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <label class="field"><span>类型</span><select id="warpType"><option value="wireguard">WireGuard（wg:// 链接）</option><option value="masque">MASQUE（masque:// 链接 + sing-box JSON）</option></select></label>
+      <label class="field"><span>类型</span><select id="warpType"><option value="wireguard">WireGuard（wg:// 链接）</option><option value="masque">MASQUE</option></select></label>
       <label class="field"><span>名称（留空自动 WARP、WARP-MASQUE…）</span><input id="warpName" type="text" autocomplete="off" spellcheck="false" placeholder="WARP"></label>
       <label class="field"><span>WARP+ license（可选，留空免费版）</span><input id="warpLicense" type="text" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx"></label>
-      <div class="hint">生成后得到链接，导入客户端即可，流量直连 Cloudflare、不经过这台服务器。身份（含私钥）存在服务器上，只在面板里看得到。</div>
     </div>
     <div class="foot">
       <span class="spacer"></span>

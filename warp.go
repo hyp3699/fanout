@@ -184,6 +184,40 @@ func (w *warpIdentity) masqueJSON() string {
 	return string(blob)
 }
 
+// wireguardJSON 是 sing-box（1.11+）wireguard endpoint 片段，与 wg:// 链接
+// 同一份参数：reserved 三字节、keepalive 30、MTU 1280。
+func (w *warpIdentity) wireguardJSON() string {
+	host, portStr, err := net.SplitHostPort(w.Endpoint)
+	if err != nil {
+		host, portStr = w.Endpoint, "2408"
+	}
+	port, _ := strconv.Atoi(portStr)
+	if port == 0 {
+		port = 2408
+	}
+	addrs := []string{w.IPv4 + "/32"}
+	if w.IPv6 != "" {
+		addrs = append(addrs, w.IPv6+"/128")
+	}
+	doc := map[string]any{
+		"type":        "wireguard",
+		"tag":         w.Name,
+		"mtu":         1280,
+		"address":     addrs,
+		"private_key": w.PrivateKey,
+		"peers": []any{map[string]any{
+			"address":                       host,
+			"port":                          port,
+			"public_key":                    w.PeerPublicKey,
+			"allowed_ips":                   []string{"0.0.0.0/0", "::/0"},
+			"persistent_keepalive_interval": 30,
+			"reserved":                      w.Reserved[:],
+		}},
+	}
+	blob, _ := json.MarshalIndent(doc, "", "  ")
+	return string(blob)
+}
+
 // warpPublic 是给前端看的身份条目：带完整链接（含私钥，管理员导入要用），
 // 但不带 license 原文，只给是否已绑定与账号类型。
 type warpPublic struct {
@@ -197,7 +231,7 @@ type warpPublic struct {
 	AccountType string `json:"account_type,omitempty"`
 	HasLicense  bool   `json:"has_license"`
 	Link        string `json:"link"`
-	JSON        string `json:"json,omitempty"`   // MASQUE 的 sing-box masque-client endpoint 片段
+	JSON        string `json:"json,omitempty"`   // sing-box endpoint 片段（wireguard / masque-client）
 	Throne      string `json:"throne,omitempty"` // MASQUE 的 throne://add/ 链接
 }
 
@@ -205,7 +239,7 @@ func (w *warpIdentity) public() warpPublic {
 	p := warpPublic{
 		ID: w.ID, Name: w.Name, Type: w.Type, CreatedAt: w.CreatedAt, Endpoint: w.Endpoint,
 		IPv4: w.IPv4, IPv6: w.IPv6, AccountType: w.AccountType,
-		HasLicense: w.License != "", Link: w.link(),
+		HasLicense: w.boundLicense() != "", Link: w.link(),
 	}
 	if p.Type == "" {
 		p.Type = "wireguard"
@@ -213,8 +247,19 @@ func (w *warpIdentity) public() warpPublic {
 	if w.Type == "masque" {
 		p.JSON = w.masqueJSON()
 		p.Throne = w.throneMasqueLink()
+	} else {
+		p.JSON = w.wireguardJSON()
 	}
 	return p
+}
+
+// boundLicense 返回用户自己绑上的 license。v1.7.36 之前的身份把注册回答
+// 里的免费 license 也存进了 License，那种账号类型是 free，按没绑处理。
+func (w *warpIdentity) boundLicense() string {
+	if w.License == "" || w.AccountType == "free" {
+		return ""
+	}
+	return w.License
 }
 
 // ---- 存储 ----
@@ -309,7 +354,7 @@ func sanitizeWarpName(name string) string {
 	var b strings.Builder
 	for _, r := range name {
 		switch {
-		case r == '#' || r == '?' || r == '&' || r == '/' || r == '\\' || r == ' ' || r == '\t':
+		case r == '#' || r == '?' || r == '&' || r == '%' || r == '/' || r == '\\' || r == ' ' || r == '\t':
 			b.WriteByte('-')
 		default:
 			b.WriteRune(r)
@@ -399,9 +444,11 @@ func warpRegister(ctx context.Context, tunnelType, license string) (*warpIdentit
 				IPv6:          dev.IPv6,
 				Endpoint:      warpPickEndpoint(dev),
 				Reserved:      warpReserved(dev.ClientID),
-				License:       dev.License,
-				AccountType:   dev.AccountType,
-				DeviceID:      dev.ID,
+				// License 只记用户自己绑上的：注册回答里的 account.license 是
+				// Cloudflare 给每台设备发的免费 license，记下来会被当成「已绑
+				// license」，重新生成时还会拿它去绑新设备。
+				AccountType: dev.AccountType,
+				DeviceID:    dev.ID,
 			}
 			if tunnelType == "masque" {
 				enrolled, err := warpEnrollMasque(ctx, host, version, dev, id)
@@ -484,9 +531,6 @@ func warpEnrollMasque(ctx context.Context, host, version string, dev *warpDevice
 	}
 	if enrolled.IPv6 != "" {
 		id.IPv6 = enrolled.IPv6
-	}
-	if enrolled.License != "" {
-		id.License = enrolled.License
 	}
 	if enrolled.AccountType != "" {
 		id.AccountType = enrolled.AccountType
@@ -902,11 +946,11 @@ func warpProbeMessage(st warpProbeStats) string {
 	}
 	switch {
 	case st.Tried > 0 && st.SendErrors == st.Tried:
-		return fmt.Sprintf("探针包一个都没发出去（本地发送失败 %d 次）：服务器出站网络或路由有问题，先查服务器能不能往外发 UDP。也可以点下面常用 endpoint 手动换上，在客户端验证。", st.SendErrors)
+		return fmt.Sprintf("探针包没发出去（发送失败 %d 次），服务器出站 UDP 有问题", st.SendErrors)
 	case st.Unreachable > 0 && st.NoReply == 0 && st.SendErrors == 0:
-		return fmt.Sprintf("试了 %d 个 endpoint，全部收到不可达回复：这台服务器到 Cloudflare WARP 网段的 UDP 路由不通。可以点下面常用 endpoint 手动换上，在客户端验证。", st.Tried)
+		return fmt.Sprintf("试了 %d 个，全部不可达，服务器到 WARP 网段 UDP 不通", st.Tried)
 	default:
-		return fmt.Sprintf("试了 %d 个 endpoint，握手包都发出去了但没回包：可能是 Cloudflare 对这台服务器的 IP 不回、或出站 UDP 被防火墙/安全组拦。可以点下面常用 endpoint 手动换上，在客户端验证；优选以客户端网络实测为准。", st.Tried)
+		return fmt.Sprintf("试了 %d 个，握手都没回包（Cloudflare 不回或出站被拦）", st.Tried)
 	}
 }
 
@@ -1272,8 +1316,9 @@ func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
 	}
 	license := strings.TrimSpace(req.License)
 	if license == "" {
-		license = old.License // 原来绑过 license 的，重新生成时带上
+		license = old.boundLicense() // 原来绑过 license 的，重新生成时带上
 	}
+	oldEndpoint := old.Endpoint
 	typ := old.Type
 	if typ == "" {
 		typ = "wireguard"
@@ -1294,6 +1339,10 @@ func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
 	}
 	fresh.ID = n.ID
 	fresh.Name = n.Name
+	// endpoint 与身份无关（WARP endpoint 是公共 anycast），手动改过/优选过的保留。
+	if oldEndpoint != "" {
+		fresh.Endpoint = oldEndpoint
+	}
 	fresh.CreatedAt = time.Now().Format("2006-01-02 15:04:05")
 	*n = *fresh
 	err = saveWarpStoreLocked(s)
@@ -1334,7 +1383,7 @@ func handleWarpProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cp.Type == "masque" {
-		c.fail(http.StatusOK, "MASQUE 版不做 endpoint 优选（固定 162.159.198.2:443），可以手动改 endpoint")
+		c.fail(http.StatusOK, "MASQUE 不做优选")
 		return
 	}
 	outcome, err := warpProbeEndpoints(r.Context(), cp)

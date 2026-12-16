@@ -4142,7 +4142,8 @@ async function run(name, want, fn){
   ctx.renderWarp([
     {id: 'w1', name: 'WARP', type: 'wireguard', endpoint: '162.159.192.6:2408',
      created_at: '2026-12-16 17:30:00', account_type: 'free', has_license: false,
-     link: 'wg://162.159.192.6:2408?private_key=AAA%3D&local_address=172.16.0.2/32#WARP'},
+     link: 'wg://162.159.192.6:2408?private_key=AAA%3D&local_address=172.16.0.2/32#WARP',
+     json: '{"type":"wireguard"}'},
     {id: 'w2', name: 'WARP-MASQUE', type: 'masque', endpoint: '162.159.198.2:443',
      created_at: '2026-12-16 17:31:00', account_type: 'unlimited', has_license: true,
      link: 'masque://BBB%3D@162.159.198.2:443?transport=h3#WARP-MASQUE',
@@ -4153,17 +4154,54 @@ async function run(name, want, fn){
   assert(warpHTML.includes('WireGuard') && warpHTML.includes('MASQUE'), 'WARP 卡片标注两种类型');
   assert(warpHTML.includes('wg://162.159.192.6:2408') && warpHTML.includes('masque://'), 'WARP 卡片显示两种链接');
   assert(warpHTML.includes('WARP+') && warpHTML.includes('免费版'), 'WARP 卡片显示账号类型');
-  assert((warpHTML.match(/优选 endpoint/g) || []).length === 1, '优选 endpoint 只给 WireGuard 版');
-  assert((warpHTML.match(/复制 JSON/g) || []).length === 1, '复制 JSON 只给 MASQUE 版');
+  assert((warpHTML.match(/>优选 endpoint</g) || []).length === 1, '优选 endpoint 只给 WireGuard 版');
+  assert((warpHTML.match(/>复制 JSON</g) || []).length === 2, 'WireGuard / MASQUE 都有复制 JSON（sing-box endpoint 片段）');
   // v1.7.35：MASQUE 保留 masque:// 主链接，另给 Throne 可导入的 throne://add/ 复制按钮
-  assert((warpHTML.match(/复制 Throne 链接/g) || []).length === 1 &&
-    warpHTML.includes('data-copy="throne://add/eyJ0eXBlIjoibWFzcXVlIn0"') &&
+  assert((warpHTML.match(/>复制 Throne 链接</g) || []).length === 1 &&
+    warpHTML.includes('data-wact="throne"') &&
     warpHTML.includes('data-link="masque://BBB%3D@162.159.198.2:443'), 'MASQUE 卡片 masque:// 与 Throne 链接并列');
   assert(warpHTML.includes('data-wact="regen"') && warpHTML.includes('data-wact="delete"') &&
     warpHTML.includes('data-wact="endpoint"'), 'WARP 卡片有改 endpoint / 重新生成 / 删除');
   assert(!warpHTML.includes('class="lqr"') && warpHTML.includes('data-qrtitle="WARP WireGuard"') &&
     warpHTML.includes('data-qrtitle="WARP-MASQUE MASQUE"'), 'WARP 二维码走弹窗（带名称/类型），不在链接下方内嵌展开');
+  // v1.7.36：按钮固定三行网格（不换行不重排）
+  {
+    // 测试环境是假 DOM，不解析 innerHTML：按卡片切 HTML 串再逐行取按钮
+    const cardHTML = warpHTML.split('data-warp="').slice(1);
+    const rowsOf = h => h.split('class="wrow').slice(1).map(r =>
+      [...r.split('</div>')[0].matchAll(/<button[^>]*?(?:data-wact="([a-z]+)"|data-lqr="1")/g)].map(m => m[1] || 'qr'));
+    const rowN = h => h.split('class="wrow').slice(1).every(r => {
+      const n = (r.split('</div>')[0].match(/<button/g) || []).length;
+      return r.includes('style="--n:' + n + '"');
+    });
+    const wg = rowsOf(cardHTML[0]), mq = rowsOf(cardHTML[1]);
+    assert(JSON.stringify(mq) === JSON.stringify([['endpoint', 'throne', 'json'], ['regen', 'delete'], ['qr', 'link']]),
+      'MASQUE 卡片三行：改 endpoint|复制 Throne|复制 JSON / 重新生成|删除 / 二维码|复制 ' + JSON.stringify(mq));
+    assert(JSON.stringify(wg) === JSON.stringify([['endpoint', 'probe', 'json'], ['regen', 'delete'], ['qr', 'link']]),
+      'WireGuard 卡片三行：改 endpoint|优选|复制 JSON / 重新生成|删除 / 二维码|复制 ' + JSON.stringify(wg));
+    assert(cardHTML.every(rowN), 'WARP 每行列数等于按钮数（等宽）');
+    assert(!warpHTML.includes('class="acts"') && !warpHTML.includes('class="spacer"'), 'WARP 卡片不再用会换行的 flex acts');
+    const css = fs.readFileSync('web/admin.css', 'utf8');
+    assert(/\.card \.wrow\{display:grid;grid-template-columns:repeat\(var\(--n,2\),minmax\(0,1fr\)\)/.test(css) &&
+      /\.card \.wrow button\{[^}]*text-overflow:ellipsis;white-space:nowrap/.test(css), 'WARP 按钮网格等宽、不换行、放不下省略号');
+    assert(/@media \(hover:none\)\{\s*\.card \.wrow button:hover:not\(:disabled\)\{border-color:var\(--line\)\}/.test(css) &&
+      css.includes('.card .wrow button:focus{outline:none}'), '触屏点过的 WARP 按钮不留高亮边框');
+    // 复制按钮各给各的提示（直接走点击委托，按钮对象只带 dataset/closest）
+    const copied = [];
+    const realCopy = ctx.copy;
+    ctx.copy = (t, l) => { copied.push([t, l]); };
+    const card2 = {dataset: {warp: 'w2'}};
+    for(const act of ['throne', 'json', 'link']){
+      const fakeBtn = {dataset: {wact: act}, closest: sel => sel === '[data-warp]' ? card2 : null};
+      for(const [t, fn] of docListeners) if(t === 'click')
+        await fn({target: {closest: sel => sel === '[data-wact]' ? fakeBtn : null}});
+    }
+    ctx.copy = realCopy;
+    assert(copied.length === 3 && copied[0][0].startsWith('throne://') && copied[1][0].includes('masque-client') &&
+      copied[2][0].startsWith('masque://') && copied[2][1] === '已复制链接', 'WARP 复制 Throne/JSON/链接 内容与提示对 ' + JSON.stringify(copied));
+  }
   const webGoWarp = fs.readFileSync('web.go', 'utf8');
+  assert(!webGoWarp.includes('不经过这台服务器'), 'WARP 区无说明提示行');
   assert(!webGoWarp.includes('Throne 式生成') && webGoWarp.includes('id="qrbox"') &&
     webGoWarp.includes('data-close="qrbox"'), 'WARP 区文案无「Throne 式生成」，二维码弹窗已内置');
   // 二维码弹窗：点开有图、标题带名称/类型、能关
@@ -4184,7 +4222,7 @@ async function run(name, want, fn){
     created_at: '2026-12-16 18:00:00', account_type: 'free', has_license: false, link: longWarp}]);
   const warpLongHTML = el('#warpnodes').innerHTML;
   assert(warpLongHTML.includes('…（共 ' + longWarp.length + ' 字符）') &&
-    warpLongHTML.includes('data-copy="' + longWarp + '"'),
+    warpLongHTML.includes('data-link="' + longWarp + '"'),
     'WARP 长链接截断预览，复制仍是完整链接');
   ctx.renderWarp([]);
 }
