@@ -3104,7 +3104,7 @@ function quickCardHTML(q){
   return '<div class="card"><div class="top"><span class="name">cf隧道</span>'
     + (list.length ? (anyOn ? tag('ok', '运行中') : tag('', '已停止')) : tag('', '还没有 cf 隧道')) + '</div>'
     + (list.length ? rows : '<div class="hintline">还没有 cf 隧道</div>')
-    + (hasNormal ? '' : '<div class="rowbtn" style="margin-top:9px"><button data-qupdate="1">更新</button></div>') + '</div>';
+    + (hasNormal ? '' : '<div class="rowbtn qupd" style="margin-top:9px"><button data-qupdate="1">更新</button></div>') + '</div>';
 }
 
 // ---- 系统页更新：fanout / sing-box / nginx ----

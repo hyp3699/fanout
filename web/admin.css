@@ -413,3 +413,20 @@ button.wide{width:100%;justify-content:center;padding:9px}
   .card .wprobe .wpres button:hover:not(:disabled){border-color:var(--line)}
 }
 @media (max-width:360px){.card .wrow button{font-size:10px;padding:4px 1px}}
+/* 手机弹窗修复：锁住底层页面防滚动穿透（地址栏收起导致弹窗被顶出屏幕/横向错位）、弹窗高度跟随 fixed 容器而非 100dvh、首个分区不画分隔线 */
+html,body{max-width:100%;overflow-x:clip}
+html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body{overflow:hidden;overscroll-behavior:none}
+.sheet .body{overscroll-behavior:contain}
+.sheet .head,.sheet .foot{flex:none}
+@media (max-width:640px){
+  .sheet{height:100%;max-height:100%}
+  .tbox .sheet,#ngxsite .sheet{height:100%}
+}
+#ncSrvWrap[hidden]+#ncResult[hidden]+#ncProtoSec,
+.sheet .body>.sec:first-child{border-top:0;margin-top:0;padding-top:0}
+/* 手机上自定义下拉与输入框同字号同高（输入框为防 iOS 缩放已是 16px，下拉原来只有 12px，表单里一大一小） */
+@media (max-width:640px){ .dsel-btn{font-size:16px} }
+/* 系统页：概览格子与下面服务卡片之间留缝（原来贴在一起） */
+#sysinfo{margin-bottom:8px}
+/* cf隧道卡片的「更新」与其他服务卡片按钮同尺寸 */
+.card .qupd button{font-size:11px;padding:4px 9px}

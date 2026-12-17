@@ -6,6 +6,8 @@
 var fwm = {st: null, srv: 'local', pmEdit: 0};
 
 async function openFwMgr(){
+  // 防火墙管理接口要 12 小时安全验证：先验证再开，免得弹窗里只剩一句「需要安全验证」
+  if(typeof requireUnlock === 'function' && !(await requireUnlock())) return;
   fwm.srv = srvCur;
   $('#fwmgrTitle').textContent = '防火墙管理' + (srvCur !== 'local' && typeof srvName === 'function' ? ' · ' + srvName(srvCur) : '');
   $('#fwmgrBody').innerHTML = '<div class="hintline">加载中</div>';
