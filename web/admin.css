@@ -433,3 +433,10 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 /* 偷自己伪装站操作按钮：两行等宽网格 */
 .ssacts{display:grid;gap:8px;margin-top:4px}
 .ssacts button{justify-content:center;padding-left:4px;padding-right:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 手机全屏弹窗：高度按「工具栏都显示时」的小视口 100svh 算，底部按钮不再被 Edge/Chrome 底栏挡住；
+   弹窗整体固定不随页面滑动，只有中间内容区滚动；底部按钮栏整体上移约 20%，更好点 */
+@media (max-width:640px){
+  .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
+  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox) .sheet .foot{
+    position:relative;padding-top:12px;padding-bottom:calc(14px + 7svh + env(safe-area-inset-bottom))}
+}
