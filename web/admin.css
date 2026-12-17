@@ -430,3 +430,6 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #sysinfo{margin-bottom:8px}
 /* cf隧道卡片的「更新」与其他服务卡片按钮同尺寸 */
 .card .qupd button{font-size:11px;padding:4px 9px}
+/* 偷自己伪装站操作按钮：两行等宽网格 */
+.ssacts{display:grid;gap:8px;margin-top:4px}
+.ssacts button{justify-content:center;padding-left:4px;padding-right:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

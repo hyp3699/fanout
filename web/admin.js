@@ -3781,7 +3781,7 @@ function renderSelfSteal(d){
     + domainOpts + '</select></label>'
     + '<label class="field"><span>伪装站</span><select id="ssService">'
     + svcOpts + '</select></label>'
-    + '<div class="rowbtn" style="flex-wrap:wrap">'
+    + '<div class="ssacts">'
     + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换' : '开启') + '</button>';
   if(d.enabled){
     html += '<button data-ssact="update">更新伪装站</button>'
@@ -3793,6 +3793,9 @@ function renderSelfSteal(d){
   }
   html += '</div>';
   box.innerHTML = html;
+  // 按钮固定排成两行：列数 = 按钮数的一半（向上取整）
+  const acts = box.querySelector('.ssacts');
+  if(acts) acts.style.gridTemplateColumns = 'repeat(' + Math.ceil(acts.children.length / 2) + ',minmax(0,1fr))';
   dselEnhanceAll();
 }
 
