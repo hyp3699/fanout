@@ -3643,17 +3643,15 @@ function warpCardHTML(n){
 }
 
 // v1.7.36：按钮固定三行网格，任何屏宽都不换行、不重排：
-// 第一行 改 endpoint | 优选 endpoint 或 复制 Throne 链接 | 复制 JSON（仅 WireGuard），
+// 第一行 改 endpoint | 优选 endpoint 或 复制 Throne 链接 | 复制 JSON，
 // 第二行 重新生成 | 删除，第三行 二维码 | 复制链接。
-// MASQUE 不给「复制 JSON」：sing-box 1.15.0 才支持 masque-client，
-// 面板随包的 1.14.9 不认，导入了也起不来，MASQUE 走 throne://add/。
 function warpActsHTML(n, masque){
   const row = (btns) => '<div class="wrow" style="--n:' + btns.length + '">' + btns.join('') + '</div>';
   const b = (act, text) => '<button type="button" data-wact="' + act + '" title="' + text + '">' + text + '</button>';
   const r1 = [b('endpoint', '改 endpoint')];
   if(masque){ if(n.throne) r1.push(b('throne', '复制 Throne 链接')); }
   else r1.push(b('probe', '优选 endpoint'));
-  if(!masque && n.json) r1.push(b('json', '复制 JSON'));
+  if(n.json) r1.push(b('json', '复制 JSON'));
   const r3 = '<button type="button" class="icon" data-lqr="1" data-qrtitle="'
     + esc(n.name + ' ' + (masque ? 'MASQUE' : 'WireGuard')) + '" title="二维码">' + ICON.qr + '</button>'
     + '<button type="button" class="icon" data-wact="link" title="复制链接">' + ICON.copy + '</button>';

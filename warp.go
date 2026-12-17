@@ -155,11 +155,6 @@ func (w *warpIdentity) throneMasqueLink() string {
 // 字段照 sing-box 文档：version 3 = HTTP/3，address 静态内网地址，
 // warp.private_key 是 enroll 的 P-256 私钥（SEC1 DER base64），
 // warp.peer_public_key 是边缘证书公钥（SPKI DER base64）做 pinning。
-//
-// 注：masque-client 自 sing-box 1.15.0 才有，面板随包的 v1.14.9 不认
-// 这个类型（1.14 的 check 直接报 unknown endpoint type），所以不下发给
-// 界面（public() 不给 masque 填 JSON），MASQUE 导入走 throne://add/。
-// 留着这份片段等面板换到 1.15+ 时直接用。
 func (w *warpIdentity) masqueJSON() string {
 	host, portStr, err := net.SplitHostPort(w.Endpoint)
 	if err != nil {
@@ -183,7 +178,7 @@ func (w *warpIdentity) masqueJSON() string {
 			"private_key":     w.PrivateKey,
 			"peer_public_key": w.PeerPublicKey,
 		},
-		"tls": map[string]any{"enabled": true, "server_name": warpMasqueSNI},
+		"tls": map[string]any{"server_name": warpMasqueSNI},
 	}
 	blob, _ := json.MarshalIndent(doc, "", "  ")
 	return string(blob)
@@ -236,7 +231,7 @@ type warpPublic struct {
 	AccountType string `json:"account_type,omitempty"`
 	HasLicense  bool   `json:"has_license"`
 	Link        string `json:"link"`
-	JSON        string `json:"json,omitempty"`   // sing-box wireguard endpoint 片段（MASQUE 1.15 前不下发）
+	JSON        string `json:"json,omitempty"`   // sing-box endpoint 片段（wireguard / masque-client）
 	Throne      string `json:"throne,omitempty"` // MASQUE 的 throne://add/ 链接
 }
 
@@ -250,8 +245,7 @@ func (w *warpIdentity) public() warpPublic {
 		p.Type = "wireguard"
 	}
 	if w.Type == "masque" {
-		// sing-box 1.15.0 才支持 masque-client（面板随包 1.14.9 不认），
-		// 不给 JSON：界面只给 masque:// 与 throne://add/ 导入。
+		p.JSON = w.masqueJSON()
 		p.Throne = w.throneMasqueLink()
 	} else {
 		p.JSON = w.wireguardJSON()

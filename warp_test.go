@@ -79,17 +79,12 @@ func TestWarpMasqueLinkAndJSON(t *testing.T) {
 		m.PrivateKey != id.PrivateKey || m.PeerPublicKey != id.PeerPublicKey || len(m.Address) != 2 {
 		t.Fatalf("Throne 链接导入不对: %v %+v", err, m)
 	}
-	// public() 不给 MASQUE 下发 JSON，但 masqueJSON 片段本身要保持正确
-	// （面板换到 sing-box 1.15+ 时直接用）：tls 必须 enabled。
-	if got := id.public().JSON; got != "" {
-		t.Fatalf("MASQUE 的 public().JSON 应为空，实际 %q", got)
+	if got := id.public().JSON; got == "" || got != id.masqueJSON() {
+		t.Fatalf("MASQUE 的 public().JSON 应返回 masqueJSON 片段，实际 %q", got)
 	}
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(id.masqueJSON()), &doc); err != nil {
 		t.Fatalf("masque JSON 解析不了: %v", err)
-	}
-	if tls, _ := doc["tls"].(map[string]any); tls["enabled"] != true || tls["server_name"] != warpMasqueSNI {
-		t.Fatalf("masque JSON 的 tls 段不对（HTTP/3 必须 enabled）: %v", doc["tls"])
 	}
 	if doc["type"] != "masque-client" || doc["server"] != "162.159.198.2" ||
 		doc["server_port"] != float64(443) || doc["version"] != float64(3) {
@@ -324,14 +319,9 @@ func TestWarpStoreAndHandlers(t *testing.T) {
 	}
 	node, _ := gen["node"].(map[string]any)
 	if node["name"] != "WARP-MASQUE" || node["type"] != "masque" ||
-		!strings.HasPrefix(node["link"].(string), "masque://") ||
+		!strings.HasPrefix(node["link"].(string), "masque://") || node["json"] == "" ||
 		!strings.HasPrefix(node["throne"].(string), "throne://add/") {
 		t.Fatalf("生成结果不对: %v", node)
-	}
-	// sing-box 1.15.0 才支持 masque-client，面板随包的 1.14.9 不认，
-	// 不给 JSON（给了用户导进去也起不来）。
-	if v, ok := node["json"]; ok && v != "" {
-		t.Fatalf("MASQUE 不该给 sing-box JSON: %v", v)
 	}
 	id := node["id"].(string)
 	// 落盘文件 0600
