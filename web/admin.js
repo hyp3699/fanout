@@ -3773,13 +3773,6 @@ function renderSelfSteal(d){
     html += '<div class="share">伪装站打不开' + (d.health_error ? '：' + esc(d.health_error) : '')
       + '。点「更新伪装站」自动修复，或重启服务。</div>';
   }
-  // SNI 分流模式：明示 443 共用方式（原有站点挪回环 + 透传真实 IP）。
-  if(d.enabled && d.mode === 'sni'){
-    html += '<div class="share">443 共用（SNI 分流）：原有 HTTPS 站点挪到本机回环'
-      + (d.https_port ? ' 127.0.0.1:' + esc(d.https_port) : '') + '（透传真实客户端 IP、重定向不带端口），'
-      + 'Reality 入站经本机中转'
-      + (d.reality_port ? ' 127.0.0.1:' + esc(d.reality_port) : '') + '，对外仍是 443。</div>';
-  }
   if(d.enabled && cur.admin){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
@@ -3794,10 +3787,9 @@ function renderSelfSteal(d){
     html += '<button data-ssact="update">更新伪装站</button>'
       + '<button data-ssact="restart">重启服务</button>'
       + '<button data-ssact="stop">停止服务</button>'
-      + '<button data-ssact="start">启动服务</button>'
-      + '<button data-ssact="log">日志</button>';
+      + '<button data-ssact="start">启动服务</button>';
     if(cur.admin) html += '<button data-ssact="password">改管理员密码</button>';
-    html += '<button class="danger" data-ssact="disable">关闭</button>';
+    html += '<button class="danger" data-ssact="disable">卸载</button>';
   }
   html += '</div>';
   box.innerHTML = html;
@@ -3826,12 +3818,12 @@ document.addEventListener('click', async e => {
   }
   if(act === 'disable'){
     const msg = (ssState && ssState.mode === 'sni')
-      ? '关闭伪装站？SNI 分流的偷自己节点（对外 443）会断连：443 还给原有站点，直到重新开启伪装站。'
-      : '关闭伪装站？正在用它握手的偷自己节点会断连。';
+      ? '卸载伪装站？SNI 分流的偷自己节点（对外 443）会断连：443 还给原有站点，直到重新开启伪装站。'
+      : '卸载伪装站？正在用它握手的偷自己节点会断连。';
     if(!(await confirmBox(msg))) return;
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));
     if(d.error) return toast(d.error, true);
-    toast('伪装站已关闭');
+    toast('伪装站已卸载');
     renderSelfSteal(d);
     return;
   }
