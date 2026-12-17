@@ -3760,12 +3760,19 @@ function renderSelfSteal(d){
   const svcOpts = (d.services || []).map(x =>
     '<option value="' + esc(x.id) + '"' + (x.id === d.service ? ' selected' : '') + '>'
     + esc(x.label) + (x.installed && x.id !== 'speedtest' ? '（已装）' : '') + '</option>').join('');
+  // 状态按真实可达显示：进程在跑但站点打不开是异常，不要报运行中。
+  const healthTag = !cur.active ? tag('warn', '没在跑')
+    : (d.reachable === false ? tag('bad', '异常：打不开') : tag('ok', '运行中'));
   let html = '<div class="top"><span class="name">'
     + (d.enabled ? esc(d.domain) : '未开启') + '</span>'
-    + (d.enabled ? tag('ok', cur.label || '') + (cur.active ? tag('ok', '运行中') : tag('warn', '没在跑'))
+    + (d.enabled ? tag('ok', cur.label || '') + healthTag
                  + (d.mode === 'sni' ? tag('', 'SNI 分流') : (d.mode === 'direct' ? tag('', '直连 443') : ''))
                  : '')
     + '</div>';
+  if(d.enabled && cur.active && d.reachable === false){
+    html += '<div class="share">伪装站打不开' + (d.health_error ? '：' + esc(d.health_error) : '')
+      + '。点「更新伪装站」自动修复，或重启服务。</div>';
+  }
   if(d.enabled && cur.admin){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';

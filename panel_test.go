@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // 新增面板代码的测试脚手架：把 panelPaths() 指到临时目录，
@@ -124,7 +125,11 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	fake := &fakeExec{out: map[string]string{}}
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable
 	oldDNS, oldModDirs, oldOsr := selfStealDNSCheck, nginxStdModuleDirs, osReleasePath
+	oldVerify := selfStealVerifySite
 	selfStealDNSCheck = func(string) error { return nil }
+	// 测试里没有真 nginx 听伪装站回环端口，自检默认放行；
+	// 自检本身的测试单独替换回真实现/失败实现。
+	selfStealVerifySite = func(selfStealState, time.Duration) error { return nil }
 	// 别读到本机的 nginx 模块目录 / 发行版。
 	nginxStdModuleDirs = nil
 	osReleasePath = filepath.Join(dir, "os-release")
@@ -139,6 +144,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	t.Cleanup(func() {
 		layoutOverride = oldLayout
 		selfStealDNSCheck = oldDNS
+		selfStealVerifySite = oldVerify
 		nginxStdModuleDirs, osReleasePath = oldModDirs, oldOsr
 		adminExec = oldExec
 		adminExecEnv = oldExecEnv

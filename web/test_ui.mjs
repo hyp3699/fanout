@@ -4319,6 +4319,37 @@ async function run(name, want, fn){
     '偷自己区有更新伪装站按钮');
   assert(fs.readFileSync('web/admin.js', 'utf8').includes("postJSON('/api/selfsteal/update'"),
     '更新伪装站按钮调更新接口');
+  // v1.7.44：进程在跑但站点打不开显示异常（不报运行中），并提示
+  // 点更新伪装站修复；更新按钮在开启状态下无条件可见。
+  ctx.renderSelfSteal({
+    enabled: true, domain: 'cesu.example.com', service: 'speedtest', nginx_port: 8443,
+    mode: 'sni', stream_installed: true, reachable: false,
+    health_error: '伪装站经 nginx 打不开',
+    cert_domains: ['cesu.example.com'],
+    services: [
+      {id: 'speedtest', label: '测速站', installed: true, active: true},
+      {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
+      {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
+    ],
+  });
+  const badHTML = el('#nSelfStealBox').innerHTML;
+  assert(badHTML.includes('异常：打不开') && !badHTML.includes('>运行中<'),
+    '打不开时显示异常不报运行中');
+  assert(badHTML.includes('点「更新伪装站」自动修复')
+    && badHTML.includes('data-ssact="update"'),
+    '异常时提示更新修复且更新按钮可见');
+  ctx.renderSelfSteal({
+    enabled: true, domain: 'cesu.example.com', service: 'speedtest', nginx_port: 8443,
+    reachable: true, cert_domains: ['cesu.example.com'],
+    services: [
+      {id: 'speedtest', label: '测速站', installed: true, active: true},
+      {id: 'filebrowser', label: 'File Browser 网盘', installed: false, active: false},
+      {id: 'cloudreve', label: 'Cloudreve 云盘', installed: false, active: false},
+    ],
+  });
+  assert(el('#nSelfStealBox').innerHTML.includes('>运行中<')
+    && el('#nSelfStealBox').innerHTML.includes('data-ssact="update"'),
+    '可达时显示运行中且更新按钮可见');
   // SNI 分流模式：明示共用方式、后端端口与来源 IP 代价。
   ctx.renderSelfSteal({
     enabled: true, domain: 'drive.example.com', service: 'speedtest', nginx_port: 8443,

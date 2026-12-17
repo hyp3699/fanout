@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,6 +169,74 @@ func pickSelfStealPort(preferred, already int) (int, error) {
 		return preferred, nil
 	}
 	return pickFreePort("tcp")
+}
+
+// selfStealVerifySite 伪装站自检（单测可替换）：服务回环端口应答 +
+// nginx 伪装站回环 HTTPS 真能反代到服务（状态码 <500）。开启/更新/
+// 启动自愈/状态显示都走它，绝不只看进程在不在就报「运行中」。
+var selfStealVerifySite = verifySelfStealSite
+
+func verifySelfStealSite(st selfStealState, budget time.Duration) error {
+	port := st.servicePort()
+	if port <= 0 {
+		return fmt.Errorf("伪装站服务端口没记上（%s）", st.Service)
+	}
+	if st.NginxPort <= 0 {
+		return fmt.Errorf("伪装站 nginx 回环端口没记上")
+	}
+	half := budget / 2
+	if half < time.Second {
+		half = time.Second
+	}
+	if err := waitLoopbackHTTP(port, half); err != nil {
+		return fmt.Errorf("伪装站服务（127.0.0.1:%d）不应答: %w", port, err)
+	}
+	// 经 nginx 伪装站站点回环 HTTPS 请求：SNI/Host 用自己域名，
+	// 证书是域名证书（可能 Origin CA/自签），只验链路通不验链。
+	tr := &http.Transport{TLSClientConfig: &tls.Config{
+		InsecureSkipVerify: true, //nolint:gosec // 回环自检，只验 nginx→服务链路
+		ServerName:         st.Domain,
+	}}
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+	deadline := time.Now().Add(half)
+	var lastErr error
+	for {
+		req, err := http.NewRequest(http.MethodGet,
+			fmt.Sprintf("https://127.0.0.1:%d/", st.NginxPort), nil)
+		if err != nil {
+			return err
+		}
+		req.Host = st.Domain
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			if resp.StatusCode < 500 {
+				return nil
+			}
+			lastErr = fmt.Errorf("nginx 伪装站返回 %d（上游服务没接上）", resp.StatusCode)
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("伪装站经 nginx（127.0.0.1:%d）打不开: %w", st.NginxPort, lastErr)
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+}
+
+// selfStealDesiredPort 更新/自愈时重走 enable 用的对外端口：装了分流
+// 就是 443；直连用现有偷自己节点的端口，别把非 443 节点误当 443。
+func selfStealDesiredPort(st selfStealState) int {
+	if !st.StreamInstalled {
+		if nodes := scanSelfStealNodes(); len(nodes) > 0 && nodes[0].Port > 0 {
+			return nodes[0].Port
+		}
+	}
+	return 443
 }
 
 // ---- 启用 / 切换 / 关闭 ----
@@ -335,6 +404,13 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 	tx, err := applyNginxChanges(changes)
 	if err != nil {
 		return st, fmt.Errorf("伪装站 nginx 配置没生效（已回滚）: %w", err)
+	}
+	// 自检兜底：新配置下伪装站必须真能打开（服务应答 + nginx 反代
+	// 通），不过就回滚 nginx 到改前，绝不把站点改到打不开还报成功。
+	// 旧服务此时还没停，回滚后旧伪装站保持原样。
+	if err := selfStealVerifySite(st, 16*time.Second); err != nil {
+		_ = tx.rollback()
+		return st, fmt.Errorf("伪装站自检没过（nginx 配置已回滚）: %w", err)
 	}
 
 	// 切走的旧服务停掉省资源（文件保留）；测速监听同理。
@@ -530,18 +606,17 @@ func updateSelfSteal() (string, error) {
 			parts = append(parts, label+"已是最新版 "+ver)
 		}
 	case selfStealSpeedtest:
-		stopSpeedtestServer() // enable 里重新拉起，端点与页面随面板版本刷新
+		// 不要先停测速监听再走 enable：enable 任一步失败（DNS 校验/
+		// 证书/443 分类/nginx 事务）监听就一直停着，站点 502 打不开
+		// 还没人恢复。端点与页面是面板内嵌的，面板更新重启时已刷新；
+		// enable 里 startSpeedtestServer 会把没在跑的监听拉起来。
 		parts = append(parts, "测速站已刷新")
 	}
-	// 对外端口：装了分流就是 443；直连用现有偷自己节点的端口，
-	// 别把非 443 节点误当 443 去装分流。
-	desiredPort := 443
-	if !st.StreamInstalled {
-		if nodes := scanSelfStealNodes(); len(nodes) > 0 && nodes[0].Port > 0 {
-			desiredPort = nodes[0].Port
+	if _, err := enableSelfStealForPort(st.Domain, st.Service, selfStealDesiredPort(st)); err != nil {
+		// 更新失败也要保证站点还能打开：测速监听若没在跑就拉回来。
+		if st.Service == selfStealSpeedtest && st.SpeedPort > 0 && !speedtestRunning() {
+			_ = startSpeedtestServer(st.SpeedPort)
 		}
-	}
-	if _, err := enableSelfStealForPort(st.Domain, st.Service, desiredPort); err != nil {
 		return "", fmt.Errorf("更新伪装站失败（nginx 配置已回滚）: %w", err)
 	}
 	parts = append(parts, "nginx 伪装站配置已重写")
@@ -1457,16 +1532,36 @@ func speedtestRunning() bool {
 	return speedSrv != nil
 }
 
-// ensureSelfStealRuntime 面板启动时把测速监听接回来（网盘是 systemd
-// 单元自己会起来；nginx 站点文件也在盘上）。
+// ensureSelfStealRuntime 面板启动时把伪装站接回来并自检自愈：测速
+// 监听是面板进程自己起的先拉起（网盘是 systemd 单元）；然后回环探测
+// 伪装站真能打开，打不开就重走一遍 enable（重写 nginx 站点/分流
+// 配置、拉起服务、自检），修不好只记日志，不要求用户删节点重建。
 func ensureSelfStealRuntime() {
 	migrateSelfStealStreamConf()
 	st := loadSelfStealState()
-	if st.Enabled && st.Service == selfStealSpeedtest && st.SpeedPort > 0 {
+	if !st.Enabled {
+		return
+	}
+	if st.Service == selfStealSpeedtest && st.SpeedPort > 0 {
 		if err := startSpeedtestServer(st.SpeedPort); err != nil {
 			log.Printf("偷自己测速站监听失败: %v", err)
 		}
 	}
+	if err := selfStealVerifySite(st, 6*time.Second); err == nil {
+		return
+	} else {
+		log.Printf("偷自己伪装站自检没过（%v），尝试自动修复", err)
+	}
+	// 修复前再确认状态没被用户刚关掉/切换，别把关掉的站又开回来。
+	cur := loadSelfStealState()
+	if !cur.Enabled || cur.Domain != st.Domain || cur.Service != st.Service {
+		return
+	}
+	if _, err := enableSelfStealForPort(cur.Domain, cur.Service, selfStealDesiredPort(cur)); err != nil {
+		log.Printf("偷自己伪装站自动修复失败: %v", err)
+		return
+	}
+	log.Printf("偷自己伪装站已自动修复（%s / %s）", cur.Domain, selfStealServiceLabel(cur.Service))
 }
 
 const speedtestPage = `<!DOCTYPE html>
@@ -1709,8 +1804,19 @@ func selfStealStatus() map[string]any {
 			Installed: st.CR.Installed, Active: selfStealUnitActive(selfStealCRUnit),
 			Version: st.CR.Version, Admin: st.CR.Admin, Password: st.CR.Password},
 	}
+	// 真实可达性：回环探测服务 + nginx 反代链路，打不开就如实报
+	// 异常，不要只看进程在不在就显示「运行中」。
+	reachable, healthErr := false, ""
+	if st.Enabled {
+		if err := selfStealVerifySite(st, 3*time.Second); err != nil {
+			healthErr = err.Error()
+		} else {
+			reachable = true
+		}
+	}
 	return map[string]any{
 		"enabled": st.Enabled, "domain": st.Domain, "service": st.Service,
+		"reachable": reachable, "health_error": healthErr,
 		"nginx_port": st.NginxPort, "services": services,
 		"cert_domains":     selfStealCertDomains(),
 		"mode":             st.Mode,
