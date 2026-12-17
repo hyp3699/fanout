@@ -414,7 +414,10 @@ button.wide{width:100%;justify-content:center;padding:9px}
 }
 @media (max-width:360px){.card .wrow button{font-size:10px;padding:4px 1px}}
 /* 手机弹窗修复：锁住底层页面防滚动穿透（地址栏收起导致弹窗被顶出屏幕/横向错位）、弹窗高度跟随 fixed 容器而非 100dvh、首个分区不画分隔线 */
-html,body{max-width:100%;overflow-x:clip}
+html{max-width:100%;overflow-x:hidden}
+body{max-width:100%;overflow-x:clip}
+/* 手机上整页只许上下滑：横向拖动不再带着整个面板左右晃（可横滑的标签栏等滚动容器自己不受影响） */
+body{touch-action:pan-y pinch-zoom}
 html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body{overflow:hidden;overscroll-behavior:none}
 .sheet .body{overscroll-behavior:contain}
 .sheet .head,.sheet .foot{flex:none}
@@ -438,5 +441,5 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 @media (max-width:640px){
   .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
   .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox) .sheet .foot{
-    position:relative;padding-top:12px;padding-bottom:calc(14px + 7svh + env(safe-area-inset-bottom))}
+    position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }
