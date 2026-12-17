@@ -434,6 +434,123 @@ func disableSelfSteal() (selfStealState, error) {
 	return st, nil
 }
 
+// selfStealWaitHTTP 更新网盘二进制后等服务应答，单测可替换。
+var selfStealWaitHTTP = waitLoopbackHTTP
+
+// updateDriveBinary 把网盘二进制更新到官方最新版：已是最新不下载；
+// 更新前备份旧二进制，装完重启单元等应答，起不来就恢复旧版再拉起。
+// 网盘文件、账号、管理员密码都不碰。返回（新版本，是否真更新了）。
+func updateDriveBinary(repo, member, bin, unit string, port int, curVer string, matchParts ...string) (string, bool, error) {
+	rel, err := fetchRepoLatestRelease(repo)
+	if err != nil {
+		return curVer, false, fmt.Errorf("查 %s 最新版失败: %w", repo, err)
+	}
+	latest := strings.TrimSpace(rel.TagName)
+	if latest != "" && latest == curVer && pathExists(bin) {
+		return curVer, false, nil
+	}
+	bak := bin + ".bak"
+	hadOld := pathExists(bin)
+	if hadOld {
+		blob, err := os.ReadFile(bin)
+		if err != nil {
+			return curVer, false, err
+		}
+		if err := writeFileAtomic(bak, blob, 0755); err != nil {
+			return curVer, false, fmt.Errorf("备份旧版失败: %w", err)
+		}
+	}
+	ver, err := installDriveBinaryRel(rel, repo, member, bin, matchParts...)
+	if err != nil {
+		return curVer, false, err // 下载/校验失败时旧二进制原样未动
+	}
+	restore := func(cause error) (string, bool, error) {
+		if hadOld {
+			_ = os.Rename(bak, bin)
+			_ = selfStealUnitAction(unit, "restart")
+		}
+		return curVer, false, cause
+	}
+	if err := selfStealUnitAction(unit, "restart"); err != nil {
+		return restore(fmt.Errorf("新版重启失败，已恢复旧版: %w", err))
+	}
+	if err := selfStealWaitHTTP(port, 30*time.Second); err != nil {
+		return restore(fmt.Errorf("新版起不来，已恢复旧版: %w", err))
+	}
+	_ = os.Remove(bak)
+	return ver, true, nil
+}
+
+// updateSelfSteal 「更新伪装站」：把当前伪装站刷到面板当前版本的
+// 最新形态——网盘二进制查最新版更新（失败保留旧版并在摘要里说明，
+// 不挡其余更新）、测速站重启监听、nginx 伪装站站点与 SNI 分流
+// 配置按当前逻辑重写校验（走 enable 的事务备份+回滚）。网盘文件、
+// 账号、管理员密码保留。返回给界面看的更新摘要。
+func updateSelfSteal() (string, error) {
+	st := loadSelfStealState()
+	if !st.Enabled {
+		return "", fmt.Errorf("伪装站还没开启，先建偷自己节点开启")
+	}
+	var parts []string
+	switch st.Service {
+	case selfStealFileBrowser, selfStealCloudreve:
+		arch, err := selfStealArch()
+		if err != nil {
+			return "", err
+		}
+		var repo, member, bin, unit, curVer string
+		var port int
+		var matchParts []string
+		if st.Service == selfStealFileBrowser {
+			repo, member, unit, curVer, port = "filebrowser/filebrowser", "filebrowser", selfStealFBUnit, st.FB.Version, st.FB.Port
+			bin, _, _, _ = fbPaths()
+			matchParts = []string{"linux", arch, "filebrowser"}
+		} else {
+			repo, member, unit, curVer, port = "cloudreve/cloudreve", "cloudreve", selfStealCRUnit, st.CR.Version, st.CR.Port
+			bin, _, _, _ = crPaths()
+			matchParts = []string{"cloudreve", "linux", arch}
+		}
+		ver, updated, err := updateDriveBinary(repo, member, bin, unit, port, curVer, matchParts...)
+		label := selfStealServiceLabel(st.Service)
+		switch {
+		case err != nil:
+			parts = append(parts, label+"更新失败已保留旧版（"+err.Error()+"）")
+		case updated:
+			parts = append(parts, label+"已更新到 "+ver)
+			selfStealMu.Lock()
+			cur := loadSelfStealState()
+			if st.Service == selfStealFileBrowser {
+				cur.FB.Version = ver
+			} else {
+				cur.CR.Version = ver
+			}
+			_ = saveSelfStealState(cur)
+			selfStealMu.Unlock()
+		default:
+			parts = append(parts, label+"已是最新版 "+ver)
+		}
+	case selfStealSpeedtest:
+		stopSpeedtestServer() // enable 里重新拉起，端点与页面随面板版本刷新
+		parts = append(parts, "测速站已刷新")
+	}
+	// 对外端口：装了分流就是 443；直连用现有偷自己节点的端口，
+	// 别把非 443 节点误当 443 去装分流。
+	desiredPort := 443
+	if !st.StreamInstalled {
+		if nodes := scanSelfStealNodes(); len(nodes) > 0 && nodes[0].Port > 0 {
+			desiredPort = nodes[0].Port
+		}
+	}
+	if _, err := enableSelfStealForPort(st.Domain, st.Service, desiredPort); err != nil {
+		return "", fmt.Errorf("更新伪装站失败（nginx 配置已回滚）: %w", err)
+	}
+	parts = append(parts, "nginx 伪装站配置已重写")
+	if st.StreamInstalled {
+		parts = append(parts, "SNI 分流配置已重写校验")
+	}
+	return strings.Join(parts, "；"), nil
+}
+
 // removeSelfStealStreamIfNoNodes 删掉最后一个偷自己节点后撤分流、
 // 恢复原 443 站点（伪装站本身保持开启，之后建节点再按占用情况决定）。
 func removeSelfStealStreamIfNoNodes() error {
@@ -506,9 +623,17 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
+        # Expect: 100-continue 转给上游会让上传挂死（实测 1MB 上传
+        # 15 秒无响应），在 nginx 这一层吃掉。
+        proxy_set_header Expect "";
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_request_buffering off;
+        # 响应不缓冲：测速下载攒包会失真/溢临时文件，网盘大文件
+        # 下载同理流式直通。gzip 关掉防测速数据被压缩测出假速度。
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
     }
 }
 `, selfStealServiceLabel(st.Service), st.Domain, st.NginxPort, listenH2, h2On, st.Domain,
@@ -715,6 +840,10 @@ func installDriveBinary(repo, member, dst string, matchParts ...string) (string,
 	if err != nil {
 		return "", fmt.Errorf("查 %s 最新版失败: %w", repo, err)
 	}
+	return installDriveBinaryRel(rel, repo, member, dst, matchParts...)
+}
+
+func installDriveBinaryRel(rel *releaseInfo, repo, member, dst string, matchParts ...string) (string, error) {
 	asset, ok := pickReleaseAsset(rel, matchParts...)
 	if !ok {
 		return "", fmt.Errorf("%s 最新版里找不到适配本机的包（%s）", repo, strings.Join(matchParts, " "))
@@ -1151,13 +1280,15 @@ func setCloudrevePassword(st *selfStealState, password string) error {
 // ---- 测速站（面板原生，LibreSpeed 式端点） ----
 //
 // 不下第三方二进制：fanout 进程自己在回环端口起一个小 HTTP 服务，
-// nginx 反代。下载/上传端点天然大流量；限流：单 IP 并发 ≤4、
-// 全局并发 ≤32、单请求 ≤200MB，防被刷流量。
+// nginx 反代。下载/上传端点天然大流量；限流防被刷流量。注意链路
+// 经 Reality 转发，端点看到的来源恒为回环，所有访客共用一个并发
+// 桶，单 IP 上限要给足（一次测速 4 路下载/3 路上传并发），否则
+// 正常测速会被自己限流打成 429。单请求 ≤200MB 不变。
 
 const (
 	speedMaxBytes   = 200 << 20
-	speedPerIPConc  = 4
-	speedGlobalConc = 32
+	speedPerIPConc  = 16
+	speedGlobalConc = 64
 	speedChunk      = 64 << 10
 )
 
@@ -1193,13 +1324,24 @@ func speedRelease(ip string) {
 	}
 }
 
+// speedClientIP 取访客 IP：只采信本机 nginx 传的 X-Forwarded-For /
+// X-Real-IP（来源是回环才认），非本机来源伪造头不采信、按连接
+// 地址算。注意偷自己链路经 Reality 转发，nginx 看到的来源恒为
+// 127.0.0.1，真实访客 IP 在 Reality 那一跳就丢了（sing-box 1.6
+// 起移除了入站 PROXY protocol，传不过来），所以这里通常拿到回环；
+// 测速页拿不到真实 IP 时再走页面端查询兜底，绝不显示 127.0.0.1。
 func speedClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		for _, h := range []string{"X-Forwarded-For", "X-Real-IP"} {
+			v := strings.TrimSpace(strings.Split(r.Header.Get(h), ",")[0])
+			if v != "" && net.ParseIP(v) != nil {
+				return v
+			}
+		}
 	}
 	return host
 }
@@ -1217,6 +1359,12 @@ func speedtestMux() http.Handler {
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, "pong")
+	})
+	mux.HandleFunc("/ip", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		blob, _ := json.Marshal(map[string]string{"ip": speedClientIP(r)})
+		_, _ = w.Write(blob)
 	})
 	mux.HandleFunc("/download", func(w http.ResponseWriter, r *http.Request) {
 		ip := speedClientIP(r)
@@ -1325,44 +1473,215 @@ const speedtestPage = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>网络测速</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f1419;color:#e6edf3;margin:0;padding:24px}
-.card{max-width:560px;margin:40px auto;background:#161c24;border:1px solid #26303c;border-radius:12px;padding:28px}
-h1{font-size:20px;margin:0 0 4px}.sub{color:#8b98a5;font-size:13px;margin-bottom:20px}
-.big{font-size:44px;font-weight:700}.unit{font-size:15px;color:#8b98a5}
-.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin:18px 0}
-.cell{background:#0f1419;border:1px solid #26303c;border-radius:8px;padding:12px}
-.cell .k{color:#8b98a5;font-size:12px}.cell .v{font-size:20px;font-weight:600;margin-top:4px}
-button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:12px 28px;font-size:16px;cursor:pointer}
-button:disabled{opacity:.5}</style></head><body>
-<div class="card"><h1>网络测速</h1><div class="sub">下载 / 上传 / 延迟测试</div>
-<div class="big"><span id="main">—</span> <span class="unit">Mbps</span></div>
-<div class="grid">
-<div class="cell"><div class="k">下载</div><div class="v" id="dl">—</div></div>
-<div class="cell"><div class="k">上传</div><div class="v" id="ul">—</div></div>
-<div class="cell"><div class="k">延迟</div><div class="v" id="ping">—</div></div>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#0b0f14;color:#e6edf3;margin:0;padding:20px 14px 40px}
+.card{max-width:620px;margin:26px auto;background:#121922;border:1px solid #223041;border-radius:16px;padding:30px 26px 26px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45)}
+h1{font-size:22px;margin:0;letter-spacing:2px}
+.sub{color:#8b98a5;font-size:13px;margin:6px 0 4px}
+.gauge{position:relative;width:280px;max-width:80vw;margin:14px auto 0}
+.gauge svg{width:100%;display:block}
+.big{font-size:54px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
+.unit{color:#8b98a5;font-size:15px}
+.phase{color:#58a6ff;font-size:14px;min-height:20px;margin-top:2px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:20px 0 6px}
+.cell{background:#0b0f14;border:1px solid #223041;border-radius:10px;padding:12px 4px}
+.cell .k{color:#8b98a5;font-size:12px}
+.cell .v{font-size:20px;font-weight:600;margin-top:5px;font-variant-numeric:tabular-nums}
+.cell .u{color:#8b98a5;font-size:11px}
+.cell.on{border-color:#1f6feb}
+.ip{color:#8b98a5;font-size:13px;margin:14px 0 2px;min-height:18px;word-break:break-all}
+.ip b{color:#e6edf3;font-weight:600}
+.err{color:#f85149;font-size:13px;min-height:18px;margin-top:6px}
+button{background:#1f6feb;color:#fff;border:0;border-radius:999px;padding:14px 52px;font-size:17px;cursor:pointer;margin-top:14px}
+button:disabled{opacity:.45;cursor:default}
+@media(max-width:480px){.grid{grid-template-columns:1fr 1fr}.big{font-size:44px}}
+</style></head><body>
+<div class="card">
+<h1>网络测速</h1>
+<div class="sub">下载 · 上传 · 延迟 · 抖动</div>
+<div class="gauge">
+<svg viewBox="0 0 200 112">
+<path d="M14 104 A88 88 0 0 1 186 104" fill="none" stroke="#223041" stroke-width="13" stroke-linecap="round"/>
+<path id="arc" d="M14 104 A88 88 0 0 1 186 104" fill="none" stroke="#1f6feb" stroke-width="13" stroke-linecap="round" stroke-dasharray="277" stroke-dashoffset="277"/>
+</svg>
+<div class="big"><span id="main">—</span></div>
+<div class="unit">Mbps</div>
+<div class="phase" id="phase">点击开始测速</div>
 </div>
-<button id="go">开始测速</button></div>
+<div class="grid">
+<div class="cell" id="cPing"><div class="k">延迟</div><div class="v"><span id="ping">—</span> <span class="u">ms</span></div></div>
+<div class="cell" id="cJitter"><div class="k">抖动</div><div class="v"><span id="jitter">—</span> <span class="u">ms</span></div></div>
+<div class="cell" id="cDl"><div class="k">下载</div><div class="v"><span id="dl">—</span> <span class="u">Mbps</span></div></div>
+<div class="cell" id="cUl"><div class="k">上传</div><div class="v"><span id="ul">—</span> <span class="u">Mbps</span></div></div>
+</div>
+<div class="ip" id="ip"></div>
+<div class="err" id="err"></div>
+<button id="go">开始测速</button>
+</div>
 <script>
-const $=id=>document.getElementById(id);
-async function pingTest(){let best=1e9;for(let i=0;i<5;i++){const t=performance.now();
-await fetch('ping?'+Math.random(),{cache:'no-store'});best=Math.min(best,performance.now()-t);}
-return best;}
-async function dlTest(){const t=performance.now();let got=0;
-const r=await fetch('download?bytes='+(100<<20)+'&'+Math.random(),{cache:'no-store'});
-const rd=r.body.getReader();while(true){const{done,value}=await rd.read();if(done)break;
-got+=value.length;const s=(performance.now()-t)/1000;
-$('main').textContent=(got*8/s/1e6).toFixed(1);
-if(s>10){rd.cancel();break;}}
-return got*8/((performance.now()-t)/1000)/1e6;}
-async function ulTest(){const data=new Uint8Array(20<<20);const t=performance.now();
-await fetch('upload',{method:'POST',body:data,cache:'no-store'});
-return data.length*8/((performance.now()-t)/1000)/1e6;}
-$('go').onclick=async()=>{$('go').disabled=true;$('go').textContent='测速中…';
-try{const p=await pingTest();$('ping').textContent=p.toFixed(0)+' ms';
-const d=await dlTest();$('dl').textContent=d.toFixed(1);$('main').textContent=d.toFixed(1);
-const u=await ulTest();$('ul').textContent=u.toFixed(1);}
-catch(e){$('main').textContent='失败';}
-$('go').disabled=false;$('go').textContent='再测一次';};
+var $=function(id){return document.getElementById(id)};
+function fmt(v){return v>=100?v.toFixed(0):v.toFixed(1)}
+function setMain(v){$('main').textContent=fmt(v);
+  var f=Math.min(1,Math.log10(1+v)/3);
+  $('arc').style.strokeDashoffset=String(277*(1-f));}
+function setPhase(t){$('phase').textContent=t}
+function setCell(id,on){$(id).className='cell'+(on?' on':'')}
+function isPublicIP(ip){
+  if(!ip||ip.indexOf(':')>=0)return !!ip&&ip!=='::1'&&ip.indexOf('fe80')!==0;
+  var p=ip.split('.').map(Number);
+  if(p.length!==4)return false;
+  if(p[0]===127||p[0]===10||p[0]===0)return false;
+  if(p[0]===192&&p[1]===168)return false;
+  if(p[0]===172&&p[1]>=16&&p[1]<=31)return false;
+  if(p[0]===169&&p[1]===254)return false;
+  return true;}
+function fetchJSON(url,ms){
+  var ctl=('AbortController' in window)?new AbortController():null;
+  var timer=ctl?setTimeout(function(){ctl.abort()},ms):0;
+  return fetch(url,{cache:'no-store',signal:ctl?ctl.signal:undefined})
+    .then(function(r){if(timer)clearTimeout(timer);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()});}
+function showIP(){
+  // 先问本站端点（链路里能拿到真实 IP 时用它）；拿到回环/内网
+  // 说明真实 IP 在转发链路里丢了，改由浏览器直接查询出口 IP，
+  // 地区/运营商拿得到就带上，拿不到只显 IP，都失败就不显示。
+  fetchJSON('ip',3000).then(function(d){
+    if(d&&isPublicIP(d.ip)){$('ip').innerHTML='你的 IP <b>'+d.ip+'</b>';return null;}
+    throw new Error('no ip');
+  }).catch(function(){
+    return fetchJSON('https://ipapi.co/json/',3500).then(function(d){
+      if(!d||!isPublicIP(d.ip))throw new Error('no ip');
+      var extra=[d.city,d.region,d.country_name,d.org].filter(Boolean).join(' · ');
+      $('ip').innerHTML='你的 IP <b>'+d.ip+'</b>'+(extra?' · '+extra:'');
+    }).catch(function(){
+      return fetchJSON('https://api.ipify.org?format=json',3500).then(function(d){
+        if(d&&isPublicIP(d.ip))$('ip').innerHTML='你的 IP <b>'+d.ip+'</b>';
+      }).catch(function(){});
+    });
+  });}
+function pingTest(){
+  var samples=[];
+  function one(i){
+    if(i>=10)return Promise.resolve();
+    var t=performance.now();
+    return fetch('ping?'+Math.random(),{cache:'no-store'}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.text();
+    }).then(function(){
+      samples.push(performance.now()-t);
+      return one(i+1);
+    });}
+  return one(0).then(function(){
+    samples.sort(function(a,b){return a-b});
+    var med=samples[Math.floor(samples.length/2)];
+    var jit=0;
+    for(var i=1;i<samples.length;i++)jit+=Math.abs(samples[i]-samples[i-1]);
+    jit=samples.length>1?jit/(samples.length-1):0;
+    return {ping:med,jitter:jit};});}
+function dlTest(){
+  var DUR=8000,GRACE=1000,STREAMS=4,CHUNK=25<<20;
+  var start=performance.now(),counted=0,failed=null;
+  var ctl=('AbortController' in window)?new AbortController():null;
+  var timer=setInterval(function(){
+    var el=performance.now()-start-GRACE;
+    if(el>200)setMain(counted*8/(el/1000)/1e6);
+  },200);
+  function stream(){
+    if(performance.now()-start>=DUR)return Promise.resolve();
+    return fetch('download?bytes='+CHUNK+'&'+Math.random(),
+      {cache:'no-store',signal:ctl?ctl.signal:undefined}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      if(!r.body||!r.body.getReader){
+        return r.arrayBuffer().then(function(buf){
+          if(performance.now()-start>GRACE)counted+=buf.byteLength;
+          return stream();});
+      }
+      var rd=r.body.getReader();
+      function read(){
+        return rd.read().then(function(res){
+          if(res.done)return stream();
+          if(performance.now()-start>GRACE)counted+=res.value.length;
+          if(performance.now()-start>=DUR){try{rd.cancel()}catch(e){}return null;}
+          return read();});}
+      return read();
+    }).catch(function(e){
+      if(performance.now()-start<DUR&&!failed)failed=e;
+    });}
+  var jobs=[];
+  for(var i=0;i<STREAMS;i++)jobs.push(stream());
+  return Promise.all(jobs).then(function(){
+    clearInterval(timer);
+    if(failed&&counted===0)throw failed;
+    var el=(performance.now()-start-GRACE)/1000;
+    if(el<=0)el=DUR/1000;
+    return counted*8/el/1e6;});}
+function ulTest(){
+  var DUR=8000,GRACE=1000,STREAMS=3,SIZE=4<<20;
+  var data=new Uint8Array(SIZE);
+  for(var i=0;i<SIZE;i+=4096)data[i]=i>>12;
+  var start=performance.now(),counted=0,failed=null;
+  var timer=setInterval(function(){
+    var el=performance.now()-start-GRACE;
+    if(el>200)setMain(counted*8/(el/1000)/1e6);
+  },200);
+  function stream(){
+    return new Promise(function(resolve){
+      function round(){
+        if(performance.now()-start>=DUR)return resolve();
+        var xhr=new XMLHttpRequest(),last=0;
+        xhr.open('POST','upload?'+Math.random(),true);
+        xhr.timeout=Math.max(1000,DUR-(performance.now()-start)+3000);
+        xhr.upload.onprogress=function(e){
+          if(performance.now()-start>GRACE)counted+=e.loaded-last;
+          last=e.loaded;};
+        xhr.onload=function(){
+          if(xhr.status!==200&&!failed)failed=new Error('HTTP '+xhr.status);
+          round();};
+        xhr.onerror=function(){if(!failed)failed=new Error('网络错误');resolve();};
+        xhr.ontimeout=function(){resolve();};
+        xhr.send(data);
+        setTimeout(function(){try{xhr.abort()}catch(e){}resolve();},
+          Math.max(0,DUR-(performance.now()-start))+500);
+      }
+      round();
+    });}
+  var jobs=[];
+  for(var i=0;i<STREAMS;i++)jobs.push(stream());
+  return Promise.all(jobs).then(function(){
+    clearInterval(timer);
+    if(failed&&counted===0)throw failed;
+    var el=(performance.now()-start-GRACE)/1000;
+    if(el<=0)el=DUR/1000;
+    return counted*8/el/1e6;});}
+$('go').onclick=function(){
+  var btn=$('go');btn.disabled=true;btn.textContent='测速中…';
+  $('err').textContent='';
+  ['ping','jitter','dl','ul'].forEach(function(id){$(id).textContent='—'});
+  setMain(0);
+  var errs=[];
+  setPhase('测延迟…');setCell('cPing',true);setCell('cJitter',true);
+  pingTest().then(function(p){
+    $('ping').textContent=p.ping.toFixed(0);
+    $('jitter').textContent=p.jitter.toFixed(0);
+  }).catch(function(e){errs.push('延迟测速失败：'+e.message)}).then(function(){
+    setCell('cPing',false);setCell('cJitter',false);
+    setPhase('测下载…');setCell('cDl',true);
+    return dlTest().then(function(d){
+      $('dl').textContent=fmt(d);setMain(d);
+    }).catch(function(e){errs.push('下载测速失败：'+e.message)});
+  }).then(function(){
+    setCell('cDl',false);
+    setPhase('测上传…');setCell('cUl',true);setMain(0);
+    return ulTest().then(function(u){
+      $('ul').textContent=fmt(u);setMain(u);
+    }).catch(function(e){errs.push('上传测速失败：'+e.message)});
+  }).then(function(){
+    setCell('cUl',false);
+    setPhase(errs.length?'测速完成（有失败项）':'测速完成');
+    if(errs.length)$('err').textContent=errs.join('；');
+    btn.disabled=false;btn.textContent='再测一次';
+  });};
+showIP();
 </script></body></html>
 `
 
@@ -1443,6 +1762,24 @@ func handleSelfStealEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.ok(selfStealStatus())
+}
+
+// handleSelfStealUpdate 「更新伪装站」按钮：刷到面板当前版本的
+// 最新形态，摘要里说清更新了什么。
+func handleSelfStealUpdate(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	summary, err := updateSelfSteal()
+	recordOp("更新偷自己伪装站", summary, err)
+	if err != nil {
+		c.fail(http.StatusOK, "%s", err.Error())
+		return
+	}
+	out := selfStealStatus()
+	out["message"] = summary
+	c.ok(out)
 }
 
 func handleSelfStealDisable(w http.ResponseWriter, r *http.Request) {

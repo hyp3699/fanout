@@ -205,6 +205,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/selfsteal", handleSelfSteal)
 	mux.HandleFunc("/api/selfsteal/enable", handleSelfStealEnable)
 	mux.HandleFunc("/api/selfsteal/disable", handleSelfStealDisable)
+	mux.HandleFunc("/api/selfsteal/update", handleSelfStealUpdate)
 	mux.HandleFunc("/api/selfsteal/service", handleSelfStealService)
 	mux.HandleFunc("/api/selfsteal/password", handleSelfStealPassword)
 	mux.HandleFunc("/api/selfsteal/log", handleSelfStealLog)

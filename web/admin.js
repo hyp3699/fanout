@@ -3777,7 +3777,8 @@ function renderSelfSteal(d){
     + '<div class="rowbtn" style="flex-wrap:wrap">'
     + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换' : '开启') + '</button>';
   if(d.enabled){
-    html += '<button data-ssact="restart">重启服务</button>'
+    html += '<button data-ssact="update">更新伪装站</button>'
+      + '<button data-ssact="restart">重启服务</button>'
       + '<button data-ssact="stop">停止服务</button>'
       + '<button data-ssact="start">启动服务</button>'
       + '<button data-ssact="log">日志</button>';
@@ -3799,6 +3800,13 @@ document.addEventListener('click', async e => {
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/enable', {domain, service}));
     if(d.error) return toast(d.error, true);
     toast('伪装站已开启');
+    renderSelfSteal(d);
+    return;
+  }
+  if(act === 'update'){
+    const d = await withBusy(btn, () => postJSON('/api/selfsteal/update', {}));
+    if(d.error) return toast(d.error, true);
+    toast(d.message || '伪装站已更新');
     renderSelfSteal(d);
     return;
   }

@@ -4314,6 +4314,11 @@ async function run(name, want, fn){
   assert(ssHTML.includes('data-ssact="enable"') && ssHTML.includes('data-ssact="disable"')
     && ssHTML.includes('data-ssact="password"') && ssHTML.includes('data-ssact="log"'),
     '偷自己区有切换/关闭/改密码/日志按钮');
+  // v1.7.43：伪装站后面有「更新伪装站」按钮，走更新接口。
+  assert(ssHTML.includes('data-ssact="update"') && ssHTML.includes('更新伪装站'),
+    '偷自己区有更新伪装站按钮');
+  assert(fs.readFileSync('web/admin.js', 'utf8').includes("postJSON('/api/selfsteal/update'"),
+    '更新伪装站按钮调更新接口');
   // SNI 分流模式：明示共用方式、后端端口与来源 IP 代价。
   ctx.renderSelfSteal({
     enabled: true, domain: 'drive.example.com', service: 'speedtest', nginx_port: 8443,
