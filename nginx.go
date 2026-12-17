@@ -276,6 +276,16 @@ func saveNginxSite(name, content string, userSite bool) error {
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("内容不能为空")
 	}
+	// SNI 分流期间 443 是 nginx stream 的：手写站点的 443 listen 同样
+	// 挪到回环后端端口并带 proxy_protocol，否则 nginx -t 会直接报 443
+	// 被占用，站点存不下去。
+	if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
+		rewritten, _, err := rewrite443SitesInText(content, st.HTTPSPort, name)
+		if err != nil {
+			return err
+		}
+		content = rewritten
+	}
 	return writeNginxVerified(path, []byte(content), false)
 }
 
@@ -396,6 +406,20 @@ func buildProxyConf(spec proxySpec) (string, error) {
 	if spec.TLS && spec.ListenPort != 80 {
 		ssl = " ssl"
 	}
+	// SNI 分流期间 443 由 nginx stream 收，站点的 443 得写在回环后端
+	// 端口上并带 proxy_protocol（真实客户端 IP 在 PROXY 头里），
+	// 否则会和 stream 抢 443。
+	listen4 := strconv.Itoa(spec.ListenPort)
+	listen6 := "[::]:" + strconv.Itoa(spec.ListenPort)
+	proxyLines := ""
+	if spec.TLS && spec.ListenPort == 443 {
+		if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
+			listen4 = "127.0.0.1:" + strconv.Itoa(st.HTTPSPort)
+			listen6 = "[::1]:" + strconv.Itoa(st.HTTPSPort)
+			ssl += " proxy_protocol"
+			proxyLines = strings.TrimSuffix(selfStealSiteProxyDirectives(false, false), "\n") + "\n"
+		}
+	}
 	serverName := domain
 	if isIP {
 		// 用 IP 访问时 Host 头就是 IP，server_name 写 IP 也能匹配；IPv6 要加方括号
@@ -403,8 +427,8 @@ func buildProxyConf(spec proxySpec) (string, error) {
 			serverName = "[" + domain + "]"
 		}
 	}
-	fmt.Fprintf(&b, "server {\n    listen %d%s;\n    listen [::]:%d%s;\n    server_name %s;\n",
-		spec.ListenPort, ssl, spec.ListenPort, ssl, serverName)
+	fmt.Fprintf(&b, "server {\n    listen %s%s;\n    listen %s%s;\n    server_name %s;\n%s",
+		listen4, ssl, listen6, ssl, serverName, proxyLines)
 	if spec.TLS {
 		cert, key := certPathsFor(domain)
 		if !pathExists(cert) || !pathExists(key) {

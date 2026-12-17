@@ -3643,15 +3643,17 @@ function warpCardHTML(n){
 }
 
 // v1.7.36：按钮固定三行网格，任何屏宽都不换行、不重排：
-// 第一行 改 endpoint | 优选 endpoint 或 复制 Throne 链接 | 复制 JSON，
+// 第一行 改 endpoint | 优选 endpoint 或 复制 Throne 链接 | 复制 JSON（仅 WireGuard），
 // 第二行 重新生成 | 删除，第三行 二维码 | 复制链接。
+// MASQUE 不给「复制 JSON」：sing-box 1.15.0 才支持 masque-client，
+// 面板随包的 1.14.9 不认，导入了也起不来，MASQUE 走 throne://add/。
 function warpActsHTML(n, masque){
   const row = (btns) => '<div class="wrow" style="--n:' + btns.length + '">' + btns.join('') + '</div>';
   const b = (act, text) => '<button type="button" data-wact="' + act + '" title="' + text + '">' + text + '</button>';
   const r1 = [b('endpoint', '改 endpoint')];
   if(masque){ if(n.throne) r1.push(b('throne', '复制 Throne 链接')); }
   else r1.push(b('probe', '优选 endpoint'));
-  if(n.json) r1.push(b('json', '复制 JSON'));
+  if(!masque && n.json) r1.push(b('json', '复制 JSON'));
   const r3 = '<button type="button" class="icon" data-lqr="1" data-qrtitle="'
     + esc(n.name + ' ' + (masque ? 'MASQUE' : 'WireGuard')) + '" title="二维码">' + ICON.qr + '</button>'
     + '<button type="button" class="icon" data-wact="link" title="复制链接">' + ICON.copy + '</button>';
@@ -3773,6 +3775,13 @@ function renderSelfSteal(d){
     html += '<div class="share">伪装站打不开' + (d.health_error ? '：' + esc(d.health_error) : '')
       + '。点「更新伪装站」自动修复，或重启服务。</div>';
   }
+  // SNI 分流模式：明示 443 共用方式（原有站点挪回环 + 透传真实 IP）。
+  if(d.enabled && d.mode === 'sni'){
+    html += '<div class="share">443 共用（SNI 分流）：原有 HTTPS 站点挪到本机回环'
+      + (d.https_port ? ' 127.0.0.1:' + esc(d.https_port) : '') + '（透传真实客户端 IP、重定向不带端口），'
+      + 'Reality 入站经本机中转'
+      + (d.reality_port ? ' 127.0.0.1:' + esc(d.reality_port) : '') + '，对外仍是 443。</div>';
+  }
   if(d.enabled && cur.admin){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
@@ -3806,7 +3815,7 @@ document.addEventListener('click', async e => {
     if(!domain) return toast('先选一个已有域名证书的域名', true);
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/enable', {domain, service}));
     if(d.error) return toast(d.error, true);
-    toast('伪装站已开启');
+    toast(d.mode === 'sni' ? '伪装站已开启：443 与原有站点按 SNI 共用' : '伪装站已开启');
     renderSelfSteal(d);
     return;
   }
@@ -3818,7 +3827,10 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'disable'){
-    if(!(await confirmBox('关闭伪装站？'))) return;
+    const msg = (ssState && ssState.mode === 'sni')
+      ? '关闭伪装站？SNI 分流的偷自己节点（对外 443）会断连：443 还给原有站点，直到重新开启伪装站。'
+      : '关闭伪装站？正在用它握手的偷自己节点会断连。';
+    if(!(await confirmBox(msg))) return;
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));
     if(d.error) return toast(d.error, true);
     toast('伪装站已关闭');

@@ -137,6 +137,11 @@ func makeDriveTarball(t *testing.T, member, content string) []byte {
 // 恢复旧版；网盘文件不动。
 func TestUpdateDriveBinary(t *testing.T) {
 	setupPanel(t)
+	// 重启单元要走 systemctl：容器里没 systemd，假装有，命令交给 setupPanel
+	// 的假执行器。
+	oldHasCmd := hasCmd
+	hasCmd = func(name string) bool { return name == "systemctl" }
+	t.Cleanup(func() { hasCmd = oldHasCmd })
 	tarball := makeDriveTarball(t, "filebrowser", "new-binary-v2")
 	sum := sha256.Sum256(tarball)
 	var srv *httptest.Server

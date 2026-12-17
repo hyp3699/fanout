@@ -28,8 +28,13 @@ func handleSubs(w http.ResponseWriter, r *http.Request) {
 	}
 	var briefs []nodeBrief
 	for _, n := range nodes {
+		// SNI 分流入站只听回环后端，对外端口是 PublicPort（443）。
+		port := n.Port
+		if n.PublicPort > 0 {
+			port = n.PublicPort
+		}
 		briefs = append(briefs, nodeBrief{File: n.File, Tag: n.Tag, Kind: n.Kind,
-			Port: n.Port, Users: len(n.Users)})
+			Port: port, Users: len(n.Users)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"subs": subs, "nodes": briefs, "sub_ready": subSiteReady()})
 }
@@ -246,8 +251,13 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 				if n.Kind == "hysteria2" || n.Kind == "tuic" {
 					proto = "udp"
 				}
-				err = allowPort(n.Port, proto)
-				recordOp("放行端口", fmt.Sprintf("%d/%s", n.Port, proto), err)
+				// 放行对外端口：SNI 分流入站只听回环，放行 443 而不是后端端口。
+				fwPort := n.Port
+				if n.PublicPort > 0 {
+					fwPort = n.PublicPort
+				}
+				err = allowPort(fwPort, proto)
+				recordOp("放行端口", fmt.Sprintf("%d/%s", fwPort, proto), err)
 				if err != nil {
 					c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 					return

@@ -4219,7 +4219,9 @@ async function run(name, want, fn){
   assert(warpHTML.includes('wg://162.159.192.6:2408') && warpHTML.includes('masque://'), 'WARP 卡片显示两种链接');
   assert(warpHTML.includes('WARP+') && warpHTML.includes('免费版'), 'WARP 卡片显示账号类型');
   assert((warpHTML.match(/>优选 endpoint</g) || []).length === 1, '优选 endpoint 只给 WireGuard 版');
-  assert((warpHTML.match(/>复制 JSON</g) || []).length === 2, 'WireGuard / MASQUE 都有复制 JSON（sing-box endpoint 片段）');
+  // v1.7.45：MASQUE 不给「复制 JSON」——sing-box 1.15.0 才支持 masque-client，
+  // 面板随包的 1.14.9 不认，导入了起不来（后端也不会给 masque 填 json）。
+  assert((warpHTML.match(/>复制 JSON</g) || []).length === 1, '只有 WireGuard 有复制 JSON，MASQUE 隐藏');
   // v1.7.35：MASQUE 保留 masque:// 主链接，另给 Throne 可导入的 throne://add/ 复制按钮
   assert((warpHTML.match(/>复制 Throne 链接</g) || []).length === 1 &&
     warpHTML.includes('data-wact="throne"') &&
@@ -4239,8 +4241,8 @@ async function run(name, want, fn){
       return r.includes('style="--n:' + n + '"');
     });
     const wg = rowsOf(cardHTML[0]), mq = rowsOf(cardHTML[1]);
-    assert(JSON.stringify(mq) === JSON.stringify([['endpoint', 'throne', 'json'], ['regen', 'delete'], ['qr', 'link']]),
-      'MASQUE 卡片三行：改 endpoint|复制 Throne|复制 JSON / 重新生成|删除 / 二维码|复制 ' + JSON.stringify(mq));
+    assert(JSON.stringify(mq) === JSON.stringify([['endpoint', 'throne'], ['regen', 'delete'], ['qr', 'link']]),
+      'MASQUE 卡片三行：改 endpoint|复制 Throne / 重新生成|删除 / 二维码|复制（无复制 JSON） ' + JSON.stringify(mq));
     assert(JSON.stringify(wg) === JSON.stringify([['endpoint', 'probe', 'json'], ['regen', 'delete'], ['qr', 'link']]),
       'WireGuard 卡片三行：改 endpoint|优选|复制 JSON / 重新生成|删除 / 二维码|复制 ' + JSON.stringify(wg));
     assert(cardHTML.every(rowN), 'WARP 每行列数等于按钮数（等宽）');
@@ -4255,14 +4257,15 @@ async function run(name, want, fn){
     const realCopy = ctx.copy;
     ctx.copy = (t, l) => { copied.push([t, l]); };
     const card2 = {dataset: {warp: 'w2'}};
-    for(const act of ['throne', 'json', 'link']){
+    for(const act of ['throne', 'link']){
       const fakeBtn = {dataset: {wact: act}, closest: sel => sel === '[data-warp]' ? card2 : null};
       for(const [t, fn] of docListeners) if(t === 'click')
         await fn({target: {closest: sel => sel === '[data-wact]' ? fakeBtn : null}});
     }
     ctx.copy = realCopy;
-    assert(copied.length === 3 && copied[0][0].startsWith('throne://') && copied[1][0].includes('masque-client') &&
-      copied[2][0].startsWith('masque://') && copied[2][1] === '已复制链接', 'WARP 复制 Throne/JSON/链接 内容与提示对 ' + JSON.stringify(copied));
+    assert(copied.length === 2 && copied[0][0].startsWith('throne://') &&
+      copied[1][0].startsWith('masque://') && copied[1][1] === '已复制链接',
+      'WARP 复制 Throne/链接 内容与提示对 ' + JSON.stringify(copied));
   }
   const webGoWarp = fs.readFileSync('web.go', 'utf8');
   assert(!webGoWarp.includes('不经过这台服务器'), 'WARP 区无说明提示行');
@@ -4363,6 +4366,13 @@ async function run(name, want, fn){
   });
   const sniHTML = el('#nSelfStealBox').innerHTML;
   assert(sniHTML.includes('SNI 分流'), '偷自己区标出 SNI 分流模式');
+  // v1.7.45：明示 443 共用细节（原有站点挪回环 + 透传真实 IP、Reality 走中转）。
+  assert(sniHTML.includes('127.0.0.1:18444') && sniHTML.includes('127.0.0.1:18443') &&
+    sniHTML.includes('透传真实客户端 IP') && sniHTML.includes('对外仍是 443'),
+    'SNI 分流提示说清后端端口与真实 IP 透传');
+  // 关闭伪装站要提示 SNI 节点会断连（v1.7.45）。
+  assert(adminJs.includes('SNI 分流的偷自己节点（对外 443）会断连'),
+    '关闭伪装站确认框提示 SNI 节点会断连');
   ctx.renderSelfSteal({enabled: false, domain: '', service: '', nginx_port: 8443,
     cert_domains: [], services: [
       {id: 'speedtest', label: '测速站', installed: true, active: false},

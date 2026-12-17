@@ -81,6 +81,11 @@ func TestSelfStealInboundDoc(t *testing.T) {
 
 // nginx 伪装站配置：只听回环、反代到选中服务、带真证书。
 func TestSelfStealNginxConf(t *testing.T) {
+	// 本机可能没装 nginx，版本探测读不到就按老版本写 listen … http2；
+	// 这里固定成新版本，断言与发行版无关。
+	oldH2 := selfStealNginxHTTP2On
+	selfStealNginxHTTP2On = func() bool { return true }
+	t.Cleanup(func() { selfStealNginxHTTP2On = oldH2 })
 	st := selfStealState{
 		Enabled: true, Domain: "drive.example.com", Service: selfStealCloudreve,
 		NginxPort: 8443,

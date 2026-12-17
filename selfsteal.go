@@ -69,11 +69,15 @@ type selfStealState struct {
 	// 443 共用方式：direct = Reality 直接听 443；sni = nginx stream
 	// 按 SNI 分流（443 被 nginx 占时）。SNI 模式下 Reality 入站只听
 	// 回环 RealityPort、原有 https 站点挪到回环 HTTPSPort，链接仍 443。
-	Mode            string                 `json:"mode,omitempty"`
-	RealityPort     int                    `json:"reality_port,omitempty"`
-	HTTPSPort       int                    `json:"https_port,omitempty"`
-	StreamInstalled bool                   `json:"stream_installed,omitempty"`
-	SNIBackups      []selfStealNginxBackup `json:"sni_backups,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	RealityPort int    `json:"reality_port,omitempty"`
+	HTTPSPort   int    `json:"https_port,omitempty"`
+	// 443 上游一律带 PROXY protocol 头（真实客户端 IP）；Reality 与伪装站
+	// 收不了这个头，各自经这两个本机中转端口剥掉再转。
+	StripNginxPort   int                    `json:"strip_nginx_port,omitempty"`
+	StripRealityPort int                    `json:"strip_reality_port,omitempty"`
+	StreamInstalled  bool                   `json:"stream_installed,omitempty"`
+	SNIBackups       []selfStealNginxBackup `json:"sni_backups,omitempty"`
 }
 
 var selfStealMu sync.Mutex
@@ -283,9 +287,14 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 		st.Mode = selfStealModeSNI
 		parseSelfStealStreamPorts(&st)
 	}
-	// nginx 回环端口：状态里已有且站点在跑就沿用；8443 被别的占了就避让。
+	// nginx 回环端口：关掉再开也优先沿用上次记下的端口，别让老节点/分流
+	// 对不上；8443 被别的占了就避让。
 	if !st.Enabled {
-		p, err := pickSelfStealPort(selfStealDefaultTLS, 0)
+		preferred := selfStealDefaultTLS
+		if st.NginxPort > 0 {
+			preferred = st.NginxPort
+		}
+		p, err := pickSelfStealPort(preferred, 0)
 		if err != nil {
 			return st, err
 		}
@@ -297,6 +306,12 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 	if st.StreamInstalled && st.Domain != "" && domain != st.Domain &&
 		selfStealRoutedNode(st) != nil {
 		return st, fmt.Errorf("SNI 分流正指向 %s 的偷自己节点，换域名会把路由改掉；请先删掉那个节点再换域名", st.Domain)
+	}
+	// 直连模式同理：节点的 SNI 就是旧域名、握手指向这个伪装站，
+	// 换域名后证书/域名对不上，节点直接断连。
+	if !st.StreamInstalled && st.Enabled && st.Domain != "" && domain != st.Domain &&
+		len(scanSelfStealNodes()) > 0 {
+		return st, fmt.Errorf("偷自己节点还在用 %s（SNI 与伪装站证书都是它），换域名会让节点断连；请先删掉这些节点或把它们切回普通 Reality 再换", st.Domain)
 	}
 	st.Domain = domain
 	st.Service = service
@@ -626,8 +641,9 @@ func updateSelfSteal() (string, error) {
 	return strings.Join(parts, "；"), nil
 }
 
-// removeSelfStealStreamIfNoNodes 删掉最后一个偷自己节点后撤分流、
-// 恢复原 443 站点（伪装站本身保持开启，之后建节点再按占用情况决定）。
+// removeSelfStealStreamIfNoNodes 被 SNI 路由的 443 节点没了就撤分流、
+// 恢复原 443 站点（伪装站本身保持开启，直连的非 443 偷自己节点照旧用；
+// 之后建节点再按占用情况决定）。分流还指着活节点时什么都不做。
 func removeSelfStealStreamIfNoNodes() error {
 	selfStealMu.Lock()
 	defer selfStealMu.Unlock()
@@ -640,7 +656,7 @@ func removeSelfStealStreamIfNoNodes() error {
 	if !st.StreamInstalled {
 		return nil
 	}
-	if len(scanSelfStealNodes()) > 0 {
+	if selfStealRoutedNode(st) != nil {
 		return nil
 	}
 	plan, err := prepareSelfStealSNIRemove(&st)
@@ -694,7 +710,9 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # XFF 只传 nginx 自己看到的地址：$proxy_add_x_forwarded_for 会把
+        # 客户端自带的 XFF 原样带上，测速端点采信它就能绕过并发桶。
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -768,12 +786,13 @@ func checkSelfStealDNS(domain string) error {
 	return fmt.Errorf("%s 解析到 %s，不是本机；偷自己要灰云直指本机", domain, strings.Join(got, ","))
 }
 
-// selfStealCleanupIfNoNodes 最后一个偷自己节点没了（删除或切回普通
-// Reality）：整个伪装站关掉（撤分流、删站点、停服务，网盘文件保留）。
-// 伪装站只在偷自己节点的管理里能看到，节点没了留着它就成了没人管的孤儿。
+// selfStealCleanupIfNoNodes 偷自己节点删除或切回普通 Reality 后调用。
+// 一个偷自己节点都没了：整个伪装站关掉（撤分流、删站点、停服务）。
+// 还有非 443 的偷自己节点，但被 SNI 路由的那个已经没了：只撤分流，
+// 不留指着空后端的死路由（伪装站是那些节点握手的落点，得留着）。
 func selfStealCleanupIfNoNodes() error {
 	if len(scanSelfStealNodes()) > 0 {
-		return nil
+		return removeSelfStealStreamIfNoNodes()
 	}
 	st := loadSelfStealState()
 	if !st.Enabled && !st.StreamInstalled && !selfStealStreamPresent() {
@@ -1399,19 +1418,25 @@ func speedRelease(ip string) {
 	}
 }
 
-// speedClientIP 取访客 IP：只采信本机 nginx 传的 X-Forwarded-For /
-// X-Real-IP（来源是回环才认），非本机来源伪造头不采信、按连接
-// 地址算。注意偷自己链路经 Reality 转发，nginx 看到的来源恒为
-// 127.0.0.1，真实访客 IP 在 Reality 那一跳就丢了（sing-box 1.6
-// 起移除了入站 PROXY protocol，传不过来），所以这里通常拿到回环；
-// 测速页拿不到真实 IP 时再走页面端查询兜底，绝不显示 127.0.0.1。
+// speedClientIP 取访客 IP：只采信本机 nginx 传的 X-Real-IP /
+// X-Forwarded-For（来源是回环才认），非本机来源伪造头不采信、按连接
+// 地址算。X-Real-IP 是 nginx 自己用 $remote_addr 写的，优先用它；
+// XFF 只在没有 X-Real-IP 时当兜底（nginx 也只写 $remote_addr，不再
+// 拼客户端自带的值，伪造 XFF 绕不过并发桶）。注意偷自己链路经 Reality
+// 转发时 nginx 看到的来源恒为 127.0.0.1，真实访客 IP 在 Reality 那一跳
+// 就丢了（sing-box 1.6 起移除了入站 PROXY protocol，传不过来），所以
+// 这里通常拿到回环；测速页拿不到真实 IP 时再走页面端查询兜底，绝不
+// 显示 127.0.0.1。
 func speedClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		for _, h := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); v != "" && net.ParseIP(v) != nil {
+			return v
+		}
+		for _, h := range []string{"X-Forwarded-For"} {
 			v := strings.TrimSpace(strings.Split(r.Header.Get(h), ",")[0])
 			if v != "" && net.ParseIP(v) != nil {
 				return v

@@ -1003,6 +1003,17 @@ func listeningUnallowed() ([]listeningPort, bool) {
 		allowed[ap.Port] = m
 	}
 	found := map[int]*listeningPort{}
+	// 偷自己伪装站与 SNI 分流的后端全只听 127.0.0.1（对外靠 443），
+	// 这些端口天生不需要放行，不该出现在「监听中未放行」里。
+	loopbackOnly := map[int]bool{}
+	if st := loadSelfStealState(); st.Enabled || st.StreamInstalled {
+		for _, p := range []int{st.NginxPort, st.RealityPort, st.HTTPSPort,
+			st.StripNginxPort, st.StripRealityPort, st.SpeedPort, st.FB.Port, st.CR.Port} {
+			if p > 0 {
+				loopbackOnly[p] = true
+			}
+		}
+	}
 	add := func(port int, proto, source, tag string) {
 		if !validPort(port) {
 			return
@@ -1038,6 +1049,9 @@ func listeningUnallowed() ([]listeningPort, bool) {
 			if err != nil || !validPort(p) {
 				continue
 			}
+			if loopbackOnly[p] {
+				continue
+			}
 			add(p, parts[0], "ss", "")
 			procByKey[key] = proc
 		}
@@ -1047,6 +1061,11 @@ func listeningUnallowed() ([]listeningPort, bool) {
 			if n.Port <= 0 {
 				continue
 			}
+			// SNI 分流入站只听回环后端端口，要放行的是对外 443。
+			fwPort := n.Port
+			if n.PublicPort > 0 {
+				fwPort = n.PublicPort
+			}
 			need := []string{"tcp"}
 			switch n.Kind {
 			case "hysteria2", "tuic":
@@ -1055,7 +1074,7 @@ func listeningUnallowed() ([]listeningPort, bool) {
 				need = []string{"tcp", "udp"}
 			}
 			for _, pr := range need {
-				add(n.Port, pr, "sing-box", n.Tag)
+				add(fwPort, pr, "sing-box", n.Tag)
 			}
 		}
 	}

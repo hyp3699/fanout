@@ -150,19 +150,23 @@ func writeSubSite(cert, prefix string, port int) error {
 	}
 	listen4 := fmt.Sprintf("listen %d ssl http2;", port)
 	listen6 := fmt.Sprintf("listen [::]:%d ssl http2;", port)
+	sniLines := ""
 	if port == 443 {
 		// SNI 分流期间 443 是 stream 的，订阅站写回环后端端口，
 		// 对外仍经 443 按 SNI 进来（nginxSubDomain 会映射回 443）。
 		if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
-			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl http2;", st.HTTPSPort)
-			listen6 = fmt.Sprintf("listen [::1]:%d ssl http2;", st.HTTPSPort)
+			// stream 会给回环上游带 PROXY 头：listen 要声明 proxy_protocol，
+			// 再把真实客户端 IP 从 PROXY 头取回来（日志/限流才不会恒为回环）。
+			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl http2 proxy_protocol;", st.HTTPSPort)
+			listen6 = fmt.Sprintf("listen [::1]:%d ssl http2 proxy_protocol;", st.HTTPSPort)
+			sniLines = strings.TrimSuffix(selfStealSiteProxyDirectives(false, false), "\n")
 		}
 	}
 	conf := fmt.Sprintf(`server {
     %s
     %s
     server_name %s;
-
+%s
     ssl_certificate %s;
     ssl_certificate_key %s;
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -179,7 +183,7 @@ func writeSubSite(cert, prefix string, port int) error {
         log_not_found off;
     }
 }
-`, listen4, listen6, serverName, cp, kp, lp.NginxUserDir)
+`, listen4, listen6, serverName, sniLines, cp, kp, lp.NginxUserDir)
 	if err := writeVerified(lp.NginxSubConf, []byte(conf), 0644, nginxTest); err != nil {
 		return fmt.Errorf("订阅主站配置未通过 nginx -t: %w", err)
 	}

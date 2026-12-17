@@ -61,7 +61,7 @@ func TestSelfStealAutoInstallStreamDebian(t *testing.T) {
 	}
 	found := false
 	for _, c := range *envCalls {
-		if strings.Contains(c, "DEBIAN_FRONTEND=noninteractive") && strings.Contains(c, "apt-get install -y --no-remove libnginx-mod-stream") {
+		if strings.Contains(c, "DEBIAN_FRONTEND=noninteractive") && strings.Contains(c, "apt-get install -y --no-remove --no-upgrade libnginx-mod-stream") {
 			found = true
 		}
 	}

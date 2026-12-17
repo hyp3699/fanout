@@ -162,8 +162,13 @@ func TestSelfStealRewrite443Sites(t *testing.T) {
 	}
 	got := string(rewrites[0].Rewritten)
 	for _, want := range []string{
-		"listen 127.0.0.1:18444 ssl http2;",
-		"listen [::1]:18444 ssl http2;",
+		// stream 会给回环上游带 PROXY 头，listen 必须声明收它；
+		// 站点再从 PROXY 头取真实客户端 IP，重定向不带后端端口。
+		"listen 127.0.0.1:18444 ssl http2 proxy_protocol;",
+		"listen [::1]:18444 ssl http2 proxy_protocol;",
+		"set_real_ip_from 127.0.0.1; # " + selfStealStreamMarker,
+		"real_ip_header proxy_protocol; # " + selfStealStreamMarker,
+		"port_in_redirect off; # " + selfStealStreamMarker,
 		"listen 443 quic reuseport;",
 		"# listen 443 ssl; 注释里的不算",
 	} {
@@ -202,9 +207,11 @@ func TestEnableSelfStealSNIAndDisableRestores(t *testing.T) {
 		t.Fatalf("应是 SNI 分流模式: %+v", st)
 	}
 	panel := readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf"))
-	if !strings.Contains(panel, "listen 127.0.0.1:"+itoa(st.HTTPSPort)+" ssl http2;") ||
+	if !strings.Contains(panel, "listen 127.0.0.1:"+itoa(st.HTTPSPort)+" ssl http2 proxy_protocol;") ||
+		!strings.Contains(panel, "real_ip_header proxy_protocol;") ||
+		!strings.Contains(panel, "port_in_redirect off;") ||
 		strings.Contains(panel, "listen 443 ssl") {
-		t.Fatalf("面板站应挪到回环后端:\n%s", panel)
+		t.Fatalf("面板站应挪到回环后端并透传真实 IP:\n%s", panel)
 	}
 	stream := readFileString(t, lp.NginxStreamConf)
 	if !strings.Contains(stream, "drive") || !strings.Contains(stream, itoa(st.RealityPort)) {
@@ -240,8 +247,10 @@ func TestEnableSelfStealSNIAndDisableRestores(t *testing.T) {
 	panel = readFileString(t, panelPath)
 	if !strings.Contains(panel, "listen 443 ssl http2;") ||
 		!strings.Contains(panel, "listen [::]:443 ssl http2;") ||
+		strings.Contains(panel, "proxy_protocol") || strings.Contains(panel, "port_in_redirect") ||
+		strings.Contains(panel, "real_ip_header") || strings.Contains(panel, selfStealStreamMarker) ||
 		!strings.Contains(panel, "# user tweak") {
-		t.Fatalf("面板站应恢复 443 且保留用户改动:\n%s", panel)
+		t.Fatalf("面板站应恢复 443（撤掉注入的 proxy_protocol/real_ip/port_in_redirect）且保留用户改动:\n%s", panel)
 	}
 	if sub := readFileString(t, lp.NginxSubConf); sub != selfStealSubSite {
 		t.Fatalf("订阅站应原样恢复:\n%s", sub)

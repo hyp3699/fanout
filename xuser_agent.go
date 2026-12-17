@@ -92,7 +92,12 @@ func xuserNodesLocal() ([]xNodeBrief, error) {
 		if n == nil || n.Kind == "snell" || n.Protocol == "snell" {
 			continue
 		}
-		out = append(out, xNodeBrief{File: n.File, Tag: n.Tag, Kind: n.Kind, Port: n.Port})
+		// SNI 分流入站只听回环后端，对外端口是 PublicPort（443）。
+		port := n.Port
+		if n.PublicPort > 0 {
+			port = n.PublicPort
+		}
+		out = append(out, xNodeBrief{File: n.File, Tag: n.Tag, Kind: n.Kind, Port: port})
 	}
 	return out, nil
 }

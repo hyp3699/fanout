@@ -49,7 +49,9 @@ func nginxStreamPkgMgr() (nginxPkgMgr, error) {
 		return false
 	}
 	apt := nginxPkgMgr{Name: "apt", Pkg: "libnginx-mod-stream",
-		Install: []string{"apt-get", "install", "-y", "--no-remove", "libnginx-mod-stream"},
+		// --no-upgrade：包索引里同系 nginx 版本较新时，apt 会把现有 nginx
+		// 一起升级（重启把它打断）。宁可报错也不默默升级 nginx。
+		Install: []string{"apt-get", "install", "-y", "--no-remove", "--no-upgrade", "libnginx-mod-stream"},
 		Remove:  []string{"apt-get", "remove", "-y", "libnginx-mod-stream"},
 		Query:   []string{"dpkg-query", "-W", "-f=${Status}", "libnginx-mod-stream"}}
 	rpm := func(tool string) nginxPkgMgr {
@@ -124,6 +126,24 @@ func nginxRestart() error {
 	return nil
 }
 
+// nginxReload 只让 nginx 重读配置，不重启进程（回滚时尽量不打断已有站点）。
+func nginxReload() error {
+	var out string
+	var err error
+	switch detectService("nginx") {
+	case "systemd":
+		out, err = adminExec("systemctl", "reload", "nginx")
+	case "openrc":
+		out, err = adminExec("rc-service", "nginx", "reload")
+	default:
+		out, err = adminExec("nginx", "-s", "reload")
+	}
+	if err != nil {
+		return fmt.Errorf("nginx reload 失败：%s", trimOut(out))
+	}
+	return nil
+}
+
 // stripNginxStreamModuleLines 删掉我们为加载模块加的 load_module 行。
 func stripNginxStreamModuleLines(content string) string {
 	var out []string
@@ -177,9 +197,14 @@ func installNginxStreamModule() error {
 			_ = writeFileAtomic(mainPath, mainBlob, mainMode)
 		}
 		if !had {
+			// 只卸载本次新装的包；原来就装着的绝不能动。
 			_, _ = nginxPkgRun(m.Remove)
 		}
-		_ = nginxRestart()
+		// 配置已回到装之前（不再引用新模块）：reload 就够，不重启把
+		// 现有站点打断；reload 不成就退回重启。
+		if err := nginxReload(); err != nil {
+			_ = nginxRestart()
+		}
 	}
 
 	// 包一般自带启用（modules-enabled / modules/*.conf）；没加载就自己补 load_module。
