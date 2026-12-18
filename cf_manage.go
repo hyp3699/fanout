@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // parseOriginRuleDomain 从回源规则的 expression 里取出域名
@@ -76,6 +77,7 @@ type cfManageBody struct {
 	Domain     string         `json:"domain"`  // 删回源规则时核对用
 	RuleID     string         `json:"rule_id"` // 删回源规则时核对用（可空）
 	Force      bool           `json:"force"`   // 删本机正在用的隧道时确认过
+	Refresh    bool           `json:"refresh"` // 列表查询：点刷新时强制重查，绕过短时缓存
 }
 
 // needTunnelID 校验请求里的 Tunnel id（拼进 API 路径前必须过）。
@@ -131,7 +133,9 @@ func (b *cfManageBody) decodeZone(c *apiCtx, cr *cfCreds) (cfZone, bool) {
 
 // handleCFManageTunnels 查看隧道：列出账号下的命名隧道（名、状态、
 // 已连上来的出口 IP、ingress 里的域名）。ingress 读不到不影响整表，
-// 那条隧道只显示不出域名。
+// 那条隧道标 ingress_error、只显示不出域名。
+// v1.7.49 加速：账号 id 缓存、逐隧道 ingress 有界并发、列表短时缓存
+// （点刷新带 refresh 强制重查）；原来是 2+N 次串行请求。
 func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -143,7 +147,13 @@ func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []map[string]any
 	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
-		acct, err := cfAccountID(cr)
+		if !body.Refresh {
+			if e := cfListCacheGet(cr); e != nil && e.tunnels != nil && time.Since(e.tunnelsAt) < cfListCacheTTL {
+				out = e.tunnels
+				return nil
+			}
+		}
+		acct, err := cfAccountIDCached(cr)
 		if err != nil {
 			return err
 		}
@@ -151,9 +161,15 @@ func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		for _, t := range tunnels {
+		out = make([]map[string]any, len(tunnels))
+		ingressErrs := make([]error, len(tunnels))
+		cfParallel(len(tunnels), 8, func(i int) {
+			t := tunnels[i]
 			var hostnames []string
-			if ingress, err := cfTunnelIngress(cr, acct, t.ID); err == nil {
+			ingress, err := cfTunnelIngress(cr, acct, t.ID)
+			if err != nil {
+				ingressErrs[i] = err
+			} else {
 				seen := map[string]bool{}
 				for _, e := range ingress {
 					if h := str(obj(e)["hostname"]); h != "" && !seen[h] {
@@ -162,9 +178,26 @@ func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			out = append(out, map[string]any{
+			v := map[string]any{
 				"id": t.ID, "name": t.Name, "status": t.Status,
 				"connections": t.Connections, "hostnames": hostnames,
+			}
+			if ingressErrs[i] != nil {
+				v["ingress_error"] = safeErrText(ingressErrs[i].Error())
+			}
+			out[i] = v
+		})
+		// 有隧道 ingress 读失败时不缓存，免得 60 秒内一直看不到它的域名。
+		clean := true
+		for _, e := range ingressErrs {
+			if e != nil {
+				clean = false
+			}
+		}
+		if clean {
+			cached := out
+			cfListCacheStore(cr, func(e *cfListCacheEntry) {
+				e.tunnels, e.tunnelsAt = cached, time.Now()
 			})
 		}
 		return nil
@@ -818,6 +851,9 @@ func handleCFManageOriginList(w http.ResponseWriter, r *http.Request) {
 
 // handleCFManageOriginListAll 列出当前凭证下所有域名的回源规则（逐个 zone 汇总），
 // 每条标明所属域名与该域名的 SSL 模式。zones 取不到时报错，前端回退到按 zone 查。
+// v1.7.49 加速：逐域名有界并发（规则集查询带节流与 429 重试）、没规则的域名
+// 不再白查 SSL、列表短时缓存（点刷新带 refresh 强制重查）；原来是 1+2N 次
+// 串行请求。单个域名查失败不拖垮整表，失败项放 zone_errors 标明。
 func handleCFManageOriginListAll(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -828,26 +864,59 @@ func handleCFManageOriginListAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var views []map[string]any
+	var zoneErrs []map[string]any
 	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		if !body.Refresh {
+			if e := cfListCacheGet(cr); e != nil && e.originRules != nil && time.Since(e.originAt) < cfListCacheTTL {
+				views = e.originRules
+				return nil
+			}
+		}
 		zones, err := cfZones(cr)
 		if err != nil {
 			return err
 		}
-		for _, z := range zones {
-			rules, err := cfGetOriginRules(cr, z.ID)
+		perZone := make([][]map[string]any, len(zones))
+		errs := make([]error, len(zones))
+		cfParallel(len(zones), 8, func(i int) {
+			z := zones[i]
+			rules, err := cfGetOriginRulesThrottled(cr, z.ID)
 			if err != nil {
-				return err
+				errs[i] = err
+				return
+			}
+			if len(rules) == 0 {
+				return // 没规则就不用查 SSL，省一次请求
 			}
 			ssl := ""
 			if mode, err := cfGetSSL(cr, z.ID); err == nil {
 				ssl = mode
 			}
-			for i, rule := range rules {
-				v := originRuleView(i, rule)
+			for j, rule := range rules {
+				v := originRuleView(j, rule)
 				v["zone"] = z.Name
 				v["ssl"] = ssl
-				views = append(views, v)
+				perZone[i] = append(perZone[i], v)
 			}
+		})
+		for i, z := range zones {
+			if errs[i] != nil {
+				zoneErrs = append(zoneErrs, map[string]any{
+					"zone": z.Name, "error": safeErrText(errs[i].Error()),
+				})
+				continue
+			}
+			views = append(views, perZone[i]...)
+		}
+		// 有域名查失败时不缓存，免得 60 秒内一直缺那个域名的规则。
+		if len(zoneErrs) == 0 {
+			cached := views
+			if cached == nil {
+				cached = []map[string]any{}
+			}
+			cfListCacheStore(cr, func(e *cfListCacheEntry) {
+				e.originRules, e.originAt = cached, time.Now()
+			})
 		}
 		return nil
 	})
@@ -858,7 +927,11 @@ func handleCFManageOriginListAll(w http.ResponseWriter, r *http.Request) {
 	if views == nil {
 		views = []map[string]any{}
 	}
-	c.ok(map[string]any{"rules": views})
+	resp := map[string]any{"rules": views}
+	if len(zoneErrs) > 0 {
+		resp["zone_errors"] = zoneErrs
+	}
+	c.ok(resp)
 }
 
 // handleCFManageOriginAdd 新建回源规则：脚本 cf_add_origin_rule_menu 的

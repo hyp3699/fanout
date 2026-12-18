@@ -1996,6 +1996,31 @@ el('#cfmORFBZone').value = 'example.com';
 await ctx.cfmLoadOriginListFB();
 await flush(20);
 assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '回退后按域名能拉到规则');
+// v1.7.49：回源/隧道列表加速——刷新带 refresh 强制重查；单项失败标明不拖垮整表。
+{
+  const realFetchV1749 = ctx.fetch;
+  const sent1749 = {};
+  ctx.fetch = async (url, opts) => {
+    if (opts && opts.body) sent1749[url] = JSON.parse(opts.body);
+    return realFetchV1749(url, opts);
+  };
+  responses['api/cf/manage/origin-list-all'] = { rules: [
+    { index: 0, description: 'r', domain: 'cdn.example.com', port: 8080, enabled: true, zone: 'example.com', ssl: 'full' },
+  ], zone_errors: [{ zone: 'bad.org', error: 'boom' }] };
+  await ctx.cfmLoadOriginAll(true);
+  await flush(20);
+  assert((sent1749['api/cf/manage/origin-list-all'] || {}).refresh === true, '点刷新查回源带 refresh 强制重查');
+  assert(el('#cfmORAllList').innerHTML.includes('cdn.example.com'), '单域名失败时其他规则照常显示');
+  assert(el('#cfmORAllList').innerHTML.includes('bad.org') && el('#cfmORAllList').innerHTML.includes('查询失败'), '失败域名在回源列表标明');
+  responses['api/cf/manage/tunnels'] = { tunnels: [
+    { id: 'tun-1', name: '主隧道', status: 'healthy', connections: [], hostnames: [], ingress_error: 'boom' },
+  ] };
+  await ctx.cfmLoadTunnels(true);
+  await flush(20);
+  assert((sent1749['api/cf/manage/tunnels'] || {}).refresh === true, '点刷新查隧道带 refresh 强制重查');
+  assert(el('#cfmTunList').innerHTML.includes('路由读取失败'), '隧道 ingress 失败在列表标明');
+  ctx.fetch = realFetchV1749;
+}
 // v1.5.37：删回源规则带上域名与规则 id，后端核对一致才删。
 {
   const realFetchV1537 = ctx.fetch;

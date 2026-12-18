@@ -655,9 +655,9 @@ func TestCFManageOriginListAll(t *testing.T) {
 	if !seen["example.com"] || !seen["example.org"] {
 		t.Errorf("汇总应标明所属域名，实际 %v", rules)
 	}
-	// 没有规则时返回空列表，不报错
+	// 没有规则时返回空列表，不报错（refresh 绕过短时缓存）
 	mock.origin = nil
-	out = callCFManage(t, handleCFManageOriginListAll, map[string]any{"cred_id": credID})
+	out = callCFManage(t, handleCFManageOriginListAll, map[string]any{"cred_id": credID, "refresh": true})
 	if out["error"] != nil {
 		t.Fatalf("没有规则时应返回空列表，实际 %v", out["error"])
 	}

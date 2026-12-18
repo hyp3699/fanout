@@ -630,6 +630,9 @@ func cfDeleteOwnDNS(cr *cfCreds, zoneID, domain string) ([]string, error) {
 // cfSetSSL 设置 Zone 的 SSL 模式。
 func cfSetSSL(cr *cfCreds, zoneID, mode string) error {
 	_, err := cfCall(cr, "PATCH", "/zones/"+zoneID+"/settings/ssl", map[string]any{"value": mode})
+	if err == nil {
+		cfInvalidateOriginCache() // 回源汇总里带 SSL 模式，改完清缓存
+	}
 	return err
 }
 
@@ -716,6 +719,9 @@ func cfPutOriginRules(cr *cfCreds, zoneID string, rules []any) error {
 	}
 	_, err := cfCall(cr, "PUT", "/zones/"+zoneID+"/rulesets/phases/http_request_origin/entrypoint",
 		map[string]any{"rules": rules})
+	if err == nil {
+		cfInvalidateOriginCache()
+	}
 	return err
 }
 
@@ -875,12 +881,16 @@ func cfCreateTunnel(cr *cfCreds, account, name string) (cfTunnel, error) {
 	if o == nil {
 		return cfTunnel{}, fmt.Errorf("创建 Tunnel 失败：返回里没有结果")
 	}
+	cfInvalidateTunnelsCache()
 	return cfTunnel{ID: str(o["id"]), Name: str(o["name"]), Status: str(o["status"])}, nil
 }
 
 // cfDeleteTunnel 删除一个命名 Tunnel（v1.5.34：隧道管理页删隧道）。
 func cfDeleteTunnel(cr *cfCreds, account, id string) error {
 	_, err := cfCall(cr, "DELETE", "/accounts/"+account+"/cfd_tunnel/"+id, nil)
+	if err == nil {
+		cfInvalidateTunnelsCache()
+	}
 	return err
 }
 
@@ -919,6 +929,9 @@ func cfTunnelIngress(cr *cfCreds, account, id string) ([]any, error) {
 func cfPutTunnelIngress(cr *cfCreds, account, id string, ingress []any) error {
 	_, err := cfCall(cr, "PUT", "/accounts/"+account+"/cfd_tunnel/"+id+"/configurations",
 		map[string]any{"config": map[string]any{"ingress": ingress}})
+	if err == nil {
+		cfInvalidateTunnelsCache() // 隧道列表带 ingress 域名，路由变了清缓存
+	}
 	return err
 }
 

@@ -197,6 +197,7 @@ func (m *cfMock) dnsHandler(w http.ResponseWriter, r *http.Request, body []byte,
 
 func setupCF(t *testing.T) (*cfMock, *httptest.Server) {
 	t.Helper()
+	cfListCacheClearForTest() // 列表短时缓存不能串到下一个用例
 	_, _ = setupPanel(t)
 	mock := newCFMock()
 	srv := httptest.NewServer(mock)

@@ -1343,7 +1343,7 @@ function bindTunPage(){
   const back = $('#cfmTunBack');
   if(back) back.onclick = () => cfmShowPage('home');
   const ref = $('#cfmTunRefresh');
-  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), cfmLoadTunnels);
+  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), () => cfmLoadTunnels(true));
   const create = $('#cfmTunCreate');
   if(create) create.onclick = () => {
     const input = $('#cfmTunNewName');
@@ -1374,9 +1374,10 @@ async function cfmCreateTunnel(){
   cfmLoadTunnels();
 }
 
-async function cfmLoadTunnels(){
+async function cfmLoadTunnels(refresh){
   const body = cfmCredBody();
   if(!body) return;
+  if(refresh) body.refresh = true; // 点刷新强制重查，绕过后端短时缓存
   const list = $('#cfmTunList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
   const d = await cfmPost('/api/cf/manage/tunnels', body);
@@ -1389,6 +1390,7 @@ async function cfmLoadTunnels(){
     '<div class="drow"><span class="grow">' + esc(t.name) + ' ' + cfmTunStatusTag(t.status)
     + ((t.hostnames || []).length ? '<br><span class="dim">' + esc(t.hostnames.join('、')) + '</span>' : '')
     + ((t.connections || []).length ? '<br><span class="dim">出口 IP：' + esc(t.connections.join('、')) + '</span>' : '')
+    + (t.ingress_error ? '<br><span class="dim">路由读取失败：' + esc(t.ingress_error) + '</span>' : '')
     + '</span><button data-cfmtun-manage="' + esc(t.id) + '">管理</button>'
     + '<button class="danger" data-cfmtun-del="' + esc(t.id) + '" data-cfmtun-name="' + esc(t.name) + '">删除</button></div>').join('');
   list.querySelectorAll('[data-cfmtun-manage]').forEach(b => {
@@ -1891,7 +1893,7 @@ function bindOriginPage(){
   const back = $('#cfmORBack');
   if(back) back.onclick = () => cfmShowPage('home');
   const ref = $('#cfmORRefresh');
-  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), cfmLoadOriginAll);
+  if(ref) ref.onclick = e => withBusy((e && e.currentTarget), () => cfmLoadOriginAll(true));
   const nw = $('#cfmORNew');
   if(nw) nw.onclick = () => { cfmLoadORSSLNow(); openModal('cfmornew'); };
   if($('#cfmORAdd')) $('#cfmORAdd').onclick = async e => {
@@ -1916,9 +1918,10 @@ function bindOriginPage(){
 
 // 回源管理点进来直接列出当前凭证下所有域名的规则（逐个 zone 汇总），
 // 每条标明所属域名与该域名的 SSL 模式。
-async function cfmLoadOriginAll(){
+async function cfmLoadOriginAll(refresh){
   const body = cfmCredBody();
   if(!body) return;
+  if(refresh) body.refresh = true; // 点刷新强制重查，绕过后端短时缓存
   const list = $('#cfmORAllList');
   if(list) list.innerHTML = '<div class="hintline">加载中…</div>';
   const fb = $('#cfmORFallback');
@@ -1937,8 +1940,10 @@ async function cfmLoadOriginAll(){
   }
   if(!list) return;
   const rules = d.rules || [];
-  if(!rules.length){ list.innerHTML = '<div class="hintline">当前凭证下还没有回源规则。</div>'; return; }
-  list.innerHTML = rules.map(r => cfmOriginRowHTML(r)).join('');
+  const zoneErrs = d.zone_errors || [];
+  if(!rules.length && !zoneErrs.length){ list.innerHTML = '<div class="hintline">当前凭证下还没有回源规则。</div>'; return; }
+  list.innerHTML = rules.map(r => cfmOriginRowHTML(r)).join('')
+    + zoneErrs.map(z => '<div class="errline">' + esc(z.zone || '') + ' 查询失败：' + esc(z.error || '') + '</div>').join('');
   list.querySelectorAll('[data-cfmordel]').forEach(b => {
     b.onclick = () => withBusy(b, () => cfmDeleteOriginRule(b.dataset.cfmorzone, b.dataset.cfmordel, b.dataset.cfmordomain, cfmLoadOriginAll, b.dataset.cfmorid));
   });
