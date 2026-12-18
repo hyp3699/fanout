@@ -560,17 +560,17 @@ const indexTemplate = `<!DOCTYPE html>
       <div class="sec" id="ncSrvWrap" hidden><h3>VPS</h3><div class="srvpick" id="ncSrvList"></div></div>
       <div class="srvres" id="ncResult" hidden></div>
       <div class="sec" id="ncProtoSec"><h3>协议</h3>
-      <label class="field"><span>协议</span><select id="ncProto"></select></label>
-      <label class="chk" id="ncEncWrap" hidden><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
+      <div class="fgrp"><label class="field"><span>协议</span><select id="ncProto"></select></label></div>
+      <div class="fgrp" id="ncEncWrap" hidden><label class="chk"><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div></div>
       <div class="sec" id="ncTransportSec"><h3>传输</h3>
-      <label class="field"><span>传输</span><select id="ncTransport"></select></label></div>
+      <div class="fgrp"><label class="field"><span>传输</span><select id="ncTransport"></select></label></div></div>
       <div class="sec" id="ncSecuritySec"><h3><span id="ncSecurityTitle">安全</span></h3>
-      <label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label></div>
-      <label class="field" style="margin-top:12px"><span>端口（留空自动挑一个空闲端口）</span>
-        <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
-      <div id="ncSNIWrap"><div id="ncSNIFields"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
+      <div class="fgrp"><label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label></div></div>
+      <div class="fgrp"><label class="field"><span>端口（留空自动挑一个空闲端口）</span>
+        <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label></div>
+      <div id="ncSNIWrap"><div class="fgrp" id="ncSNIFields"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
       <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
-      <label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己</label>
+      <div class="fgrp"><label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己</label>
       <div id="ncSelfStealWrap" style="margin-top:8px" hidden>
         <label class="field"><span>自己域名</span><select id="ncSSDomain"></select></label>
         <label class="field"><span>伪装站</span><select id="ncSSService">
@@ -578,36 +578,36 @@ const indexTemplate = `<!DOCTYPE html>
           <option value="filebrowser">File Browser 网盘</option>
           <option value="cloudreve">Cloudreve 云盘</option>
         </select></label>
-      </div></div>
-      <div id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
-      <div id="ncTLSWrap">
+      </div></div></div>
+      <div class="fgrp" id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
+      <div class="fgrp" id="ncTLSWrap">
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
         <label class="field" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
       </div>
       <div class="sec" id="ncHy2Wrap" hidden><h3>Hysteria2</h3>
-        <label class="chk"><input type="checkbox" id="ncHop"> 端口跳跃</label>
+        <div class="fgrp"><label class="chk"><input type="checkbox" id="ncHop"> 端口跳跃</label>
         <div class="row2" id="ncHopRange" hidden><label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
-        <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div>
-        <label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label>
+        <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div></div>
+        <div class="fgrp"><label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label></div>
         <div id="ncMasqBox"></div>
-        <label class="field"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label>
-        <div class="row2"><label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
-        <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label></div>
-        <label class="chk"><input type="checkbox" id="ncIgnoreClientBW"> 忽略客户端带宽（ignore_client_bandwidth）</label>
+        <div class="fgrp"><label class="field"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label></div>
+        <div class="fgrp"><div class="row2"><label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
+        <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label></div></div>
+        <div class="fgrp"><label class="chk"><input type="checkbox" id="ncIgnoreClientBW"> 忽略客户端带宽（ignore_client_bandwidth）</label></div>
       </div>
       <div class="sec" id="ncTuicWrap" hidden><h3>TUIC</h3>
-        <label class="field"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label>
+        <div class="fgrp"><label class="field"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label></div>
       </div>
       <div class="sec" id="ncFlowWrap" hidden><h3>VLESS</h3>
-        <label class="field"><span>流控</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label>
+        <div class="fgrp"><label class="field"><span>流控</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label></div>
       </div>
       <div class="sec" id="ncFallbackWrap" hidden><h3>Trojan fallback（可选）</h3>
-        <div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
-        <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label></div>
+        <div class="fgrp"><div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
+        <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label></div></div>
       </div>
       <div class="sec" id="ncWGWrap" hidden><h3>WireGuard</h3>
-        <label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
-        <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div>
+        <div class="fgrp"><label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
+        <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div></div>
       </div>
     </div>
     <div class="foot">

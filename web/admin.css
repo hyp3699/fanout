@@ -50,6 +50,12 @@
 .sec h3{font-size:12px;margin:0 0 9px;color:var(--text);display:flex;align-items:center;gap:7px}
 .sec h3 .badge{margin-left:auto}
 .field{display:block;margin-bottom:11px}
+/* v1.7.54：添加入站/节点参数表单按功能分组（.fgrp），组间一条细分隔线，
+   开关与子字段同组不加线；sec 标题下第一组不画线（sec 本身已有线）。 */
+.fgrp{border-top:1px solid var(--line);padding:10px 0 2px}
+.sec>h3+.fgrp,.sec>.fgrp:first-child{border-top:0;padding-top:0}
+.fgrp>label.chk{margin-bottom:9px}
+.fgrp>h3{font-size:12px;margin:0 0 9px;color:var(--text);display:flex;align-items:center;gap:7px}
 .field>span{display:block;color:var(--dim);font-size:11px;margin-bottom:5px}
 .field input,.field select,.field textarea{width:100%}
 .field input[type=checkbox],.field input[type=radio],label.chk input,.inchk input{width:auto;flex:none}

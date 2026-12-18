@@ -782,7 +782,7 @@ function masqFormHTML(prefix, m){
   const headers = m && m.headers
     ? Object.keys(m.headers).flatMap(k => (m.headers[k] || []).map(v => k + ': ' + v)).join('\n') : '';
   const sel = (v, label) => '<option value="' + v + '"' + (type === v ? ' selected' : '') + '>' + label + '</option>';
-  return '<label class="chk"><input type="checkbox" id="' + prefix + 'MasqOn"' + (on ? ' checked' : '') + '> 伪装站点（masquerade）</label>'
+  return '<div class="fgrp"><label class="chk"><input type="checkbox" id="' + prefix + 'MasqOn"' + (on ? ' checked' : '') + '> 伪装站点（masquerade）</label>'
     + '<div id="' + prefix + 'MasqWrap"' + (on ? '' : ' hidden') + '>'
     + '<label class="field"><span>伪装类型</span><select id="' + prefix + 'MasqType">'
     + sel('', 'Simple（填 URL）') + sel('file', '文件目录') + sel('proxy', '反向代理') + sel('string', '固定响应')
@@ -800,7 +800,7 @@ function masqFormHTML(prefix, m){
     + '<textarea id="' + prefix + 'MasqContent" style="min-height:64px" spellcheck="false">' + esc((m && m.content) || '') + '</textarea></label>'
     + '<label class="field"><span>Headers（每行一个，Name: value）</span>'
     + '<textarea id="' + prefix + 'MasqHeaders" style="min-height:64px" spellcheck="false" placeholder="Content-Type: text/html">' + esc(headers) + '</textarea></label>'
-    + '</div></div>';
+    + '</div></div></div>';
 }
 function masqSync(prefix){
   const on = $('#' + prefix + 'MasqOn'), wrap = $('#' + prefix + 'MasqWrap');
@@ -907,87 +907,85 @@ function nodeSheetHTML(n, config){
     + '<div class="kvitem"><b>' + esc(n.file) + '</b><span>配置文件</span></div>'
     + '</div></div>'
 
-    + (isWG ? ('<div class="sec"><h3>WireGuard</h3>'
+    + (isWG ? ('<div class="sec"><h3>WireGuard</h3><div class="fgrp">'
       + '<div class="hintline">隧道网段 ' + esc(n.wg_subnet || '') + '（服务端 .1，用户从 .2 起）· UDP 监听</div>'
       + '<div class="hintline mono" style="overflow-wrap:anywhere">服务端公钥 ' + esc(n.wg_server_pub || '') + '</div>'
-      + '<div class="hintline">每用户独立密钥对与隧道地址，在「链接」里按用户复制 wg:// 链接或下载 .conf；订阅用户在自己的订阅里也有。限速、流量统计、到量停用对 WireGuard 不生效（没有用户名身份）；分流在出口页按整节点绑出口，默认直出。</div>'
-      + '<div class="rowbtn" style="margin-top:8px"><input id="nMTU" type="text" inputmode="numeric" value="' + esc(n.wg_mtu || 1280) + '" style="flex:1;min-width:110px">'
+      + '<div class="hintline">每用户独立密钥对与隧道地址，在「链接」里按用户复制 wg:// 链接或下载 .conf；订阅用户在自己的订阅里也有。限速、流量统计、到量停用对 WireGuard 不生效（没有用户名身份）；分流在出口页按整节点绑出口，默认直出。</div></div>'
+      + '<div class="fgrp"><div class="rowbtn"><input id="nMTU" type="text" inputmode="numeric" value="' + esc(n.wg_mtu || 1280) + '" style="flex:1;min-width:110px">'
       + '<button class="primary" id="nMTUSave">保存 MTU</button>'
-      + '<button id="nWGLinks">用户链接 / .conf</button></div></div>') : '')
+      + '<button id="nWGLinks">用户链接 / .conf</button></div></div></div>') : '')
 
-    + (n.cert_eligible ? ('<div class="sec"><h3>证书</h3>'
+    + (n.cert_eligible ? ('<div class="sec"><h3>证书</h3><div class="fgrp">'
       + '<div class="hintline">' + (n.cert_domain
         ? '当前证书：' + esc(n.cert_domain) + '（' + certKindLabel(n.cert_kind) + '）' + nodeCertDaysText()
         : '未绑定证书') + '</div>'
       + '<div class="rowbtn" style="margin-top:8px">'
       + '<button class="primary" id="nCertChange">' + (n.cert_domain ? '更换证书' : '添加证书') + '</button>'
       + ((n.cert_domain && nodeCertCanUnbind(n)) ? '<button class="danger" id="nCertUnbind">解绑</button>' : '')
-      + '</div></div>') : '')
+      + '</div></div></div>') : '')
 
     + '<div class="sec"><h3>用户<button data-credall="1" style="margin-left:auto">全部换新</button></h3>'
     + (users || '<div class="hintline">这个入站还没有用户</div>') + '</div>'
 
-    + ((n.quick || n.self_steal_mode === 'sni') ? '' : (('<div class="sec"><h3>修改端口</h3>'
+    + ((n.quick || n.self_steal_mode === 'sni') ? '' : (('<div class="sec"><h3>修改端口</h3><div class="fgrp">'
       + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
-      + '<button class="primary" id="nPortSave">保存</button></div></div>')))
+      + '<button class="primary" id="nPortSave">保存</button></div></div></div>')))
 
     + (n.self_steal ? ('<div class="sec"><h3>偷自己伪装站</h3>'
       + '<div id="nSelfStealBox"></div></div>') : '')
 
-    + ((isReality && n.self_steal_mode !== 'sni') ? ('<div class="sec"><h3>' + (n.self_steal ? '切回普通 Reality' : 'Reality 伪装域名') + '</h3>'
+    + ((isReality && n.self_steal_mode !== 'sni') ? ('<div class="sec"><h3>' + (n.self_steal ? '切回普通 Reality' : 'Reality 伪装域名') + '</h3><div class="fgrp">'
       + '<div class="rowbtn"><select id="nSNI" style="flex:1;min-width:150px">'
       + (nodesState.reality_sites || []).map(s => '<option' + (n.sni === s ? ' selected' : '') + '>' + esc(s) + '</option>').join('')
-      + '</select><button class="primary" id="nSNISave">保存</button></div>'
-      + '<div class="rowbtn" style="margin-top:8px"><input id="nSNICustom" type="text" placeholder="或自己填一个域名" style="flex:1;min-width:140px">'
-      + '<button id="nSNICustomSave">用这个</button></div></div>') : '')
+      + '</select><button class="primary" id="nSNISave">保存</button></div></div>'
+      + '<div class="fgrp"><div class="rowbtn"><input id="nSNICustom" type="text" placeholder="或自己填一个域名" style="flex:1;min-width:140px">'
+      + '<button id="nSNICustomSave">用这个</button></div></div></div>') : '')
 
-    + (isHy2 ? ('<div class="sec"><h3>端口跳跃' + (n.hop_on && n.hop_range ? '<span class="mono" id="nHopRange" style="margin-left:8px;font-weight:400">' + esc(n.hop_range) + '</span>' : '') + (n.hop_on ? tag('ok', '已开启') : tag('', '未开启')) + '</h3>'
+    + (isHy2 ? ('<div class="sec"><div class="fgrp"><h3>端口跳跃' + (n.hop_on && n.hop_range ? '<span class="mono" id="nHopRange" style="margin-left:8px;font-weight:400">' + esc(n.hop_range) + '</span>' : '') + (n.hop_on ? tag('ok', '已开启') : tag('', '未开启')) + '</h3>'
       + '<div class="row2"><label class="field"><span>起始端口</span><input id="nHopMin" type="text" inputmode="numeric" placeholder="20000" value="' + esc(hopPart(n.hop_range, 0)) + '"></label>'
       + '<label class="field"><span>结束端口</span><input id="nHopMax" type="text" inputmode="numeric" placeholder="20100" value="' + esc(hopPart(n.hop_range, 1)) + '"></label></div>'
       + '<div class="rowbtn"><button id="nHopOn">' + (n.hop_on ? '修改' : '开启') + '</button>'
-      + (n.hop_on ? '<button class="danger" id="nHopOff">关闭</button>' : '') + '</div>'
-      + '<h3 style="margin-top:14px">混淆' + (n.obfs_on ? tag('ok', hy2ObfsName(n.obfs_type)) : tag('', '未开启')) + '</h3>'
+      + (n.hop_on ? '<button class="danger" id="nHopOff">关闭</button>' : '') + '</div></div>'
+      + '<div class="fgrp"><h3>混淆' + (n.obfs_on ? tag('ok', hy2ObfsName(n.obfs_type)) : tag('', '未开启')) + '</h3>'
       + (n.obfs_on ? '<div class="hintline mono">密码 ' + esc(n.obfs_password || '（未读到）') + '</div>' : '')
       + '<div class="rowbtn" style="margin-top:8px"><select id="nObfsType" style="flex:1;min-width:130px">'
       + ['salamander', 'gecko'].map(t => '<option value="' + t + '"' + ((n.obfs_type || 'salamander') === t ? ' selected' : '') + '>' + hy2ObfsName(t) + '</option>').join('')
       + '</select><button id="nObfsOn">' + (n.obfs_on ? '切换 / 换密码' : '开启') + '</button>'
-      + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div>'
-      + '<h3 style="margin-top:14px">参数</h3>'
+      + (n.obfs_on ? '<button class="danger" id="nObfsOff">关闭</button>' : '') + '</div></div>'
       + masqFormHTML('n', n.masquerade)
-      + '<label class="field"><span>bbr_profile</span><select id="nBBRProfile">'
+      + '<div class="fgrp"><label class="field"><span>bbr_profile</span><select id="nBBRProfile">'
       + ['standard', 'aggressive', 'conservative'].map(t => '<option value="' + t + '"' + ((n.bbr_profile || 'standard') === t ? ' selected' : '') + '>' + t + '</option>').join('')
-      + '</select></label>'
-      + '<div class="row2"><label class="field"><span>上行带宽 Mbps（0 不限）</span><input id="nUpMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.up_mbps || '') + '"></label>'
-      + '<label class="field"><span>下行带宽 Mbps（0 不限）</span><input id="nDownMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.down_mbps || '') + '"></label></div>'
-      + '<label class="chk"><input type="checkbox" id="nIgnoreClientBW"' + (n.ignore_client_bw ? ' checked' : '') + '> 忽略客户端带宽（ignore_client_bandwidth）</label>'
-      + '<div class="rowbtn" style="margin-top:8px"><button class="primary" id="nHy2ParamsSave">保存参数</button></div></div>') : '')
+      + '</select></label></div>'
+      + '<div class="fgrp"><div class="row2"><label class="field"><span>上行带宽 Mbps（0 不限）</span><input id="nUpMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.up_mbps || '') + '"></label>'
+      + '<label class="field"><span>下行带宽 Mbps（0 不限）</span><input id="nDownMbps" type="text" inputmode="numeric" placeholder="不限" value="' + esc(n.down_mbps || '') + '"></label></div></div>'
+      + '<div class="fgrp"><label class="chk"><input type="checkbox" id="nIgnoreClientBW"' + (n.ignore_client_bw ? ' checked' : '') + '> 忽略客户端带宽（ignore_client_bandwidth）</label></div>'
+      + '<div class="fgrp"><div class="rowbtn"><button class="primary" id="nHy2ParamsSave">保存参数</button></div></div></div>') : '')
 
-    + (isTuic ? ('<div class="sec"><h3>TUIC 拥塞控制</h3>'
+    + (isTuic ? ('<div class="sec"><h3>TUIC 拥塞控制</h3><div class="fgrp">'
       + '<div class="rowbtn"><select id="nCongestion" style="flex:1;min-width:150px">'
       + ['bbr', 'cubic', 'new_reno'].map(t => '<option value="' + t + '"' + ((n.congestion || 'bbr') === t ? ' selected' : '') + '>' + t + '</option>').join('')
-      + '</select><button class="primary" id="nCongestionSave">保存</button></div></div>') : '')
+      + '</select><button class="primary" id="nCongestionSave">保存</button></div></div></div>') : '')
 
-    + (showFlow ? ('<div class="sec"><h3>流控</h3>'
+    + (showFlow ? ('<div class="sec"><h3>流控</h3><div class="fgrp">'
       + '<div class="rowbtn"><select id="nFlow" style="flex:1;min-width:180px">'
       + '<option value=""' + (!curFlow ? ' selected' : '') + '>无</option>'
       + '<option value="xtls-rprx-vision"' + (curFlow === 'xtls-rprx-vision' ? ' selected' : '') + '>xtls-rprx-vision</option>'
-      + '</select><button class="primary" id="nFlowSave">保存</button></div></div>') : '')
+      + '</select><button class="primary" id="nFlowSave">保存</button></div></div></div>') : '')
 
-    + (isTrojan ? ('<div class="sec"><h3>Trojan fallback</h3>'
+    + (isTrojan ? ('<div class="sec"><h3>Trojan fallback</h3><div class="fgrp">'
       + '<div class="hintline">认证失败的连接转发到这个地址（常见是本机网站）；地址和端口都清空就是关闭。</div>'
       + '<div class="row2" style="margin-top:8px"><label class="field"><span>fallback 地址</span><input id="nFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1" value="' + esc(n.fallback_server || '') + '"></label>'
       + '<label class="field"><span>fallback 端口</span><input id="nFallbackPort" type="text" inputmode="numeric" placeholder="80" value="' + esc(n.fallback_port || '') + '"></label></div>'
-      + '<div class="rowbtn"><button class="primary" id="nFallbackSave">保存</button></div></div>') : '')
+      + '<div class="rowbtn"><button class="primary" id="nFallbackSave">保存</button></div></div></div>') : '')
 
-    + ((canCDN || canTunnel || canEnc) ? ('<div class="sec"><h3>扩展</h3><div class="rowbtn">'
-      + (canCDN ? '<button class="primary" id="nCDNOpen">开启 CDN</button>' : '')
-      + (canTunnel ? '<button class="primary" id="nTunOpen">开启隧道</button>' : '')
-      + (canEnc ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
-      + '</div>'
-      + (n.enc_on ? '<div class="hintline" style="margin-top:8px">VLESS 加密已开启，链接里的 encryption 带密钥；关掉会换回 encryption=none。</div>' : '')
+    + ((canCDN || canTunnel || canEnc) ? ('<div class="sec"><h3>扩展</h3>'
+      + (canCDN ? '<div class="fgrp"><div class="rowbtn"><button class="primary" id="nCDNOpen">开启 CDN</button></div></div>' : '')
+      + (canTunnel ? '<div class="fgrp"><div class="rowbtn"><button class="primary" id="nTunOpen">开启隧道</button></div></div>' : '')
+      + (canEnc ? '<div class="fgrp"><div class="rowbtn"><button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button></div>'
+        + (n.enc_on ? '<div class="hintline" style="margin-top:8px">VLESS 加密已开启，链接里的 encryption 带密钥；关掉会换回 encryption=none。</div>' : '') + '</div>' : '')
       + '</div>') : '')
 
-    + (canQuick ? ('<div class="sec"><h3>cf隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3>'
+    + (canQuick ? ('<div class="sec"><h3>cf隧道' + (n.quick_on ? tag('acc', '运行中') : tag('', '未运行')) + '</h3><div class="fgrp">'
       + '<div class="hintline mono" id="nQuickDom">' + esc(n.quick_domain || '还没有分配域名') + '</div>'
       // v1.5.27：最后一次启动失败的原因（比如 45 秒没拿到域名、Cloudflare 403），
       // 不要只显示“未运行”，否则不知道是配置问题还是 Cloudflare 不给开通。
@@ -996,13 +994,13 @@ function nodeSheetHTML(n, config){
       // 开启 VLESS 加密（只在 VLESS 隧道上显示）。停止、重置 UUID/路径、
       // 诊断三个按钮去掉（系统页卡片上的停止/诊断还在，后端接口也不动；
       // 停隧道走卡片上的停止按钮）。
-      + '<div class="rowbtn" style="margin-top:9px">'
+      + '</div><div class="fgrp"><div class="rowbtn">'
       + '<button class="primary" id="nQuickStart">' + (n.quick_on ? '重启（换域名）' : '启动') + '</button>'
       + '<button id="nQuickSwitch">切换协议</button>'
       // v1.5.26：VLESS cf隧道入站的加密开关放切换协议按钮右边（非 VLESS 不显示）。
       // 复用 #nEncToggle 的处理（/api/nodes/enc）：开关只 reload，隧道链接跟着换 encryption。
       + (n.protocol === 'vless' ? '<button class="' + (n.enc_on ? 'danger' : 'primary') + '" id="nEncToggle">' + (n.enc_on ? '关闭 VLESS 加密' : '开启 VLESS 加密') + '</button>' : '')
-      + '</div></div>') : '')
+      + '</div></div></div>') : '')
 
     + '<div class="sec"><h3>链接</h3><div class="linkbox" id="nLinks">'
     + ((n.links || []).map(l => esc(l)).join('\n') || '（还没有链接文件）') + '</div>'
@@ -1197,12 +1195,12 @@ function cdnBoxHTML(n){
   const cdn = (n.cdn_domains || []).map(d =>
     '<div class="drow"><span class="grow">' + esc(d) + '</span>'
     + '<button class="danger" data-delcdn="' + esc(d) + '">删除</button></div>').join('');
-  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfSavedCredSelectHTML('nCDN') + cfOnceHTML('nCDN') + '</div>'
-    + '<div class="sec"><h3>已开的 CDN</h3>' + (cdn || '<div class="hintline">还没有开 CDN</div>') + '</div>'
-    + '<div class="sec"><h3>开新的 CDN</h3>'
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3><div class="fgrp">' + cfSavedCredSelectHTML('nCDN') + '</div><div class="fgrp">' + cfOnceHTML('nCDN') + '</div></div>'
+    + '<div class="sec"><h3>已开的 CDN</h3><div class="fgrp">' + (cdn || '<div class="hintline">还没有开 CDN</div>') + '</div></div>'
+    + '<div class="sec"><h3>开新的 CDN</h3><div class="fgrp">'
     + '<div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="nCDNZone"><option value="">加载中…</option></select></label>'
     + '<label class="field"><span>前缀（留空用根域名）</span><input id="nCDNPrefix" type="text" placeholder="cdn"></label></div>'
-    + '<div class="rowbtn"><button class="primary" id="nCDNOn">开启 CDN</button></div></div>';
+    + '<div class="rowbtn"><button class="primary" id="nCDNOn">开启 CDN</button></div></div></div>';
 }
 
 async function openCDNBox(n){
@@ -1246,11 +1244,11 @@ function bindCDNBox(n){
 
 // 隧道弹窗内容：域名下拉 + 前缀 + 开启按钮；凭证也在这个窗口里填。
 function tunBoxHTML(n){
-  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3>' + cfSavedCredSelectHTML('nTun') + cfOnceHTML('nTun') + '</div>'
-    + '<div class="sec"><h3>开固定隧道</h3>'
+  return '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>Cloudflare 凭证</h3><div class="fgrp">' + cfSavedCredSelectHTML('nTun') + '</div><div class="fgrp">' + cfOnceHTML('nTun') + '</div></div>'
+    + '<div class="sec"><h3>开固定隧道</h3><div class="fgrp">'
     + '<div class="row2"><label class="field"><span>域名</span><select id="nTunZone"><option value="">加载中…</option></select></label>'
     + '<label class="field"><span>前缀（留空用根域名）</span><input id="nTunPrefix" type="text" placeholder="node"></label></div>'
-    + '<div class="rowbtn"><button class="primary" id="nTunOn">开启隧道</button></div></div>';
+    + '<div class="rowbtn"><button class="primary" id="nTunOn">开启隧道</button></div></div></div>';
 }
 
 async function openTunBox(n){
@@ -3884,11 +3882,12 @@ function renderSelfSteal(d){
     html += '<div class="share">' + esc(cur.label) + ' 管理员：' + esc(cur.admin)
       + ' / ' + esc(cur.password || '') + (cur.version ? '（' + esc(cur.version) + '）' : '') + '</div>';
   }
-  html += '<label class="field"><span>自己域名</span><select id="ssDomain">'
-    + domainOpts + '</select></label>'
-    + '<label class="field"><span>伪装站</span><select id="ssService">'
-    + svcOpts + '</select></label>'
-    + '<div class="ssacts">'
+  html = '<div class="fgrp">' + html + '</div>';
+  html += '<div class="fgrp"><label class="field"><span>自己域名</span><select id="ssDomain">'
+    + domainOpts + '</select></label></div>'
+    + '<div class="fgrp"><label class="field"><span>伪装站</span><select id="ssService">'
+    + svcOpts + '</select></label></div>'
+    + '<div class="fgrp"><div class="ssacts">'
     + '<button class="primary" data-ssact="enable">' + (d.enabled ? '切换' : '开启') + '</button>';
   if(d.enabled){
     html += '<button data-ssact="update">更新伪装站</button>'
@@ -3898,7 +3897,7 @@ function renderSelfSteal(d){
     if(cur.admin) html += '<button data-ssact="password">改管理员密码</button>';
     html += '<button class="danger" data-ssact="disable">卸载</button>';
   }
-  html += '</div>';
+  html += '</div></div>';
   box.innerHTML = html;
   // 按钮固定排成两行：列数 = 按钮数的一半（向上取整）
   const acts = box.querySelector('.ssacts');

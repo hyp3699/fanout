@@ -233,6 +233,18 @@ const trojanNode = { file: 'trojan-tcp-tls-1.json', kind: 'trojan-tcp-tls', numb
 const trojanSheet = ctx.nodeSheetHTML(trojanNode, '{}');
 assert(trojanSheet.includes('Trojan fallback') && trojanSheet.includes('value="127.0.0.1"') && trojanSheet.includes('value="8080"') && trojanSheet.includes('id="nFallbackSave"'), 'Trojan 面板回显 fallback');
 assert(!flowSheet.includes('Trojan fallback'), '非 Trojan 面板没有 fallback 区');
+// v1.7.54：参数表单按功能分组（.fgrp）组间分隔线，全部协议统一，不只 HY2
+const fgrpCount = h => (h.match(/class="fgrp"/g) || []).length;
+assert(fgrpCount(hy2ParamsSheet) >= 7, 'HY2 管理区跳跃/混淆/伪装/bbr/带宽/忽略带宽/保存各一组');
+assert(/<div class="fgrp"><label class="chk"><input[^>]*id="nMasqOn"/.test(hy2ParamsSheet)
+  && hy2ParamsSheet.indexOf('nMasqType') > hy2ParamsSheet.indexOf('nMasqOn')
+  && hy2ParamsSheet.indexOf('nBBRProfile') > hy2ParamsSheet.indexOf('nMasqHeaders'), '伪装开关与子字段同组，bbr 另起一组');
+assert(fgrpCount(tuicSheet) >= 1 && fgrpCount(flowSheet) >= 1 && fgrpCount(trojanSheet) >= 1, 'TUIC/flow/Trojan 管理区有功能分组');
+const createSrc = fs.readFileSync('web.go', 'utf8');
+assert(fgrpCount(createSrc) >= 18, '添加入站表单全部协议参数区分组（协议/传输/安全/端口/SNI/证书/HY2/TUIC/flow/fallback/WG）');
+for (const id of ['ncProto', 'ncTransport', 'ncSecurity', 'ncPort', 'ncSNI', 'ncSelfSteal', 'ncHandshake', 'ncDomain', 'ncHop', 'ncObfs', 'ncBBRProfile', 'ncCongestion', 'ncFlow', 'ncFallbackServer', 'ncMTU'])
+  assert(createSrc.includes('id="' + id + '"'), '添加入站分组后字段还在：' + id);
+assert(fs.readFileSync('web/admin.css', 'utf8').includes('.fgrp{border-top:1px solid var(--line)'), '功能组之间有细分隔线样式');
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
 const wsNode = {
@@ -245,7 +257,8 @@ const wsSheet = ctx.nodeSheetHTML(wsNode, '{}');
 const rowStart = wsSheet.lastIndexOf('<div class="rowbtn">', wsSheet.indexOf('nEncToggle'));
 const rowEnd = wsSheet.indexOf('</div>', wsSheet.indexOf('nEncToggle'));
 const rowHtml = wsSheet.slice(rowStart, rowEnd);
-assert(rowHtml.includes('nCDNOpen') && rowHtml.includes('nTunOpen') && rowHtml.includes('nEncToggle'), 'CDN/隧道/加密三个按钮在同一排');
+assert(wsSheet.includes('nCDNOpen') && wsSheet.includes('nTunOpen') && wsSheet.includes('nEncToggle')
+  && fgrpCount(wsSheet) >= 3, 'CDN/隧道/加密各成一组分隔开（v1.7.54）');
 assert(!wsSheet.includes('nCDNZone') && !wsSheet.includes('nTunZone'), '节点面板里不再直接展开 CDN/隧道设置');
 assert(rSheet.includes('nEncToggle') && !rSheet.includes('nCDNOpen'), 'vless-reality 只有加密按钮，没有 CDN');
 ctx.infraState = { zones: [{ name: 'example.com' }] };
@@ -253,6 +266,7 @@ const cdnHtml = ctx.cdnBoxHTML(wsNode);
 assert(cdnHtml.includes('nCDNZone') && cdnHtml.includes('nCDNPrefix') && cdnHtml.includes('nCDNOn') && cdnHtml.includes('nCDNTok'), 'CDN 弹窗里有域名下拉、前缀、开启按钮和凭证');
 const tunHtml = ctx.tunBoxHTML(wsNode);
 assert(tunHtml.includes('nTunZone') && tunHtml.includes('nTunPrefix') && tunHtml.includes('nTunOn') && tunHtml.includes('nTunTok'), '隧道弹窗里有域名下拉、前缀、开启按钮和凭证');
+assert(fgrpCount(cdnHtml) >= 3 && fgrpCount(tunHtml) >= 3, 'CDN/隧道弹窗凭证与开启区按功能分组');
 await ctx.openCDNBox(wsNode);
 assert(el('#cdnbody').innerHTML.includes('nCDNZone'), 'CDN 弹窗能打开');
 await ctx.openTunBox(wsNode);
