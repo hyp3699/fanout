@@ -240,13 +240,15 @@ type node struct {
 	CertEligible bool   `json:"cert_eligible"` // 能不能换证书
 
 	// 运行态，读取时现查
-	Quick         bool            `json:"quick"`           // 临时隧道专用入站
-	QuickUnit     string          `json:"quick_unit"`      // cf-quick-… 服务名
-	QuickOn       bool            `json:"quick_on"`        // 隧道进程是否在跑
-	QuickDomain   string          `json:"quick_domain"`    // 当前 trycloudflare 域名
-	QuickLastFail string          `json:"quick_last_fail"` // 最后一次启动失败的原因（.lastfail）；没有为空
-	CDNDomains    []string        `json:"cdn_domains"`     // 链接里带 _cdn 的域名
-	PortOK        map[string]bool `json:"port_ok"`         // tcp/udp 是否已放行
+	Quick         bool            `json:"quick"`                    // 临时隧道专用入站
+	QuickUnit     string          `json:"quick_unit"`               // cf-quick-… 服务名
+	QuickOn       bool            `json:"quick_on"`                 // 隧道进程是否在跑
+	QuickDomain   string          `json:"quick_domain"`             // 当前 trycloudflare 域名
+	QuickLastFail string          `json:"quick_last_fail"`          // 最后一次启动失败的原因（.lastfail）；没有为空
+	CDNDomains    []string        `json:"cdn_domains"`              // 链接里带 _cdn 的域名
+	IPLimit       int             `json:"ip_limit,omitempty"`       // 每用户同时在线 IP 上限，0 = 不限
+	IPLimitBlock  string          `json:"ip_limit_block,omitempty"` // 不能设 IP 限制的原因，空 = 可以设
+	PortOK        map[string]bool `json:"port_ok"`                  // tcp/udp 是否已放行
 	HopOn         bool            `json:"hop_on"`
 	HopRange      string          `json:"hop_range,omitempty"` // 端口跳跃区间 min-max
 	ObfsOn        bool            `json:"obfs_on"`
@@ -767,6 +769,8 @@ func fillNodeRuntime(nodes []*node) {
 		// cdn_domains 永远是空，节点卡片上从不显示 CDN 标签、CDN 弹窗
 		// “已开的 CDN”也永远是“还没有开 CDN”。
 		n.CDNDomains = nodeCDNDomains(n)
+		n.IPLimit = nodeIPLimitOf(n.File)
+		n.IPLimitBlock = nodeIPLimitBlockReason(n)
 	}
 	// 有链接被纠正了路径，订阅文件也跟着重建一次。
 	if corrected {

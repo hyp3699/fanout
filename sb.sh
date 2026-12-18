@@ -7203,6 +7203,25 @@ def build():
     for k, v in (limits.get("users", {}) if isinstance(limits, dict) else {}).items():
         if isinstance(v, dict) and int(v.get("ip_limit") or 0) > 0 and k not in users:
             users[k] = {"speed": "10000MB", "mode": "bidirectional"}
+    # 节点 IP 限制：受限节点上的全部用户也要进占位名单，否则没设
+    # 用户级限制的人 matched rule 里没有用户名，节点级判定认不出来。
+    node_limits = limits.get("nodes", {}) if isinstance(limits, dict) else {}
+    if isinstance(node_limits, dict):
+        for fname, limit in node_limits.items():
+            if int(limit or 0) <= 0:
+                continue
+            doc = load(os.path.join(CONF_DIR, fname))
+            if not isinstance(doc, dict):
+                continue
+            for ib in doc.get("inbounds") or []:
+                if not isinstance(ib, dict):
+                    continue
+                for u in ib.get("users") or []:
+                    if not isinstance(u, dict):
+                        continue
+                    name = u.get("name") or u.get("username")
+                    if name and name not in users:
+                        users[name] = {"speed": "10000MB", "mode": "bidirectional"}
     if not users:
         return None
     rules, final = [], ""

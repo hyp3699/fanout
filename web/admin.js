@@ -397,6 +397,7 @@ function nodeBadges(n){
   else out.push(okT ? tag('ok', 'TCP 已放行') : tag('bad', '端口未放行'));
   if(n.quick) out.push(tag(n.quick_on ? 'ok' : '', n.quick_on ? '隧道运行中' : '隧道已停止'));
   if((n.cdn_domains || []).length) out.push(tag('acc', 'CDN'));
+  if(n.ip_limit) out.push(tag('acc', '每用户 IP 上限 ' + n.ip_limit));
   if(n.enc_on) out.push(tag('acc', 'VLESS 加密'));
   if(n.hop_on) out.push(tag('acc', '端口跳跃' + (n.hop_range ? ' ' + n.hop_range : '')));
   if(n.obfs_on) out.push(tag('acc', hy2ObfsName(n.obfs_type) + ' 混淆'));
@@ -927,6 +928,16 @@ function nodeSheetHTML(n, config){
     + '<div class="sec"><h3>用户<button data-credall="1" style="margin-left:auto">全部换新</button></h3>'
     + (users || '<div class="hintline">这个入站还没有用户</div>') + '</div>'
 
+    + '<div class="sec"><h3>IP 限制</h3><div class="fgrp">'
+    + (n.ip_limit_block
+      ? '<div class="hintline">' + esc(n.ip_limit_block) + '</div>'
+        + '<div class="rowbtn" style="margin-top:8px"><input id="nIPLimit" type="text" inputmode="numeric" value="" placeholder="不限" disabled style="flex:1;min-width:110px">'
+        + '<button class="primary" id="nIPLimitSave" disabled>保存</button></div>'
+      : '<div class="hintline">该节点上每个用户同时在线 IP 上限（0 不限）。检测到超限后约 10 秒内断开超限 IP 的连接；与用户管理里的用户 IP 上限叠加，两边都生效、取更严的。经 CDN / 隧道进来的流量认不出真实 IP，不受此限制。</div>'
+        + '<div class="rowbtn" style="margin-top:8px"><input id="nIPLimit" type="text" inputmode="numeric" value="' + esc(n.ip_limit || '') + '" placeholder="不限" style="flex:1;min-width:110px">'
+        + '<button class="primary" id="nIPLimitSave">保存</button></div>')
+    + '</div></div>'
+
     + ((n.quick || n.self_steal_mode === 'sni') ? '' : (('<div class="sec"><h3>修改端口</h3><div class="fgrp">'
       + '<div class="rowbtn"><input id="nPort" type="text" inputmode="numeric" value="' + n.port + '" style="flex:1;min-width:110px">'
       + '<button class="primary" id="nPortSave">保存</button></div></div></div>')))
@@ -1062,6 +1073,12 @@ function bindNodeSheet(n){
     run('/api/nodes/options', {file, mtu}, 'MTU 已保存', (e && e.currentTarget));
   };
   if($('#nWGLinks')) $('#nWGLinks').onclick = () => showNodeLinks(file);
+  if($('#nIPLimitSave')) $('#nIPLimitSave').onclick = e => {
+    const v = $('#nIPLimit').value.trim();
+    const limit = v === '' ? 0 : Number(v);
+    if(!Number.isInteger(limit) || limit < 0 || limit > 100) return toast('IP 上限填 0-100（0 不限）', true);
+    run('/api/nodes/ip-limit', {file, ip_limit: limit}, limit ? '节点 IP 上限已保存' : '节点 IP 限制已关闭', (e && e.currentTarget));
+  };
   const all = document.querySelector('#nodebody [data-credall]');
   if(all) all.onclick = async () => {
     if(!(await confirmBox('把这个入站所有用户的凭据都换一遍？'))) return;

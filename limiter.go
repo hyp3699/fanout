@@ -86,6 +86,13 @@ func buildLimiterDoc(confDir string, users map[string]map[string]any) map[string
 			speeds[n] = map[string]any{"speed": ipLimitPlaceholderSpeed, "mode": "bidirectional"}
 		}
 	}
+	// 节点 IP 限制：受限节点上的全部用户都要进占位名单，否则没设
+	// 用户级限制的人 matched rule 里没有用户名，节点级判定认不出来。
+	for n := range nodeLimitedNodeUsers(confDir) {
+		if _, ok := speeds[n]; !ok {
+			speeds[n] = map[string]any{"speed": ipLimitPlaceholderSpeed, "mode": "bidirectional"}
+		}
+	}
 	names := make([]string, 0, len(speeds))
 	for n := range speeds {
 		names = append(names, n)
@@ -185,6 +192,24 @@ func buildLimiterDoc(confDir string, users map[string]map[string]any) map[string
 		}},
 		"route": map[string]any{"rules": routeRules},
 	}
+}
+
+// nodeLimitedNodeUsers 返回设了节点 IP 限制的入站文件里的全部用户名
+// （占位进 limiter 认连接用，见 buildLimiterDoc）。
+func nodeLimitedNodeUsers(confDir string) map[string]bool {
+	out := map[string]bool{}
+	for file := range nodeIPLimits() {
+		var doc map[string]any
+		if readJSONFile(filepath.Join(confDir, file), &doc) != nil || doc == nil {
+			continue
+		}
+		for _, ib := range inboundsOf(doc) {
+			for _, name := range inboundUserNames(ib) {
+				out[name] = true
+			}
+		}
+	}
+	return out
 }
 
 // loadLimiterUsers 读限速数据。

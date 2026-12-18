@@ -100,6 +100,8 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 	}
 	// ShadowTLS 入站删了，内层 SS 一起清掉，不留孤儿入站（v1.5.24）。
 	_ = removeInnerSS(n)
+	// 节点 IP 限制记录随节点一起清，不留孤儿（同名重建不继承旧限制）。
+	purgeNodeIPLimit(file)
 	// 删掉的入站文件里可能有限速规则复制过的出站：限速文件跟着重建
 	_, _, _ = syncLimiterFile(lp.ConfDir)
 	_ = os.Remove(nodeURLFile(n))

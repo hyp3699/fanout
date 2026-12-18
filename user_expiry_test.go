@@ -243,7 +243,7 @@ func TestIPLimitKicks(t *testing.T) {
 		{ID: "b2", User: "bob", SourceIP: "8.8.8.8", Start: base},
 		{ID: "x1", User: "", SourceIP: "7.7.7.7", Start: base},
 	}
-	kick, online := ipLimitKicks(conns, map[string]int{"alice": 2})
+	kick, online := ipLimitKicks(conns, map[string]int{"alice": 2}, nil)
 	if strings.Join(kick, ",") != "a3,a4" {
 		t.Fatalf("应踢最新 IP 的连接 a3,a4，实际 %v", kick)
 	}
@@ -251,7 +251,7 @@ func TestIPLimitKicks(t *testing.T) {
 		t.Fatalf("在线 IP 不对: %v", online)
 	}
 	// 上限内不踢
-	kick, _ = ipLimitKicks(conns, map[string]int{"alice": 3})
+	kick, _ = ipLimitKicks(conns, map[string]int{"alice": 3}, nil)
 	if len(kick) != 0 {
 		t.Fatalf("上限内不应踢: %v", kick)
 	}

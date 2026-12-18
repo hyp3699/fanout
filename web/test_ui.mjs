@@ -174,11 +174,19 @@ assert(wgSheet.includes('限速/流量不支持') && wgSheet.includes('disabled'
 assert(wgSheet.includes('>换密钥</button>') && !wgSheet.includes('>换 UUID</button>'), 'WireGuard 用户行是换密钥不是换 UUID');
 assert(wgSheet.includes('修改端口'), 'WireGuard 弹窗保留改端口');
 
+// ---- 节点 IP 限制（每用户在该节点上限）----
+const ipSheet = ctx.nodeSheetHTML(Object.assign({}, ctx.nodesState.nodes[0], { ip_limit: 2 }), '{}');
+assert(ipSheet.includes('IP 限制') && ipSheet.includes('id="nIPLimit"') && ipSheet.includes('value="2"') && ipSheet.includes('id="nIPLimitSave"'), '节点弹窗有 IP 限制设置并回显上限');
+assert(ipSheet.includes('每用户') || ipSheet.includes('每个用户'), 'IP 限制说明每用户口径');
+assert(ctx.nodeBadges(Object.assign({}, ctx.nodesState.nodes[0], { ip_limit: 2 })).includes('每用户 IP 上限 2'), '节点卡片显示 IP 上限标签');
+const ipBlockedSheet = ctx.nodeSheetHTML(Object.assign({}, wgNode, { ip_limit_block: 'WireGuard 没有用户名身份（auth_user），IP 限制不支持' }), '{}');
+assert(ipBlockedSheet.includes('IP 限制不支持') && ipBlockedSheet.includes('id="nIPLimitSave" disabled'), 'WG 节点 IP 限制入口禁用并说明');
+
 // ---- 后端详情面板 ----
 const sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
 assert(sheet.includes('修改端口') && sheet.includes('Reality 伪装域名'), '入站面板有端口与 Reality 区块');
 assert(sheet.includes('data-uuid-rotate="u1"'), '入站面板能换 UUID');
-assert(!sheet.includes('CDN'), 'vless-reality 不该出现 CDN 区块');
+assert(!sheet.includes('开启 CDN') && !sheet.includes('nCDNOpen'), 'vless-reality 不该出现 CDN 区块');
 const hy2Sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[1], '{}');
 assert(hy2Sheet.includes('端口跳跃') && hy2Sheet.includes('混淆'), 'hy2 面板有跳跃与混淆');
 assert(/端口跳跃<span[^>]*id="nHopRange"[^>]*>20000-20100<\/span>/.test(hy2Sheet), 'hy2 端口跳跃标签旁显示区间');

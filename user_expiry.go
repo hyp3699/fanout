@@ -26,6 +26,16 @@ package main
 // clash_api 由面板自动在 config.json 里开（127.0.0.1:9095 + 随机
 // secret）；已有 clash_api 配置时沿用现有的。经 CDN / SNI 分流
 // 且来源 IP 被剥成 127.0.0.1 的节点认不出真实 IP，限制对它不生效。
+//
+// 节点 IP 限制（每用户在该节点上限）：同一份 user_limits.json 的
+// nodes 段按入站文件名存上限。连接属于哪个节点从 clash_api 的
+// metadata.type 认（"vless/vless-1" 后半段是入站 tag，v1.14.7
+// 本地实测）；受限节点上的全部用户都进 limiter 占位名单，
+// 否则没设用户级限制的人 matched rule 里没有用户名、认不出来。
+// 与用户级限制叠加：两边都判定，任一超限就踢（实际取更严的）。
+// WireGuard（无 auth_user）、cf 隧道 / CDN / 固定隧道（来源 IP 是
+// Cloudflare 边缘）、SNI 分流偷自己（来源 IP 被剥）、Snell 与 SS
+// 单用户方法（无 users 数组）不生效，设置入口禁用并报错，不存假限制。
 
 import (
 	"encoding/json"
@@ -59,6 +69,8 @@ type savedInboundUser struct {
 
 type userLimitStore struct {
 	Users map[string]*userLimitEntry `json:"users"`
+	// Nodes 是节点 IP 限制：入站文件名 → 每用户同时在线 IP 上限（0/缺失 = 不限）。
+	Nodes map[string]int `json:"nodes,omitempty"`
 }
 
 // userLimitsPath 是到期/IP 限制存储（与限速/流量同在 user_manager 下）。
@@ -69,13 +81,16 @@ func userLimitsPath() string {
 var userLimitMu sync.Mutex
 
 func loadUserLimits() *userLimitStore {
-	st := &userLimitStore{Users: map[string]*userLimitEntry{}}
+	st := &userLimitStore{Users: map[string]*userLimitEntry{}, Nodes: map[string]int{}}
 	blob, err := os.ReadFile(userLimitsPath())
 	if err != nil {
 		return st
 	}
 	if json.Unmarshal(blob, st) != nil || st.Users == nil {
 		st.Users = map[string]*userLimitEntry{}
+	}
+	if st.Nodes == nil {
+		st.Nodes = map[string]int{}
 	}
 	return st
 }
@@ -148,6 +163,123 @@ func ipLimitedUsers() map[string]int {
 		}
 	}
 	return out
+}
+
+// nodeIPLimits 返回节点 IP 限制（入站文件名 → 每用户上限）。
+func nodeIPLimits() map[string]int {
+	out := map[string]int{}
+	for file, limit := range loadUserLimits().Nodes {
+		if limit > 0 {
+			out[file] = limit
+		}
+	}
+	return out
+}
+
+// nodeIPLimitOf 取一个节点的每用户 IP 上限（0 = 不限）。
+func nodeIPLimitOf(file string) int {
+	return loadUserLimits().Nodes[file]
+}
+
+// nodeIPLimitBlockReason 节点为什么不能设 IP 限制（空 = 可以设）。
+// 来源 IP 认不出真实客户端、或没有 auth_user 身份的节点设了也不生效，
+// 入口禁用并说明，不存假限制。
+func nodeIPLimitBlockReason(n *node) string {
+	switch {
+	case n.Kind == wgKind:
+		return "WireGuard 没有用户名身份（auth_user），IP 限制不支持"
+	case n.Quick:
+		return "cf 隧道进来的来源 IP 是 Cloudflare 边缘地址，认不出真实 IP，IP 限制不支持"
+	case len(n.CDNDomains) > 0:
+		return "该节点已开 CDN，来源 IP 是 Cloudflare 边缘地址，认不出真实 IP，IP 限制不支持；关掉 CDN 后可设"
+	case n.SelfStealMode == selfStealModeSNI:
+		return "SNI 分流的偷自己节点来源 IP 被剥成 127.0.0.1，认不出真实 IP，IP 限制不支持"
+	case n.Kind == "snell":
+		return "Snell 没有用户数组（共享密钥），分不清用户，IP 限制不支持"
+	case n.Kind == "shadowsocks" && (n.Method == "none" || n.Method == "2022-blake3-chacha20-poly1305"):
+		return "该 Shadowsocks 方法是单用户（没有用户数组），分不清用户，IP 限制不支持"
+	}
+	for _, l := range n.Links {
+		if strings.Contains(l, "Tunnel-") {
+			return "该节点已开固定隧道，来源 IP 是 Cloudflare 边缘地址，认不出真实 IP，IP 限制不支持"
+		}
+	}
+	return ""
+}
+
+// setNodeIPLimit 设置节点每用户 IP 上限（0 = 关闭）。与用户级限制
+// 同一档：检测+踢超限，需 -xhttp-limiter 内核，不支持直接报错。
+func setNodeIPLimit(file string, limit int) error {
+	if limit < 0 || limit > 100 {
+		return fmt.Errorf("IP 上限填 0–100（0 = 不限）")
+	}
+	n, _, err := loadNode(file)
+	if err != nil {
+		return err
+	}
+	if limit > 0 {
+		if reason := nodeIPLimitBlockReason(n); reason != "" {
+			return fmt.Errorf("%s", reason)
+		}
+		if !speedReady() {
+			return fmt.Errorf("当前 sing-box 内核不支持 IP 限制，请先换成带 bandwidth-limiter 的 -xhttp-limiter 版本")
+		}
+	}
+	userLimitMu.Lock()
+	st := loadUserLimits()
+	old := st.Nodes[file]
+	if limit == 0 {
+		delete(st.Nodes, file)
+	} else {
+		st.Nodes[file] = limit
+	}
+	if err := saveUserLimits(st); err != nil {
+		userLimitMu.Unlock()
+		return err
+	}
+	userLimitMu.Unlock()
+	if old == limit {
+		return nil
+	}
+	rollback := func(err error) error {
+		userLimitMu.Lock()
+		st2 := loadUserLimits()
+		if old == 0 {
+			delete(st2.Nodes, file)
+		} else {
+			st2.Nodes[file] = old
+		}
+		_ = saveUserLimits(st2)
+		userLimitMu.Unlock()
+		_ = syncLimiterAndReload()
+		return err
+	}
+	// 受限节点上的用户要进 limiter 占位名单认连接；已装的
+	// speed_limit_sync.py 同步到新版，否则 ExecReload 时会抹掉。
+	if layoutOverride == nil {
+		_ = installSpeedHook()
+	}
+	if limit > 0 {
+		if err := ensureClashAPI(); err != nil {
+			return rollback(fmt.Errorf("开启连接统计（clash_api）失败：%w", err))
+		}
+	}
+	if err := syncLimiterAndReload(); err != nil {
+		return rollback(err)
+	}
+	return nil
+}
+
+// purgeNodeIPLimit 删节点时清掉其 IP 限制记录，不留孤儿。
+func purgeNodeIPLimit(file string) {
+	userLimitMu.Lock()
+	defer userLimitMu.Unlock()
+	st := loadUserLimits()
+	if _, ok := st.Nodes[file]; !ok {
+		return
+	}
+	delete(st.Nodes, file)
+	_ = saveUserLimits(st)
 }
 
 // ---- 到期停用 / 恢复 ----
@@ -597,12 +729,14 @@ func ensureClashAPI() error {
 type clashConn struct {
 	ID       string
 	User     string
+	Node     string // 入站 tag（metadata.type 后半段），认不出为空
 	SourceIP string
 	Start    time.Time
 }
 
 // parseClashConns 解析 /connections 返回；用户名从 matched rule 里认
-// （"auth_user=<名> => route(limit-users)"，见文件头注释）。
+// （"auth_user=<名> => route(limit-users)"，见文件头注释），节点从
+// metadata.type 认（"vless/vless-1"，斜杠后是入站 tag）。
 func parseClashConns(blob []byte) []clashConn {
 	var doc struct {
 		Connections []struct {
@@ -611,6 +745,7 @@ func parseClashConns(blob []byte) []clashConn {
 			Start    string `json:"start"`
 			Metadata struct {
 				SourceIP string `json:"sourceIP"`
+				Type     string `json:"type"`
 			} `json:"metadata"`
 		} `json:"connections"`
 	}
@@ -620,30 +755,79 @@ func parseClashConns(blob []byte) []clashConn {
 	var out []clashConn
 	for _, c := range doc.Connections {
 		user := ""
-		if strings.HasPrefix(c.Rule, "auth_user=") {
-			rest := strings.TrimPrefix(c.Rule, "auth_user=")
-			if i := strings.Index(rest, " =>"); i > 0 {
-				user = rest[:i]
+		if i := strings.Index(c.Rule, "auth_user="); i >= 0 {
+			rest := c.Rule[i+len("auth_user="):]
+			if j := strings.Index(rest, " =>"); j > 0 {
+				user = rest[:j]
 			}
 		}
+		node := ""
+		if i := strings.Index(c.Metadata.Type, "/"); i >= 0 {
+			node = c.Metadata.Type[i+1:]
+		}
 		start, _ := time.Parse(time.RFC3339Nano, c.Start)
-		out = append(out, clashConn{ID: c.ID, User: user, SourceIP: c.Metadata.SourceIP, Start: start})
+		out = append(out, clashConn{ID: c.ID, User: user, Node: node, SourceIP: c.Metadata.SourceIP, Start: start})
 	}
 	return out
 }
 
-// ipLimitKicks 判定要踢的连接：每用户按 IP 的最早连接时间排序，
-// 前 limit 个 IP 放行，其余 IP 的连接全踢。返回要踢的连接 ID 与
-// 每用户当前在线 IP（界面显示用）。
-func ipLimitKicks(conns []clashConn, limits map[string]int) (kick []string, online map[string][]string) {
+// excessConnIDs 一组连接里超出 IP 上限的连接：按 IP 的最早连接时间
+// 排序，前 limit 个 IP 放行，其余 IP 的连接全踢。
+func excessConnIDs(list []clashConn, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+	firstSeen := map[string]time.Time{}
+	for _, c := range list {
+		if t, ok := firstSeen[c.SourceIP]; !ok || c.Start.Before(t) {
+			firstSeen[c.SourceIP] = c.Start
+		}
+	}
+	if len(firstSeen) <= limit {
+		return nil
+	}
+	ips := make([]string, 0, len(firstSeen))
+	for ip := range firstSeen {
+		ips = append(ips, ip)
+	}
+	sort.Slice(ips, func(i, j int) bool {
+		if !firstSeen[ips[i]].Equal(firstSeen[ips[j]]) {
+			return firstSeen[ips[i]].Before(firstSeen[ips[j]])
+		}
+		return ips[i] < ips[j]
+	})
+	excess := map[string]bool{}
+	for _, ip := range ips[limit:] {
+		excess[ip] = true
+	}
+	var out []string
+	for _, c := range list {
+		if excess[c.SourceIP] {
+			out = append(out, c.ID)
+		}
+	}
+	return out
+}
+
+// ipLimitKicks 判定要踢的连接：用户级限制按用户分组（全节点合计），
+// 节点级限制按「节点 tag + 用户」分组（nodeLimits 以入站 tag 为键），
+// 两边都判定、任一超限就踢。返回要踢的连接 ID 与每用户当前在线
+// IP（界面显示用）。
+func ipLimitKicks(conns []clashConn, limits map[string]int, nodeLimits map[string]int) (kick []string, online map[string][]string) {
 	online = map[string][]string{}
 	byUser := map[string][]clashConn{}
+	byNodeUser := map[string][]clashConn{}
 	for _, c := range conns {
 		if c.User == "" || c.SourceIP == "" {
 			continue
 		}
 		byUser[c.User] = append(byUser[c.User], c)
+		if c.Node != "" && nodeLimits[c.Node] > 0 {
+			key := c.Node + "\x00" + c.User
+			byNodeUser[key] = append(byNodeUser[key], c)
+		}
 	}
+	kickSet := map[string]bool{}
 	for user, list := range byUser {
 		firstSeen := map[string]time.Time{}
 		for _, c := range list {
@@ -662,22 +846,37 @@ func ipLimitKicks(conns []clashConn, limits map[string]int) (kick []string, onli
 			return ips[i] < ips[j]
 		})
 		online[user] = ips
-		limit := limits[user]
-		if limit <= 0 || len(ips) <= limit {
-			continue
+		for _, id := range excessConnIDs(list, limits[user]) {
+			kickSet[id] = true
 		}
-		excess := map[string]bool{}
-		for _, ip := range ips[limit:] {
-			excess[ip] = true
+	}
+	for key, list := range byNodeUser {
+		tag := strings.SplitN(key, "\x00", 2)[0]
+		for _, id := range excessConnIDs(list, nodeLimits[tag]) {
+			kickSet[id] = true
 		}
-		for _, c := range list {
-			if excess[c.SourceIP] {
-				kick = append(kick, c.ID)
-			}
-		}
+	}
+	for id := range kickSet {
+		kick = append(kick, id)
 	}
 	sort.Strings(kick)
 	return kick, online
+}
+
+// nodeLimitsByTag 把节点 IP 限制（按文件名存）换算成按入站 tag 的
+// 映射（连接判定用）；节点文件已删的跳过。
+func nodeLimitsByTag() map[string]int {
+	byFile := nodeIPLimits()
+	if len(byFile) == 0 {
+		return nil
+	}
+	out := map[string]int{}
+	for _, a := range scanAdopted(panelPaths().ConfDir) {
+		if limit := byFile[a.File]; limit > 0 {
+			out[a.Tag] = limit
+		}
+	}
+	return out
 }
 
 // onlineIPsCache 最近一次轮询看到的每用户在线 IP（界面显示）。
@@ -698,10 +897,12 @@ func onlineIPsOf(name string) []string {
 
 var clashHTTPClient = &http.Client{Timeout: 5 * time.Second}
 
-// pollIPLimits 拉一次连接表，踢超限 IP 的连接。没有 IP 受限用户时不拉。
+// pollIPLimits 拉一次连接表，踢超限 IP 的连接。用户级与节点级
+// 都没有限制时不拉。
 func pollIPLimits() {
 	limits := ipLimitedUsers()
-	if len(limits) == 0 {
+	nodeLimits := nodeLimitsByTag()
+	if len(limits) == 0 && len(nodeLimits) == 0 {
 		return
 	}
 	addr, secret, ok := clashAPIConf()
@@ -725,7 +926,7 @@ func pollIPLimits() {
 	if resp.StatusCode != http.StatusOK {
 		return
 	}
-	kick, online := ipLimitKicks(parseClashConns(blob), limits)
+	kick, online := ipLimitKicks(parseClashConns(blob), limits, nodeLimits)
 	onlineIPsCache.Lock()
 	onlineIPsCache.ips = online
 	onlineIPsCache.at = time.Now()
@@ -798,6 +999,26 @@ func apiUserLimit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := setUserLimit(in.Name, in.ExpireAt, in.IPLimit); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// apiNodeIPLimit 设置节点每用户 IP 上限（节点管理弹窗）。
+func apiNodeIPLimit(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	var in struct {
+		File    string `json:"file"`
+		IPLimit int    `json:"ip_limit"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+		return
+	}
+	if err := setNodeIPLimit(in.File, in.IPLimit); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
