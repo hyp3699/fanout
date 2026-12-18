@@ -3609,13 +3609,6 @@ document.addEventListener('click', async e => {
   }
 });
 
-async function syncFirewall(){
-  const d = await postJSON('/api/firewall', {action: 'sync'});
-  if(d.error) return toast(d.error, true);
-  toast('已补齐 ' + (d.count || 0) + ' 条放行');
-  loadSystem();
-}
-
 // ---- 防火墙：已放行端口管理 / 放行端口 ----
 
 // 单个 IP 限制的显示文字。
@@ -3828,16 +3821,8 @@ function renderFwAllowList(){
   }).join('');
   $('#fwabody').innerHTML = '<div class="sec" style="border-top:0;margin-top:0;padding-top:0"><h3>监听中未放行的端口</h3>'
     + (d.ss_ok === false ? '<div class="hintline">读不到 ss，只列出 sing-box 入站端口。</div>' : '')
-    + '<div class="dlist">' + (rows || '<div class="hintline">没有监听中未放行的端口</div>') + '</div>'
-    + '<div class="rowbtn"><button id="fwaSyncAll">一键放行全部入站</button></div></div>';
+    + '<div class="dlist">' + (rows || '<div class="hintline">没有监听中未放行的端口</div>') + '</div></div>';
   dselSyncAll($('#fwabody'));
-  if($('#fwaSyncAll')) $('#fwaSyncAll').onclick = async e => {
-    const r = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'sync'}));
-    if(r.error) return toast(r.error, true);
-    toast('已补齐 ' + (r.count || 0) + ' 条放行');
-    closeModal('fwalllow');
-    loadSystem();
-  };
 }
 
 // 放行设置视图：端口 + 协议 + IP 限制 + 确认放行。

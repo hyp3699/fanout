@@ -502,7 +502,7 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
    VPS 弹窗（srv*/ssh*/term*/fw*/fm*/unlockbox）底栏保持原有样式不变。 */
 @media (max-width:640px){
   .modal{inset:0;height:auto;overscroll-behavior:contain;touch-action:pan-y}
-  #srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwmanage .sheet .foot,#fwalllow .sheet .foot,#fwpm .sheet .foot,#fwf2b .sheet .foot{
+  #srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwf2b .sheet .foot{
     position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }
 
@@ -603,18 +603,19 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #nodecreate .srvres{margin:0}
 /* v1.7.60：全站非 VPS 弹窗底栏统一成图 1（添加入站）的等宽大按钮风格：
    左右对称 12px 边距、可见按钮等宽撑满、隐藏按钮/占位 spacer 不占位、单按钮整行；
-   VPS 弹窗（#srvbox/#srvadd/#srvedit/#srvrev/#sshbox/#sshedit/#termpick/#fwmanage/#fwalllow/
-   #fwmgr/#fwkeys/#fwpm/#fwf2b/#fmbox/#fmedit/#unlockbox）用 :not() 严格排除。 */
-.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot{
+   端口管理 #fwmanage、放行端口 #fwalllow、端口流量网速 新增/修改 #fwpm 也并入本规则；
+   其余 VPS 弹窗（#srvbox/#srvadd/#srvedit/#srvrev/#sshbox/#sshedit/#termpick/#fwmgr/
+   #fwkeys/#fwf2b/#fmbox/#fmedit/#unlockbox）用 :not() 严格排除。 */
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot{
   display:flex;flex-wrap:wrap;align-items:stretch;gap:10px;
   padding:10px 12px calc(12px + env(safe-area-inset-bottom));
 }
-.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.spacer{display:none}
-.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>button{
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.spacer{display:none}
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>button{
   flex:1 1 0;min-width:0;width:auto;min-height:42px;padding:10px 14px;
   justify-content:center;border-radius:10px;font-size:14px;font-weight:500;
   overflow:hidden;text-overflow:ellipsis;
 }
-.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.count:not(:empty){
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.count:not(:empty){
   flex:1 1 100%;min-width:0;margin:0;white-space:normal;line-height:1.5;text-align:left;
 }

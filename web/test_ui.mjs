@@ -260,13 +260,18 @@ assert(adminCssV1758.includes('.fgrp{border-top:1px solid var(--line)'), '节点
 assert(adminCssV1758.includes('#nodecreate .fgrp{margin:0;border:1px solid var(--line);border-radius:10px;background:#12161d;padding:12px}'), '添加节点卡片为圆角暗底分组');
 assert(adminCssV1758.includes('#nodecreate .fgrp>h3::before'), '添加节点卡片小标题带强调条');
 assert(adminCssV1758.includes('#nodecreate .ncgrid{display:grid'), '添加节点短字段两列自适应排布');
-const unifiedFootSelV1758 = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
+const unifiedFootSelV1758 = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
 assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot{') && adminCssV1758.includes('display:flex;flex-wrap:wrap;align-items:stretch;gap:10px'), 'v1.7.60：全站非 VPS 弹窗底栏统一为等宽弹性大按钮');
 assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>button{') && adminCssV1758.includes('flex:1 1 0;min-width:0;width:auto;min-height:42px;padding:10px 14px'), '底栏按钮等宽撑满、42px 高、10px 14px 内边距');
 assert(adminCssV1758.includes('justify-content:center;border-radius:10px;font-size:14px;font-weight:500'), '底栏按钮圆角 10px、14px 字重 500 对齐添加入站图 1');
 assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>.spacer{display:none}'), '底栏 spacer 不占位，按钮左右对称');
 assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>.count:not(:empty){'), '底栏提示文字单独占行不挤按钮');
 assert(!adminCssV1758.includes('#nodecreate .sheet .foot{') && !adminCssV1758.includes('.cfmodal .sheet .foot{') && !adminCssV1758.includes('#submgr .smfoot{display:grid'), '添加入站/CF/用户详情旧底栏特例已并入统一规则');
+// v1.7.61：端口管理 #fwmanage、放行端口 #fwalllow、端口流量网速 新增/修改 #fwpm 三个弹窗也并入统一底栏
+for (const id of ['fwmanage', 'fwalllow', 'fwpm'])
+  assert(!unifiedFootSelV1758.includes(':not(#' + id + ')'), 'v1.7.61：' + id + ' 弹窗并入等宽大按钮底栏');
+for (const id of ['fwmgr', 'fwkeys', 'fwf2b', 'fmbox', 'fmedit'])
+  assert(unifiedFootSelV1758.includes(':not(#' + id + ')'), '其余 VPS/终端弹窗仍排除在统一底栏之外：' + id);
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
 const wsNode = {
@@ -1246,6 +1251,8 @@ assert(el('#fwatitle').textContent === '放行端口', '顶部标题是「放行
 assert(fs.readFileSync('web.go', 'utf8').includes('<button class="primary" id="fwatitle" data-fwaview="form"'), '放行弹窗顶部「放行端口」是可点的按钮');
 assert(!el('#fwabody').innerHTML.includes('放行设置') && !el('#fwabody').innerHTML.includes('fwaPort'), '列表视图底部不再堆放行设置表单');
 assert(el('#fwabody').innerHTML.includes('data-fwallow="8443"'), '列表每行有放行按钮');
+assert(!el('#fwabody').innerHTML.includes('一键放行全部入站') && !el('#fwabody').innerHTML.includes('fwaSyncAll'), 'v1.7.61：放行端口列表去掉「一键放行全部入站」按钮');
+assert(!fs.readFileSync('web/admin.js', 'utf8').includes('一键放行全部入站') && !fs.readFileSync('web/admin.js', 'utf8').includes('fwaSyncAll'), 'v1.7.61：admin.js 不再有一键放行全部入站按钮与点击逻辑');
 // 点顶部按钮进放行设置，再点（返回列表）回列表
 const fwTitleBtn = mkBtn({ fwaview: 'form' }, (sel) => sel === '[data-fwaview]' ? fwTitleBtn : null);
 await fireClick(fwTitleBtn);
@@ -1503,11 +1510,14 @@ assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 9, '手机端
   // v1.7.60：手机弹窗铺满整个视口，不再用 100svh 定高导致底部漏出底层页面
   assert(!/\.modal\{[^}]*100svh/.test(adminCss), '弹窗不再用 100svh 定高（地址栏收起时底部漏底）');
   assert(adminCss.includes('.modal{inset:0;height:auto;overscroll-behavior:contain;touch-action:pan-y}'), '手机弹窗 inset:0 铺满整个视口');
-  const footSel = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
+  const footSel = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmgr):not(#fwkeys):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
   assert(adminCss.includes(footSel + ' .sheet .foot{'), '非 VPS 弹窗统一底栏选择器排除所有 VPS 弹窗');
   for (const id of ['confirmbox', 'updbox', 'promptbox', 'qrbox', 'ovpnbox', 'certrenew', 'cfmtunnew', 'cfmdnsform', 'submgr', 'subsitebox', 'nodecreate', 'settings', 'certnew'])
     assert(!footSel.includes(':not(#' + id + ')'), '非 VPS 弹窗不被排除：' + id);
-  assert(adminCss.includes('#srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwmanage .sheet .foot,#fwalllow .sheet .foot,#fwpm .sheet .foot,#fwf2b .sheet .foot{\n    position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}'), 'VPS 弹窗底栏保持原手机样式不变');
+  for (const id of ['fwmanage', 'fwalllow', 'fwpm'])
+    assert(!footSel.includes(':not(#' + id + ')'), 'v1.7.61：' + id + ' 不再按 VPS 弹窗排除，改用统一等宽大按钮底栏');
+  assert(adminCss.includes('#srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwf2b .sheet .foot{\n    position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}'), 'VPS 弹窗底栏保持原手机样式不变');
+  assert(!adminCss.includes('#fwmanage .sheet .foot,#fwalllow .sheet .foot,#fwpm .sheet .foot'), 'v1.7.61：三个防火墙弹窗底栏不再套 VPS 手机底栏上移样式');
   assert(adminCss.includes('@media (max-width:640px){ #fwpm .sheet,#fwf2b .sheet{width:100%} }'), 'VPS 端口限制/Fail2ban 弹窗手机端铺满宽度（修右露 48px 底层页面）');
 }
 {
