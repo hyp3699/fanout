@@ -688,6 +688,15 @@ func buildSelfStealNginxConf(st selfStealState, certPath, keyPath string) string
 	if selfStealNginxHTTP2On() {
 		listenH2, h2On = "", "\n    http2 on;"
 	}
+	// 订阅域名就是这个伪装站域名时，把用户订阅片段的 include 直接写进
+	// HTTPS server 块（放在 location / 之前）。这样以后点「更新伪装站」
+	// 重写本文件、或重新开启伪装站，订阅 include 都不会被冲掉。
+	subInc := ""
+	if host, _ := nginxSubDomain(); host != "" && strings.EqualFold(host, st.Domain) {
+		if dir := panelPaths().NginxUserDir; dir != "" {
+			subInc = "    include " + dir + "/*.conf;\n"
+		}
+	}
 	return fmt.Sprintf(`# fanout Reality 偷自己伪装站（%s）：只听本机回环，
 # Reality 入站把探测连接整条转到这里。不要改成对外监听，
 # 否则同一网站会在两个端口出现，反而露馅。
@@ -705,7 +714,7 @@ server {
     ssl_certificate_key %s;
     ssl_protocols TLSv1.2 TLSv1.3;
     client_max_body_size 0;
-    location / {
+%s    location / {
         proxy_pass http://127.0.0.1:%d;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -730,7 +739,7 @@ server {
     }
 }
 `, selfStealServiceLabel(st.Service), st.Domain, st.NginxPort, listenH2, h2On, st.Domain,
-		certPath, keyPath, st.servicePort())
+		certPath, keyPath, subInc, st.servicePort())
 }
 
 // selfStealNginxHTTP2On 本机 nginx 是否认「http2 on;」（≥ 1.25.1）。

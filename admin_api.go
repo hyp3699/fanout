@@ -163,6 +163,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/nginx/status", handleNginxStatus)
 	mux.HandleFunc("/api/nginx/sites", handleNginxSites)
 	mux.HandleFunc("/api/nginx/site", handleNginxSite)
+	mux.HandleFunc("/api/nginx/subsite", handleNginxSubSite)
 	mux.HandleFunc("/api/nginx/save", handleNginxSave)
 	mux.HandleFunc("/api/nginx/delete", handleNginxDelete)
 	mux.HandleFunc("/api/nginx/proxy", handleNginxProxy)

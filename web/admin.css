@@ -168,15 +168,61 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
 #qrbox .qrimg{width:min(280px,70vw);height:auto;background:#fff;padding:10px;border-radius:6px}
 #qrbox .qrshare{margin-top:10px;text-align:left}
 
-/* 用户详情弹窗：同 qrbox 豁免手机全屏抽屉，居中、高度随内容（内部滚动兜底），
-   不再内容在顶、按钮在底、中间大片空白。 */
+/* 用户详情弹窗：手机端分组卡片布局。居中对话框、高度随内容（内部滚动兜底），
+   不再内容在顶、按钮在底、中间大片黑空白。订阅信息独立卡片（URL 可复制/
+   二维码 + 修改订阅域名入口），节点/限制/操作分组排布，底部两键等宽对称。 */
 #submgr.modal{padding:20px;align-items:center;justify-content:center}
-#submgr .sheet{width:min(560px,calc(100vw - 40px));height:auto;max-height:86vh;min-height:0;border-radius:6px;border:1px solid var(--line)}
-#submgr .sheet .head,#submgr .sheet .foot{flex:none}
-#submgr .sheet .body{flex:1 1 auto;min-height:0;overflow:auto}
-#submgr .sheet .body>.fgrp:first-child{border-top:0;padding-top:0}
-#submgr .sheet .foot{border-radius:0 0 6px 6px}
-#submgr .linkbox{max-height:76px}
+#submgr .sheet{width:min(520px,calc(100vw - 32px));height:auto;max-height:86vh;max-height:86svh;min-height:0;border-radius:10px;border:1px solid var(--line)}
+#submgr .sheet .head{flex:none;padding:12px 14px;border-radius:10px 10px 0 0}
+#submgr .sheet .body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px;display:flex;flex-direction:column;gap:10px}
+#submgr .sheet .body>.fgrp{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px;margin:0}
+#submgr .sheet .body>.fgrp>h3{font-size:11px;font-weight:600;color:var(--dim);letter-spacing:.5px;margin:0 0 9px}
+#submgr .linkbox{max-height:none;font-size:12px;line-height:1.6;padding:9px 10px;border-radius:8px}
+#submgr #smURL,#submgr #smJSONURL{margin:0}
+#submgr #smURL.empty{color:var(--dim)}
+#submgr .smactions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px}
+#submgr .smactions.smsingle{grid-template-columns:1fr}
+#submgr .smactions.smops{grid-template-columns:repeat(3,minmax(0,1fr))}
+#submgr .smactions button{width:100%;min-height:36px;justify-content:center;padding:6px 8px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#submgr .smdomain{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);font-size:11px;color:var(--dim);min-width:0}
+#submgr .smdomaintext{flex:1 1 120px;min-width:0;overflow-wrap:anywhere}
+#submgr .smdomaintext b{color:var(--text);font-weight:600}
+#submgr #smDomainBtn{flex:none;font-size:11px;min-height:30px;padding:4px 10px;border-radius:7px}
+#submgr #smJSONWrap{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+#submgr #smJSONWrap .linkbox{margin:0}
+#submgr #smJSONHint{margin-top:8px}
+#submgr .smbadges{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+#submgr .smbadges .badge{white-space:normal}
+#submgr .smlinks{color:var(--dim);font-size:11px;margin-top:7px}
+#submgr .smkv{display:flex;align-items:flex-start;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12px;min-width:0}
+#submgr .smkv:first-child{padding-top:0}
+#submgr .smkv:last-child{border-bottom:0;padding-bottom:0}
+#submgr .smkv>span{flex:0 0 54px;color:var(--dim);font-size:11px;line-height:1.6}
+#submgr .smkv>b{flex:1;min-width:0;font-weight:500;line-height:1.6;overflow-wrap:anywhere}
+#submgr .smfoot{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:none;padding:10px 12px;border-radius:0 0 10px 10px}
+#submgr .smfoot .spacer{display:none}
+#submgr .smfoot button{width:100%;min-height:38px;justify-content:center;font-size:13px}
+#submgr .smfoot .danger{color:var(--bad);border-color:rgba(194,84,80,.35)}
+@media (max-width:640px){
+  #submgr.modal{padding:10px}
+  #submgr .sheet{width:100%;max-height:92vh;max-height:92svh;border-radius:12px}
+  #submgr .sheet .head{border-radius:12px 12px 0 0}
+  #submgr .sheet .body{padding:10px;gap:8px}
+  #submgr .sheet .body>.fgrp{padding:11px}
+  #submgr .smfoot{padding:10px 10px calc(10px + env(safe-area-inset-bottom));border-radius:0 0 12px 12px}
+  #submgr .smactions.smops{grid-template-columns:1fr 1fr}
+  #submgr .smactions.smops button:last-child{grid-column:1 / -1}
+  #submgr .smactions button{min-height:40px;font-size:13px}
+  #submgr #smDomainBtn{min-height:36px;font-size:12px}
+  #submgr .smfoot button{min-height:42px;font-size:14px}
+}
+
+/* 修改订阅域名弹窗：同 confirmbox 在手机端居中、高度随内容 */
+#subsitebox.modal{padding:20px;align-items:center;justify-content:center}
+#subsitebox .sheet{width:min(460px,calc(100vw - 32px));height:auto;max-height:86vh;max-height:86svh;min-height:0;border-radius:10px;border:1px solid var(--line)}
+#subsitebox .sheet .body{flex:none;overflow:auto}
+#subsitebox .sheet .head{border-radius:10px 10px 0 0}
+#subsitebox .sheet .foot{border-radius:0 0 10px 10px}
 
 /* 出口导出到手机弹窗：同 qrbox 豁免手机全屏抽屉，居中小对话框。
    v1.7.33：body 必须能收缩（flex:1 + min-height:0）内部滚动，head/foot 固定不被顶走。
@@ -458,6 +504,6 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
   .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
   /* 居中小弹窗（确认/更新/解锁/输入/文本框/二维码/出口导出/续期/CF 子弹窗）
      不吃底栏上移样式，否则底部多一截空白、按钮左偏。 */
-  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew) .sheet .foot{
+  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew):not(#submgr):not(#subsitebox) .sheet .foot{
     position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }

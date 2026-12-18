@@ -33,6 +33,42 @@ func handleNginxSites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sites": listNginxSites()})
 }
 
+// handleNginxSubSite 修改订阅主站域名（证书 / 通配前缀 / 端口）。
+// 改完立即生效：自动往新域名已有的 nginx 站点（普通站点、sites-enabled、
+// 伪装站）注入订阅 include 并重载；所有用户的订阅地址由订阅主站配置现算，
+// 导出一律同步成新域名。
+func handleNginxSubSite(w http.ResponseWriter, r *http.Request) {
+	c := newAPICtx(w, r)
+	if !c.needMethod(http.MethodPost) {
+		return
+	}
+	var body struct {
+		Cert   string `json:"cert"`
+		Prefix string `json:"prefix"`
+		Port   int    `json:"port"`
+	}
+	if !c.decode(&body) {
+		return
+	}
+	subMu.Lock()
+	err := setSubSite(body.Cert, body.Prefix, body.Port)
+	subMu.Unlock()
+	detail := strings.TrimSpace(body.Cert)
+	if body.Prefix != "" {
+		detail += " / " + strings.TrimSpace(body.Prefix)
+	}
+	if body.Port > 0 {
+		detail += fmt.Sprintf(":%d", body.Port)
+	}
+	recordOp("修改订阅域名", detail, err)
+	if err != nil {
+		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+		return
+	}
+	domain, port := nginxSubDomain()
+	c.ok(map[string]any{"sub_domain": domain, "sub_port": port, "sub_ready": subSiteReady()})
+}
+
 func handleNginxSite(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})

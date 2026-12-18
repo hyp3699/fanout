@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -159,14 +160,25 @@ func writeSubSite(cert, prefix string, port int) error {
 	listen6 := fmt.Sprintf("listen [::]:%d ssl%s;", port, listenH2)
 	sniLines := ""
 	if port == 443 {
-		// SNI 分流期间 443 是 stream 的，订阅站写回环后端端口，
-		// 对外仍经 443 按 SNI 进来（nginxSubDomain 会映射回 443）。
-		if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
+		st := loadSelfStealState()
+		if st.StreamInstalled && st.HTTPSPort > 0 {
+			// SNI 分流期间 443 是 stream 的，订阅站写回环后端端口，
+			// 对外仍经 443 按 SNI 进来（nginxSubDomain 会映射回 443）。
 			// stream 会给回环上游带 PROXY 头：listen 要声明 proxy_protocol，
 			// 再把真实客户端 IP 从 PROXY 头取回来（日志/限流才不会恒为回环）。
 			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl%s proxy_protocol;", st.HTTPSPort, listenH2)
 			listen6 = fmt.Sprintf("listen [::1]:%d ssl%s proxy_protocol;", st.HTTPSPort, listenH2)
 			sniLines = strings.TrimSuffix(selfStealSiteProxyDirectives(false, false), "\n")
+		} else if st.Enabled && st.NginxPort > 0 && host != "" &&
+			strings.EqualFold(host, st.Domain) && port == selfStealDesiredPort(st) &&
+			selfStealOwnsExternalPort(port) {
+			// 伪装站域名当订阅域名（直连偷自己）：该对外端口正被 Reality
+			// 入站占着，再 listen 同一个端口会让 nginx reload 绑定失败。
+			// 订阅请求本来就会被 Reality 原样转给伪装站回环端口，
+			// 订阅主站挂到同一个回环端口即可（同端口多 server，按
+			// server_name 选，两个块都带订阅 include，谁先加载都能用）。
+			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl%s;", st.NginxPort, listenH2)
+			listen6 = fmt.Sprintf("listen [::1]:%d ssl%s;", st.NginxPort, listenH2)
 		}
 	}
 	conf := fmt.Sprintf(`server {
@@ -195,11 +207,96 @@ func writeSubSite(cert, prefix string, port int) error {
 		return fmt.Errorf("订阅主站配置未通过 nginx -t: %w", err)
 	}
 	_ = allowPort(port, "tcp")
+	// 订阅域名正好是已有 nginx 站点（反代站点 / sites-enabled 站点 / 偷自己
+	// 伪装站）的域名时，立即把订阅片段的 include 注进去并重载生效，
+	// 不等下次重启或下次加用户。
+	if nginxInstalled() && ensureSubIncludes() {
+		if err := nginxApply(); err != nil {
+			return fmt.Errorf("订阅 include 生效失败: %w", err)
+		}
+	}
 	return nil
 }
 
-// ensureSubIncludes：订阅域名+端口和别的站点（比如面板反代）是同一个时，nginx 只会用先加载的那个 server，
-// 订阅路径就落到别的站点上（面板回 404）。把用户订阅片段也 include 进那些 server 里。
+// setSubSite 修改订阅主站域名并立即生效：写 singbox_sub.conf、往新域名已有
+// 的 nginx 站点注入订阅 include，再重载 nginx。所有用户的订阅地址都由订阅
+// 主站配置现算（userSubURL），改完即同步成新域名。
+func setSubSite(cert, prefix string, port int) error {
+	if err := writeSubSite(cert, prefix, port); err != nil {
+		return err
+	}
+	if !nginxInstalled() {
+		return nil
+	}
+	_ = ensureSubIncludes()
+	if err := nginxApply(); err != nil {
+		return fmt.Errorf("nginx 生效失败: %w", err)
+	}
+	return nil
+}
+
+// selfStealOwnsExternalPort 直连偷自己节点（非 SNI 分流）是否正听着这个对外
+// 端口。这种端口不能再被 nginx listen，否则 reload 绑不上。
+func selfStealOwnsExternalPort(port int) bool {
+	if port <= 0 {
+		return false
+	}
+	for _, n := range scanSelfStealNodes() {
+		if n.SelfSteal && n.Port == port && n.Listen != "127.0.0.1" && n.Listen != "::1" {
+			return true
+		}
+	}
+	return false
+}
+
+// subIncludeFiles 列出可能要注入订阅 include 的 nginx 配置文件：
+// conf.d/*.conf 与 sites-enabled 下的站点（解析符号链接到真实文件、去重，
+// 免得原子写把 sites-enabled 的链接换成普通文件）。跳过目录、隐藏文件、
+// 备份文件与订阅主站自己。
+func subIncludeFiles() []string {
+	lp := panelPaths()
+	seen := map[string]bool{}
+	var out []string
+	subCanon := canonicalNginxPath(lp.NginxSubConf)
+	add := func(path string) {
+		fi, err := os.Stat(path)
+		if err != nil || fi.IsDir() {
+			return
+		}
+		canon := canonicalNginxPath(path)
+		if canon == subCanon || seen[canon] {
+			return
+		}
+		seen[canon] = true
+		out = append(out, canon)
+	}
+	if entries, err := os.ReadDir(lp.NginxConfDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".conf") {
+				continue
+			}
+			add(filepath.Join(lp.NginxConfDir, name))
+		}
+	}
+	if lp.NginxSitesEnabledDir != "" {
+		if entries, err := os.ReadDir(lp.NginxSitesEnabledDir); err == nil {
+			for _, e := range entries {
+				name := e.Name()
+				if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".bak") || strings.Contains(name, ".dpkg-") {
+					continue
+				}
+				add(filepath.Join(lp.NginxSitesEnabledDir, name))
+			}
+		}
+	}
+	return out
+}
+
+// ensureSubIncludes：订阅域名+端口和别的站点（比如面板反代/反代站点/
+// sites-enabled 站点/偷自己伪装站）是同一个时，nginx 只会用先加载的那个
+// server，订阅路径就落到别的站点上（回 404）。把用户订阅片段也 include
+// 进那些 server 里。
 func ensureSubIncludes() bool {
 	host, _ := nginxSubDomain()
 	if host == "" {
@@ -212,24 +309,20 @@ func ensureSubIncludes() bool {
 	}
 	lp := panelPaths()
 	inc := lp.NginxUserDir + "/*.conf"
-	entries, err := os.ReadDir(lp.NginxConfDir)
-	if err != nil {
-		return false
-	}
+	selfCanon := canonicalNginxPath(filepath.Join(lp.NginxConfDir, selfStealNginxConf))
 	any := false
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
-			continue
-		}
-		path := lp.NginxConfDir + "/" + e.Name()
-		if path == lp.NginxSubConf {
-			continue
-		}
+	for _, path := range subIncludeFiles() {
 		blob, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-		out, changed := addSubInclude(string(blob), host, port, inc)
+		var out string
+		var changed bool
+		if path == selfCanon {
+			out, changed = addSubIncludeSelfSteal(string(blob), host, inc)
+		} else {
+			out, changed = addSubInclude(string(blob), host, port, inc)
+		}
 		if changed && writeVerified(path, []byte(out), 0644, nginxTest) == nil {
 			any = true
 		}
@@ -239,6 +332,74 @@ func ensureSubIncludes() bool {
 
 // addSubInclude 在 server_name 含 host、listen 含 port、还没有 include 的 server 块里补一行 include。
 func addSubInclude(text, host, port, inc string) (string, bool) {
+	return addSubIncludeWhere(text, inc, func(block []string) (bool, bool, int) {
+		hasName, hasPort, hasInc, nameIdx := false, false, false, -1
+		for i, l := range block {
+			t := strings.TrimSpace(l)
+			if serverNameLineHasHost(t, host) {
+				hasName, nameIdx = true, i
+			}
+			if strings.HasPrefix(t, "listen") {
+				for _, f := range strings.Fields(strings.TrimSuffix(t, ";")) {
+					if f == port || strings.HasSuffix(f, ":"+port) {
+						hasPort = true
+					}
+				}
+			}
+			if isSubIncludeLine(t, inc) {
+				hasInc = true
+			}
+		}
+		return hasName && hasPort, hasInc, nameIdx
+	})
+}
+
+// addSubIncludeSelfSteal 伪装站配置专用匹配：伪装站只听回环 8443（不是
+// 订阅主站的 443/18444），所以不卡端口，只要 server_name 含 host 且这个
+// server 块有 ssl 监听就注入；80 跳 HTTPS 的块没有 ssl，不会被误注入。
+func addSubIncludeSelfSteal(text, host, inc string) (string, bool) {
+	return addSubIncludeWhere(text, inc, func(block []string) (bool, bool, int) {
+		hasName, hasSSL, hasInc, nameIdx := false, false, false, -1
+		for i, l := range block {
+			t := strings.TrimSpace(l)
+			if serverNameLineHasHost(t, host) {
+				hasName, nameIdx = true, i
+			}
+			if strings.HasPrefix(t, "listen") {
+				for _, f := range strings.Fields(strings.TrimSuffix(t, ";")) {
+					if f == "ssl" {
+						hasSSL = true
+					}
+				}
+			}
+			if isSubIncludeLine(t, inc) {
+				hasInc = true
+			}
+		}
+		return hasName && hasSSL, hasInc, nameIdx
+	})
+}
+
+// serverNameLineHasHost 判断一行 server_name 里有没有 host（支持多个名字与 IP）。
+func serverNameLineHasHost(t, host string) bool {
+	if !strings.HasPrefix(t, "server_name") {
+		return false
+	}
+	rest := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(t, "server_name")), ";")
+	for _, f := range strings.Fields(rest) {
+		if strings.Trim(f, "[];") == host {
+			return true
+		}
+	}
+	return false
+}
+
+func isSubIncludeLine(t, inc string) bool {
+	return strings.HasPrefix(t, "include") && strings.Contains(t, inc)
+}
+
+// addSubIncludeWhere 遍历顶层 server 块，match 返回 (该块是否要注入, 是否已有 include, server_name 行号)。
+func addSubIncludeWhere(text, inc string, match func(block []string) (bool, bool, int)) (string, bool) {
 	lines := strings.Split(text, "\n")
 	depth := 0
 	start := -1
@@ -246,29 +407,8 @@ func addSubInclude(text, host, port, inc string) (string, bool) {
 	var out []string
 	var block []string
 	flush := func() {
-		hasName, hasPort, hasInc, nameIdx := false, false, false, -1
-		for i, l := range block {
-			t := strings.TrimSpace(l)
-			if strings.HasPrefix(t, "server_name") {
-				for _, f := range strings.Fields(strings.TrimSuffix(strings.TrimPrefix(t, "server_name"), ";")) {
-					if strings.Trim(f, "[];") == host {
-						hasName, nameIdx = true, i
-					}
-				}
-			}
-			if strings.HasPrefix(t, "listen") {
-				for _, f := range strings.Fields(strings.TrimSuffix(t, ";")) {
-					f = strings.TrimSuffix(f, ";")
-					if f == port || strings.HasSuffix(f, ":"+port) {
-						hasPort = true
-					}
-				}
-			}
-			if strings.HasPrefix(t, "include") && strings.Contains(t, inc) {
-				hasInc = true
-			}
-		}
-		if hasName && hasPort && !hasInc {
+		ok, hasInc, nameIdx := match(block)
+		if ok && !hasInc && nameIdx >= 0 {
 			b := append([]string{}, block[:nameIdx+1]...)
 			b = append(b, "    include "+inc+";")
 			block = append(b, block[nameIdx+1:]...)

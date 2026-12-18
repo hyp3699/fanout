@@ -1203,42 +1203,74 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div class="fgrp">
-        <h3>订阅</h3>
+        <h3>订阅信息</h3>
         <div class="linkbox mono" id="smURL"></div>
-        <div class="acts" style="flex-wrap:wrap;gap:6px">
+        <div class="smactions">
           <button data-smact="copy">复制订阅</button>
           <button data-smact="qr">二维码</button>
         </div>
-        <div class="linkbox mono" id="smJSONURL" hidden style="margin-top:8px"></div>
-        <div class="acts" id="smJSONActs" hidden style="flex-wrap:wrap;gap:6px">
-          <button data-smact="copyjson">复制 JSON 订阅</button>
-          <button data-smact="qrjson">JSON 二维码</button>
+        <div class="smdomain">
+          <span class="smdomaintext">订阅主站 <b id="smDomain"></b></span>
+          <button id="smDomainBtn" type="button">修改订阅域名</button>
         </div>
-        <div class="hintline" id="smJSONHint" hidden>ShadowTLS / WireGuard 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通，WireGuard 在普通订阅里也有 wg:// 链接。</div>
+        <div id="smJSONWrap" hidden>
+          <div class="linkbox mono" id="smJSONURL"></div>
+          <div class="smactions" id="smJSONActs" hidden>
+            <button data-smact="copyjson">复制 JSON 订阅</button>
+            <button data-smact="qrjson">JSON 二维码</button>
+          </div>
+          <div class="hintline" id="smJSONHint" hidden>ShadowTLS / WireGuard 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通，WireGuard 在普通订阅里也有 wg:// 链接。</div>
+        </div>
       </div>
       <div class="fgrp">
         <h3>节点</h3>
         <div id="smNodes"></div>
-        <div class="acts"><button data-smact="links">看节点链接</button></div>
+        <div class="smactions smsingle"><button data-smact="links">看节点链接</button></div>
       </div>
       <div class="fgrp">
         <h3>限制</h3>
-        <div class="sub" id="smLimits" style="margin-top:0"></div>
-        <div class="acts" id="smLimitActs"></div>
+        <div class="sub" id="smLimits"></div>
+        <div class="smactions smsingle" id="smLimitActs"></div>
       </div>
       <div class="fgrp">
         <h3>操作</h3>
-        <div class="acts" style="flex-wrap:wrap;gap:6px;margin-top:0">
+        <div class="smactions smops">
           <button data-smact="rebuild">重建</button>
           <button data-smact="uuid">重置 UUID</button>
           <button data-smact="path">重置订阅路径</button>
         </div>
       </div>
     </div>
-    <div class="foot">
+    <div class="foot smfoot">
       <button class="danger" data-smact="delete">删除</button>
-      <span class="spacer"></span>
       <button data-close="submgr">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="subsitebox">
+  <div class="sheet">
+    <div class="head">
+      <h2>修改订阅域名</h2>
+      <span class="spacer"></span>
+      <button class="icon" data-close="subsitebox" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="hintline" style="margin-top:0;margin-bottom:10px">改完立即生效：所有用户的订阅链接会一起换成新域名；新域名如果已有 nginx 站点或伪装站，会自动往里注入订阅路径。</div>
+      <label class="field"><span>订阅域名（证书）</span><select id="ssCert"></select></label>
+      <label class="field" id="ssPrefixRow" hidden><span>通配前缀</span>
+        <input id="ssPrefix" type="text" placeholder="sub" spellcheck="false"></label>
+      <label class="field"><span>订阅端口</span><select id="ssPort">
+        <option>443</option><option>2053</option><option>2083</option><option>2087</option><option>2096</option><option>8443</option>
+      </select></label>
+      <div class="hintline" id="ssHint"></div>
+    </div>
+    <div class="foot">
+      <span class="spacer"></span>
+      <button id="ssCancel">取消</button>
+      <button class="primary" id="ssGo">保存并生效</button>
     </div>
   </div>
 </div>

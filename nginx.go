@@ -521,6 +521,24 @@ func nginxSubListenPort() string {
 	return ""
 }
 
+// nginxSubListenLoopback 订阅主站的 ssl listen 是不是回环地址（SNI 分流
+// 后端端口或直连偷自己伪装站的回环端口）。
+func nginxSubListenLoopback() bool {
+	blob, err := os.ReadFile(panelPaths().NginxSubConf)
+	if err != nil {
+		return false
+	}
+	if parsed, err := parseNginxConf(string(blob)); err == nil {
+		for _, l := range nginxHTTPListens(parsed) {
+			if l.hasParam("ssl") && !l.hasParam("quic") {
+				host, _, _ := parseNginxListenAddress(l.Address)
+				return host == "127.0.0.1" || host == "[::1]"
+			}
+		}
+	}
+	return false
+}
+
 // nginxSubDomain 从 singbox_sub.conf 里取订阅主站的域名与对外端口。
 // SNI 分流时站点挪到回环后端端口，对外仍是 443，订阅链接不能带后端端口。
 func nginxSubDomain() (string, string) {
@@ -535,9 +553,16 @@ func nginxSubDomain() (string, string) {
 		domain = strings.TrimSpace(v[0])
 	}
 	port := nginxSubListenPort()
-	if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 &&
-		port == strconv.Itoa(st.HTTPSPort) {
+	st := loadSelfStealState()
+	if st.StreamInstalled && st.HTTPSPort > 0 && port == strconv.Itoa(st.HTTPSPort) {
 		port = "443"
+	} else if st.Enabled && st.NginxPort > 0 &&
+		port == strconv.Itoa(st.NginxPort) && domain != "" &&
+		strings.EqualFold(domain, st.Domain) && nginxSubListenLoopback() {
+		// 伪装站域名当订阅域名：订阅站与伪装站共用回环端口（直连模式
+		// 443 被 Reality 占着，SNI 模式可能沿用直连时的配置），对外端口
+		// 是偷自己节点端口（通常 443）。
+		port = strconv.Itoa(selfStealDesiredPort(st))
 	}
 	if domain == "_" {
 		domain = ""

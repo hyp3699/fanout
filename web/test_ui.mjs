@@ -941,22 +941,66 @@ assert(!el('#smJSONURL').hidden && el('#smJSONURL').textContent.includes('https:
 assert(!el('#smJSONHint').hidden, '用户管理弹窗显示 JSON 订阅说明');
 ctx.openSubMgr('bob');
 assert(el('#smJSONURL').hidden && el('#smJSONHint').hidden, '没挂 ShadowTLS 的用户管理弹窗不显示 JSON 订阅');
-// ---- 用户详情弹窗重做：分组 + 节点/限制信息 + 复制/二维码入口 ----
+// ---- 用户详情弹窗重做：分组卡片 + 节点/限制信息 + 复制/二维码入口 ----
 ctx.openSubMgr('alice');
 assert(el('#smNodes').innerHTML.includes('shadowtls-1') && el('#smNodes').innerHTML.includes('条节点链接'), '用户详情节点区列挂载入站与链接条数');
-assert(el('#smLimits').textContent.includes('已用'), '用户详情限制区显示流量用量');
+assert(el('#smLimits').innerHTML.includes('已用') && el('#smLimits').innerHTML.includes('smkv'), '用户详情限制区按行显示流量用量');
 assert(el('#smLimitActs').innerHTML.includes('data-ulimit="alice"'), '用户详情限制区有限速/流量入口');
 assert(!el('#smJSONActs').hidden, '有 JSON 订阅时显示复制/二维码按钮');
+assert(el('#smURL').textContent === 'https://sub.example.com/abc', '用户详情显示完整订阅地址');
+assert(el('#smDomain').textContent.includes('sub.example.com'), '用户详情显示订阅主站域名');
 ctx.openSubMgr('bob');
-assert(el('#smJSONActs').hidden, '没 JSON 订阅时隐藏 JSON 复制/二维码按钮');
+assert(el('#smJSONActs').hidden && el('#smJSONWrap').hidden, '没 JSON 订阅时隐藏 JSON 复制/二维码按钮');
 {
   const webGo = fs.readFileSync('web.go', 'utf8');
-  const sm = webGo.slice(webGo.indexOf('id="submgr"'), webGo.indexOf('id="subadd"'));
-  assert((sm.match(/class="fgrp"/g) || []).length === 4, '用户详情弹窗订阅/节点/限制/操作四组分隔线');
+  const sm = webGo.slice(webGo.indexOf('id="submgr"'), webGo.indexOf('id="subsitebox"'));
+  const ss = webGo.slice(webGo.indexOf('id="subsitebox"'), webGo.indexOf('id="subadd"'));
+  assert((sm.match(/class="fgrp"/g) || []).length === 4, '用户详情弹窗订阅/节点/限制/操作四张分组卡');
   for (const a of ['copy','qr','links','rebuild','uuid','path','delete'])
     assert(sm.includes('data-smact="' + a + '"'), '用户详情保留入口 ' + a);
+  assert(sm.includes('id="smDomainBtn"') && sm.includes('id="smDomain"'), '用户详情有修改订阅域名入口与当前域名显示');
+  assert(sm.includes('smactions') && sm.includes('smfoot'), '用户详情用规整按钮网格与对称底栏');
+  for (const id of ['ssCert','ssPrefixRow','ssPrefix','ssPort','ssGo','ssCancel','ssHint'])
+    assert(ss.includes('id="' + id + '"'), '修改订阅域名弹窗含 ' + id);
   const css = fs.readFileSync('web/admin.css', 'utf8');
   assert(css.includes('#submgr .sheet{') && css.includes('height:auto;max-height:86vh'), '用户详情弹窗高度随内容不铺满');
+  assert(css.includes('#submgr .sheet .body>.fgrp{border:1px solid') && css.includes('border-radius:10px'), '用户详情分组卡片样式');
+  assert(css.includes('#submgr .smfoot{') && css.includes('grid-template-columns:1fr 1fr'), '用户详情底栏两键等宽对称');
+  assert(css.includes(':not(#submgr)') && css.includes(':not(#subsitebox)'), '手机弹窗底栏上移规则豁免用户详情与修改订阅域名弹窗');
+  assert(css.includes('#subsitebox.modal{'), '修改订阅域名弹窗在手机端居中');
+  // 行为：打开修改订阅域名弹窗，默认选中当前域名证书，提交到 /api/nginx/subsite 并刷新状态
+  const savedInfra = ctx.infraState;
+  ctx.infraState = { status: {}, sub_domain: 'sub.example.com', sub_port: '443', sites: [], certs: [
+    {domain: 'sub.example.com', self_signed: false},
+    {domain: '*.wild.example.com', self_signed: false, dns_names: ['*.wild.example.com']},
+  ], zones: [], cf: {}, cfCreds: {creds: []} };
+  let ssBody = null;
+  const realFetchSS = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    if (url === 'api/nginx/subsite' && opts && opts.body) {
+      ssBody = JSON.parse(opts.body);
+      return {ok: true, status: 200, json: async () => ({sub_domain: 'cesu.110026.xyz', sub_port: '443', sub_ready: true})};
+    }
+    if (url === 'api/subs') return {ok: true, status: 200, json: async () => ({subs: ctx.subsState.subs, nodes: [], sub_ready: true})};
+    if (url === 'api/nginx/status') return {ok: true, status: 200, json: async () => ({status: {}, sub_domain: 'cesu.110026.xyz', sub_port: '443'})};
+    if (url === 'api/nginx/sites') return {ok: true, status: 200, json: async () => ({sites: []})};
+    if (url === 'api/certs') return {ok: true, status: 200, json: async () => ({certs: ctx.infraState.certs})};
+    if (url === 'api/cf') return {ok: true, status: 200, json: async () => ({})};
+    if (url === 'api/cf/creds') return {ok: true, status: 200, json: async () => ({creds: []})};
+    return {ok: true, status: 200, json: async () => ({})};
+  };
+  ctx.openSubMgr('alice');
+  await el('#smDomainBtn').onclick();
+  assert(el('#subsitebox').classList.contains('open'), '点修改订阅域名打开弹窗');
+  assert(el('#ssCert').value === 'sub.example.com', '修改订阅域名默认选中当前域名证书');
+  el('#ssCert').value = 'sub.example.com';
+  el('#ssPort').value = '443';
+  await el('#ssGo').onclick();
+  assert(ssBody && ssBody.cert === 'sub.example.com' && ssBody.prefix === '' && ssBody.port === 443, '修改订阅域名提交到 /api/nginx/subsite');
+  assert(!el('#subsitebox').classList.contains('open'), '保存成功后关闭修改订阅域名弹窗');
+  assert(ctx.infraState.sub_domain === 'cesu.110026.xyz', '修改订阅域名后更新本地订阅主站状态');
+  ctx.fetch = realFetchSS;
+  ctx.infraState = savedInfra;
 }
 
 // ---- Nginx / 证书 / CF ----
@@ -1440,7 +1484,7 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
 // 加入同一组豁免；六个 id 共用一条合并的居中规则。
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 8, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox、出口导出 ovpnbox 与用户详情 submgr');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 9, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox、出口导出 ovpnbox、用户详情 submgr 与修改订阅域名弹窗 subsitebox');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');

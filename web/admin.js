@@ -2433,49 +2433,139 @@ function renderSubs(){
 }
 
 var smName = '';
-// 长链接只显示截断预览，完整链接只进剪贴板/二维码。
+// 长链接只显示截断预览，完整链接只进剪贴板/二维码（列表卡片用）。
 function linkPreview(u){
   if(!u) return '（订阅地址未生成）';
   return u.length > 96 ? u.slice(0, 96) + '…（共 ' + u.length + ' 字符）' : u;
+}
+// 从订阅地址里取 host[:port]。
+function subHostOf(u){
+  const m = String(u || '').match(/^https?:\/\/([^/]+)/i);
+  return m ? m[1] : '';
 }
 function openSubMgr(name){
   smName = name;
   const sub = (subsState.subs || []).find(x => x.name === name) || {};
   $('#smTitle').textContent = name;
-  $('#smURL').textContent = linkPreview(sub.sub_url);
+  // 详情弹窗里显示完整订阅地址（会自动换行），方便核对与复制
+  const url = sub.sub_url || '';
+  const urlEl = $('#smURL');
+  urlEl.textContent = url || '（订阅地址未生成）';
+  if(urlEl.classList) urlEl.classList.toggle('empty', !url);
+  const domEl = $('#smDomain');
+  if(domEl){
+    const cur = (infraState && infraState.sub_domain)
+      ? (infraState.sub_domain + (infraState.sub_port && infraState.sub_port !== '443' ? ':' + infraState.sub_port : ''))
+      : '';
+    domEl.textContent = subHostOf(url) || cur || '未设置';
+  }
   // v1.5.24：挂在 ShadowTLS / WireGuard 节点上的用户多一条 JSON 订阅。
   const hasJSON = !!((sub.has_json_sub || sub.has_shadowtls) && sub.sub_json_url);
   $('#smJSONURL').hidden = !hasJSON;
-  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS / WireGuard）：' + linkPreview(sub.sub_json_url) : '';
+  $('#smJSONURL').textContent = hasJSON ? ('JSON 订阅（ShadowTLS / WireGuard）：\n' + sub.sub_json_url) : '';
   $('#smJSONHint').hidden = !hasJSON;
   const ja = $('#smJSONActs'); if(ja) ja.hidden = !hasJSON;
+  const jw = $('#smJSONWrap'); if(jw) jw.hidden = !hasJSON;
   // 节点区：挂了哪些入站 + 节点链接条数
   const protos = sub.protocols || [];
   const nodesEl = $('#smNodes');
   if(nodesEl) nodesEl.innerHTML = protos.length
-    ? '<div class="top" style="gap:5px">' + protos.map(x => '<span class="badge">' + esc(x) + '</span>').join('') + '</div>'
-      + '<div class="sub">' + (sub.links || []).length + ' 条节点链接</div>'
-    : ((sub.disabled_in || []).length
-        ? tag('bad', '已停用') + ' ' + (sub.disabled_in || []).map(x => '<span class="badge">' + esc(x) + '</span>').join('')
-        : tag('bad', '没有挂任何入站'));
-  // 限制区：用量/限额、限速、到期、IP 上限 + 限速/流量入口
+    ? '<div class="smbadges">' + protos.map(x => '<span class="badge">' + esc(x) + '</span>').join('') + '</div>'
+      + '<div class="smlinks">' + (sub.links || []).length + ' 条节点链接</div>'
+    : '<div class="smbadges">' + ((sub.disabled_in || []).length
+        ? tag('bad', '已停用') + (sub.disabled_in || []).map(x => '<span class="badge">' + esc(x) + '</span>').join('')
+        : tag('bad', '没有挂任何入站')) + '</div>';
+  // 限制区：逐项列出，手机上一眼看清
   const traf = sub.limit_on && sub.limit_bytes
     ? ('已用 ' + fmtBytes(sub.traffic_used) + ' / ' + fmtBytes(sub.limit_bytes))
     : ('已用 ' + fmtBytes(sub.traffic_used) + ' · 无限制');
-  const parts = [traf];
-  if(sub.speed_text) parts.push('限速 ' + sub.speed_text);
-  if(sub.expired) parts.push('已过期' + (sub.expire_at ? '（到期 ' + sub.expire_at + '）' : ''));
-  else if(sub.expire_at) parts.push('到期 ' + sub.expire_at + ' · 剩余 ' + sub.days_left + ' 天');
-  if(sub.ip_limit) parts.push('IP 上限 ' + sub.ip_limit + ((sub.online_ips || []).length ? ' · 在线 ' + sub.online_ips.length : ''));
+  const rows = [['流量', traf]];
+  if(sub.speed_text) rows.push(['限速', sub.speed_text]);
+  if(sub.expired) rows.push(['到期', '已过期' + (sub.expire_at ? '（' + sub.expire_at + '）' : '')]);
+  else if(sub.expire_at) rows.push(['到期', sub.expire_at + ' · 剩余 ' + sub.days_left + ' 天']);
+  if(sub.ip_limit) rows.push(['IP 上限', sub.ip_limit + ((sub.online_ips || []).length ? ' · 在线 ' + sub.online_ips.length : '')]);
   const limText = userLimitText(name);
+  if(limText) rows.push(['限制', limText]);
   const limEl = $('#smLimits');
-  if(limEl) limEl.textContent = parts.join(' · ') + (limText ? '（' + limText + '）' : '');
+  if(limEl) limEl.innerHTML = rows.map(r => '<div class="smkv"><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>').join('');
   const wgOnly = protos.length && protos.every(x => x.startsWith('wireguard-'));
   const la = $('#smLimitActs');
   if(la) la.innerHTML = wgOnly
     ? '<button disabled title="只挂在 WireGuard 节点上：没有用户名身份，限速与流量限制不生效">限速/流量不支持</button>'
     : '<button data-ulimit="' + esc(name) + '">限速/流量</button>';
   openModal('submgr');
+}
+
+// 打开「修改订阅域名」弹窗：复用添加用户时选证书 / 通配前缀 / 端口那套表单，
+// 默认选中当前订阅域名。
+async function openSubSiteBox(){
+  if(typeof xForm !== 'undefined' && xForm.on) closeModal('submgr');
+  let certs = (infraState && infraState.certs) || [];
+  if(!certs.length){
+    try{ const c = await api('/api/certs'); certs = infraState.certs = c.certs || []; }catch(e){}
+  }
+  const wild = c => c.domain.startsWith('*.') || (c.dns_names || []).includes('*.' + c.domain);
+  const names = [];
+  certs.forEach(c => { if(c.domain && !c.self_signed && !names.some(x => x.domain === c.domain)) names.push(c); });
+  const sel = $('#ssCert');
+  sel.innerHTML = names.length
+    ? names.map(c => '<option value="' + esc(c.domain) + '" data-wild="' + (wild(c) ? 1 : 0) + '">' + esc(c.domain) + '</option>').join('')
+    : '<option value="">（没有证书，先申请）</option>';
+  const cur = (infraState && infraState.sub_domain) || '';
+  $('#ssPrefix').value = '';
+  let picked = '';
+  for(const c of names){
+    if(c.domain === cur){ picked = c.domain; break; }
+    if(c.domain.startsWith('*.') && cur.endsWith(c.domain.slice(1))){
+      picked = c.domain;
+      $('#ssPrefix').value = cur.slice(0, cur.length - (c.domain.length - 1));
+      break;
+    }
+    const dn = c.dns_names || [];
+    if(dn.includes('*.' + c.domain) && cur.endsWith('.' + c.domain)){
+      picked = c.domain;
+      $('#ssPrefix').value = cur.slice(0, cur.length - c.domain.length - 1);
+      break;
+    }
+  }
+  if(picked) sel.value = picked;
+  sel.onchange = () => {
+    const o = sel.selectedOptions && sel.selectedOptions[0];
+    $('#ssPrefixRow').hidden = !(o && o.dataset && o.dataset.wild === '1');
+  };
+  sel.onchange();
+  const curPort = (infraState && infraState.sub_port) || '443';
+  $('#ssPort').value = curPort || '443';
+  $('#ssHint').textContent = cur
+    ? ('当前订阅主站：' + cur + (infraState.sub_port && infraState.sub_port !== '443' ? ':' + infraState.sub_port : ''))
+    : '还没有设置订阅域名';
+  openModal('subsitebox');
+}
+
+async function submitSubSite(){
+  const cert = $('#ssCert').value;
+  if(!cert) return toast('先申请证书', true);
+  const prefix = $('#ssPrefixRow').hidden ? '' : ($('#ssPrefix').value || '').trim();
+  const port = Number($('#ssPort').value) || 443;
+  const btn = $('#ssGo');
+  if(btn && btn.disabled) return;
+  if(btn){ btn.disabled = true; btn.textContent = '保存中…'; }
+  let d;
+  try{ d = await postJSON('/api/nginx/subsite', {cert, prefix, port}); }
+  catch(e){ d = {error: String((e && e.message) || e)}; }
+  if(btn){ btn.disabled = false; btn.textContent = '保存并生效'; }
+  if(!d || d.error) return toast((d && d.error) || '保存失败', true);
+  closeModal('subsitebox');
+  const dom = d.sub_domain || '';
+  const p = d.sub_port || '';
+  toast('订阅域名已改为 ' + (dom + (p && p !== '443' ? ':' + p : '')) + '，所有用户订阅链接已同步');
+  if(infraState){
+    infraState.sub_domain = dom;
+    infraState.sub_port = p;
+  }
+  try{ await loadSubs(true); }catch(e){}
+  try{ await loadInfra(); }catch(e){}
+  if(smName) openSubMgr(smName);
 }
 
 document.addEventListener('click', async e => {
@@ -4149,6 +4239,9 @@ function initAdmin(){
   $('#subNew').onclick = openSubAdd;
   $('#saCancel').onclick = () => closeModal('subadd');
   $('#saGo').onclick = submitSubAdd;
+  $('#smDomainBtn').onclick = openSubSiteBox;
+  $('#ssCancel').onclick = () => closeModal('subsitebox');
+  $('#ssGo').onclick = submitSubSite;
 
   $('#ngxNew').onclick = openProxySheet;
   $('#pxCancel').onclick = () => closeModal('pxnew');
