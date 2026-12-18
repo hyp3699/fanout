@@ -168,6 +168,16 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
 #qrbox .qrimg{width:min(280px,70vw);height:auto;background:#fff;padding:10px;border-radius:6px}
 #qrbox .qrshare{margin-top:10px;text-align:left}
 
+/* 用户详情弹窗：同 qrbox 豁免手机全屏抽屉，居中、高度随内容（内部滚动兜底），
+   不再内容在顶、按钮在底、中间大片空白。 */
+#submgr.modal{padding:20px;align-items:center;justify-content:center}
+#submgr .sheet{width:min(560px,calc(100vw - 40px));height:auto;max-height:86vh;min-height:0;border-radius:6px;border:1px solid var(--line)}
+#submgr .sheet .head,#submgr .sheet .foot{flex:none}
+#submgr .sheet .body{flex:1 1 auto;min-height:0;overflow:auto}
+#submgr .sheet .body>.fgrp:first-child{border-top:0;padding-top:0}
+#submgr .sheet .foot{border-radius:0 0 6px 6px}
+#submgr .linkbox{max-height:76px}
+
 /* 出口导出到手机弹窗：同 qrbox 豁免手机全屏抽屉，居中小对话框。
    v1.7.33：body 必须能收缩（flex:1 + min-height:0）内部滚动，head/foot 固定不被顶走。
    之前 body 是 flex:none，长内容把按钮区顶出屏幕，手机上点不到复制按钮。 */

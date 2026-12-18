@@ -2399,9 +2399,9 @@ function renderSubs(){
       + '<div class="top" style="margin-top:6px;gap:5px">' + (chips || ((s.disabled_in || []).length
           ? tag('bad', '已停用') + (s.disabled_in || []).map(p => '<span class="badge">' + esc(p) + '</span>').join('')
           : tag('bad', '没有挂任何入站'))) + '</div>'
-      + '<div class="sub mono">' + esc(s.sub_url || '（订阅地址未生成）') + '</div>'
+      + '<div class="sub mono">' + esc(s.sub_url ? (s.sub_url.length > 64 ? s.sub_url.slice(0, 64) + '…' : s.sub_url) : '（订阅地址未生成）') + '</div>'
       + ((s.has_json_sub || s.has_shadowtls) && s.sub_json_url
-          ? '<div class="sub mono">JSON 订阅（ShadowTLS / WireGuard）：' + esc(s.sub_json_url) + '</div>'
+          ? '<div class="sub mono">JSON 订阅（ShadowTLS / WireGuard）：' + esc(s.sub_json_url.length > 64 ? s.sub_json_url.slice(0, 64) + '…' : s.sub_json_url) + '</div>'
             + '<div class="hintline">' + (s.has_shadowtls ? 'ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box），单条 shadowtls:// 链接连上也走不通。' : '')
             + (s.has_wireguard ? 'WireGuard 节点在这个 JSON 订阅里是 endpoint 出站，普通订阅里也有 wg:// 链接。' : '') + '</div>'
           : '')
@@ -2416,16 +2416,48 @@ function renderSubs(){
 }
 
 var smName = '';
+// 长链接只显示截断预览，完整链接只进剪贴板/二维码。
+function linkPreview(u){
+  if(!u) return '（订阅地址未生成）';
+  return u.length > 96 ? u.slice(0, 96) + '…（共 ' + u.length + ' 字符）' : u;
+}
 function openSubMgr(name){
   smName = name;
   const sub = (subsState.subs || []).find(x => x.name === name) || {};
   $('#smTitle').textContent = name;
-  $('#smURL').textContent = sub.sub_url || '（订阅地址未生成）';
+  $('#smURL').textContent = linkPreview(sub.sub_url);
   // v1.5.24：挂在 ShadowTLS / WireGuard 节点上的用户多一条 JSON 订阅。
   const hasJSON = !!((sub.has_json_sub || sub.has_shadowtls) && sub.sub_json_url);
   $('#smJSONURL').hidden = !hasJSON;
-  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS / WireGuard）：' + sub.sub_json_url : '';
+  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS / WireGuard）：' + linkPreview(sub.sub_json_url) : '';
   $('#smJSONHint').hidden = !hasJSON;
+  const ja = $('#smJSONActs'); if(ja) ja.hidden = !hasJSON;
+  // 节点区：挂了哪些入站 + 节点链接条数
+  const protos = sub.protocols || [];
+  const nodesEl = $('#smNodes');
+  if(nodesEl) nodesEl.innerHTML = protos.length
+    ? '<div class="top" style="gap:5px">' + protos.map(x => '<span class="badge">' + esc(x) + '</span>').join('') + '</div>'
+      + '<div class="sub">' + (sub.links || []).length + ' 条节点链接</div>'
+    : ((sub.disabled_in || []).length
+        ? tag('bad', '已停用') + ' ' + (sub.disabled_in || []).map(x => '<span class="badge">' + esc(x) + '</span>').join('')
+        : tag('bad', '没有挂任何入站'));
+  // 限制区：用量/限额、限速、到期、IP 上限 + 限速/流量入口
+  const traf = sub.limit_on && sub.limit_bytes
+    ? ('已用 ' + fmtBytes(sub.traffic_used) + ' / ' + fmtBytes(sub.limit_bytes))
+    : ('已用 ' + fmtBytes(sub.traffic_used) + ' · 无限制');
+  const parts = [traf];
+  if(sub.speed_text) parts.push('限速 ' + sub.speed_text);
+  if(sub.expired) parts.push('已过期' + (sub.expire_at ? '（到期 ' + sub.expire_at + '）' : ''));
+  else if(sub.expire_at) parts.push('到期 ' + sub.expire_at + ' · 剩余 ' + sub.days_left + ' 天');
+  if(sub.ip_limit) parts.push('IP 上限 ' + sub.ip_limit + ((sub.online_ips || []).length ? ' · 在线 ' + sub.online_ips.length : ''));
+  const limText = userLimitText(name);
+  const limEl = $('#smLimits');
+  if(limEl) limEl.textContent = parts.join(' · ') + (limText ? '（' + limText + '）' : '');
+  const wgOnly = protos.length && protos.every(x => x.startsWith('wireguard-'));
+  const la = $('#smLimitActs');
+  if(la) la.innerHTML = wgOnly
+    ? '<button disabled title="只挂在 WireGuard 节点上：没有用户名身份，限速与流量限制不生效">限速/流量不支持</button>'
+    : '<button data-ulimit="' + esc(name) + '">限速/流量</button>';
   openModal('submgr');
 }
 
@@ -2444,12 +2476,29 @@ document.addEventListener('click', async e => {
   if(act === 'manage') openSubMgr(name);
 });
 
+// 用户卡片整卡点击进详情（点按钮走按钮自己的动作）
+document.addEventListener('click', e => {
+  if(e.target.closest && e.target.closest('button')) return;
+  const card = e.target.closest && e.target.closest('[data-sub]');
+  if(card) openSubMgr(card.dataset.sub);
+});
+
 document.addEventListener('click', async e => {
   const btn = e.target.closest('[data-smact]');
   if(!btn || !smName) return;
   const name = smName;
   const sub = (subsState.subs || []).find(x => x.name === name);
   const act = btn.dataset.smact;
+  if(act === 'copy' || act === 'copyjson'){
+    const u = act === 'copy' ? (sub && sub.sub_url) : (sub && sub.sub_json_url);
+    if(!u) return toast('没有订阅地址', true);
+    return copy(u);
+  }
+  if(act === 'qr' || act === 'qrjson'){
+    const u = act === 'qr' ? (sub && sub.sub_url) : (sub && sub.sub_json_url);
+    if(!u) return toast('没有订阅地址', true);
+    return showLinkQR({dataset: {link: u}}, name + (act === 'qrjson' ? ' JSON 订阅' : ' 订阅'));
+  }
   if(act === 'links'){
     $('#logtitle').textContent = '节点链接 · ' + name;
     $('#logtext').value = ((sub && sub.links) || []).join('\n');
@@ -2476,7 +2525,7 @@ document.addEventListener('click', async e => {
   if(act === 'delete'){ closeModal('submgr'); toast('已删除'); loadSubs(); loadNodes(true); return; }
   toast({rebuild: '已重建', uuid: 'UUID 已重置', path: '订阅路径已重置'}[act]);
   await loadSubs();
-  if(d.sub && d.sub.sub_url) $('#smURL').textContent = d.sub.sub_url;
+  openSubMgr(name);
   loadNodes(true);
 });
 

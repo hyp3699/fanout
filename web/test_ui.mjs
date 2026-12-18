@@ -933,6 +933,23 @@ assert(!el('#smJSONURL').hidden && el('#smJSONURL').textContent.includes('https:
 assert(!el('#smJSONHint').hidden, '用户管理弹窗显示 JSON 订阅说明');
 ctx.openSubMgr('bob');
 assert(el('#smJSONURL').hidden && el('#smJSONHint').hidden, '没挂 ShadowTLS 的用户管理弹窗不显示 JSON 订阅');
+// ---- 用户详情弹窗重做：分组 + 节点/限制信息 + 复制/二维码入口 ----
+ctx.openSubMgr('alice');
+assert(el('#smNodes').innerHTML.includes('shadowtls-1') && el('#smNodes').innerHTML.includes('条节点链接'), '用户详情节点区列挂载入站与链接条数');
+assert(el('#smLimits').textContent.includes('已用'), '用户详情限制区显示流量用量');
+assert(el('#smLimitActs').innerHTML.includes('data-ulimit="alice"'), '用户详情限制区有限速/流量入口');
+assert(!el('#smJSONActs').hidden, '有 JSON 订阅时显示复制/二维码按钮');
+ctx.openSubMgr('bob');
+assert(el('#smJSONActs').hidden, '没 JSON 订阅时隐藏 JSON 复制/二维码按钮');
+{
+  const webGo = fs.readFileSync('web.go', 'utf8');
+  const sm = webGo.slice(webGo.indexOf('id="submgr"'), webGo.indexOf('id="subadd"'));
+  assert((sm.match(/class="fgrp"/g) || []).length === 4, '用户详情弹窗订阅/节点/限制/操作四组分隔线');
+  for (const a of ['copy','qr','links','rebuild','uuid','path','delete'])
+    assert(sm.includes('data-smact="' + a + '"'), '用户详情保留入口 ' + a);
+  const css = fs.readFileSync('web/admin.css', 'utf8');
+  assert(css.includes('#submgr .sheet{') && css.includes('height:auto;max-height:86vh'), '用户详情弹窗高度随内容不铺满');
+}
 
 // ---- Nginx / 证书 / CF ----
 ctx.infraState = {
@@ -1415,7 +1432,7 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 // v1.5.36：隧道的“管理”也改成弹窗，#cfmtundetail（路由列表）与 #cfmtunroute（添加路由表单）
 // 加入同一组豁免；六个 id 共用一条合并的居中规则。
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
-assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 7, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox 与出口导出 ovpnbox');
+assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 8, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox、出口导出 ovpnbox 与用户详情 submgr');
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');

@@ -1202,14 +1202,37 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div class="sub mono" id="smURL"></div>
-      <div class="sub mono" id="smJSONURL" hidden></div>
-      <div class="hintline" id="smJSONHint" hidden>ShadowTLS / WireGuard 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通，WireGuard 在普通订阅里也有 wg:// 链接。</div>
-      <div class="acts" style="flex-wrap:wrap;gap:6px;margin-top:10px">
-        <button data-smact="links">看节点</button>
-        <button data-smact="rebuild">重建</button>
-        <button data-smact="uuid">重置 UUID</button>
-        <button data-smact="path">重置订阅路径</button>
+      <div class="fgrp">
+        <h3>订阅</h3>
+        <div class="linkbox mono" id="smURL"></div>
+        <div class="acts" style="flex-wrap:wrap;gap:6px">
+          <button data-smact="copy">复制订阅</button>
+          <button data-smact="qr">二维码</button>
+        </div>
+        <div class="linkbox mono" id="smJSONURL" hidden style="margin-top:8px"></div>
+        <div class="acts" id="smJSONActs" hidden style="flex-wrap:wrap;gap:6px">
+          <button data-smact="copyjson">复制 JSON 订阅</button>
+          <button data-smact="qrjson">JSON 二维码</button>
+        </div>
+        <div class="hintline" id="smJSONHint" hidden>ShadowTLS / WireGuard 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通，WireGuard 在普通订阅里也有 wg:// 链接。</div>
+      </div>
+      <div class="fgrp">
+        <h3>节点</h3>
+        <div id="smNodes"></div>
+        <div class="acts"><button data-smact="links">看节点链接</button></div>
+      </div>
+      <div class="fgrp">
+        <h3>限制</h3>
+        <div class="sub" id="smLimits" style="margin-top:0"></div>
+        <div class="acts" id="smLimitActs"></div>
+      </div>
+      <div class="fgrp">
+        <h3>操作</h3>
+        <div class="acts" style="flex-wrap:wrap;gap:6px;margin-top:0">
+          <button data-smact="rebuild">重建</button>
+          <button data-smact="uuid">重置 UUID</button>
+          <button data-smact="path">重置订阅路径</button>
+        </div>
       </div>
     </div>
     <div class="foot">
