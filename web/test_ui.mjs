@@ -4501,7 +4501,12 @@ async function run(name, want, fn){
     adminCssOvpn.includes('#ovpnbox textarea.code{width:100%;box-sizing:border-box;min-height:160px;max-height:50vh}'),
     '导出弹窗 body 内部滚动、按钮区固定、配置框封顶');
   const webGoOvpn = fs.readFileSync('web.go', 'utf8');
-  const ovBox = webGoOvpn.slice(webGoOvpn.indexOf('id="ovpnbox"'), webGoOvpn.indexOf('id="export"'));
+  const ovBox = webGoOvpn.slice(webGoOvpn.indexOf('id="ovpnbox"'), webGoOvpn.indexOf('id="rulebox"'));
+  assert(!webGoOvpn.includes('id="exportAll"') && !webGoOvpn.includes('导出链接'),
+    '出口页顶部不再有导出链接按钮');
+  const appJsNoExport = fs.readFileSync('web/app.js', 'utf8');
+  assert(!appJsNoExport.includes('exportAll') && appJsNoExport.includes('data-ovpn'),
+    '导出链接处理逻辑已删，出口卡片导出到手机按钮还在');
   assert(ovBox.includes('下载 .ovpn') && ovBox.includes('复制配置'), '导出弹窗有下载与复制配置');
   assert(!ovBox.includes('二维码') && !ovBox.includes('复制链接') && !ovBox.includes('ovpn://') &&
     !ovBox.includes('class="hint"'), '导出弹窗不再有链接/二维码/提示文案');

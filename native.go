@@ -305,36 +305,60 @@ func (n *Native) InboundDetail(id int, publicHost string) (*InboundDetail, error
 	return detail, nil
 }
 
+// selfStealLinkHostPort 认偷自己 Reality 入站（handshake 指本机伪装站），
+// 给链接用的对外地址与端口：地址直接用域名（DNS 本来就指这台服务器）；
+// SNI 分流的入站只听回环后端端口，对外仍是 443，不能把后端端口
+// （如 18443）写进链接，外网连不上。与 nodes.go describeNode 的
+// PublicPort 判定口径一致。
+func selfStealLinkHostPort(a *adoptedInbound) (string, int, bool) {
+	tls := obj(a.Raw["tls"])
+	if tls == nil || tls["enabled"] != true {
+		return "", 0, false
+	}
+	r := obj(tls["reality"])
+	if r == nil || r["enabled"] != true {
+		return "", 0, false
+	}
+	hs := obj(r["handshake"])
+	if hs == nil || str(hs["server"]) != "127.0.0.1" {
+		return "", 0, false
+	}
+	sni := str(tls["server_name"])
+	if sni == "" {
+		return "", 0, false
+	}
+	listen := str(a.Raw["listen"])
+	st := loadSelfStealState()
+	if (listen == "127.0.0.1" || listen == "::1") &&
+		st.RealityPort > 0 && a.Port == st.RealityPort &&
+		(st.Domain == "" || sni == st.Domain) {
+		return sni, 443, true
+	}
+	return sni, a.Port, true
+}
+
 // adoptedLinks 给入站出分享链接：优先用脚本自己导出的，没有再自己推。
+// 偷自己入站例外：脚本导出的链接可能写着后端端口，自己推并改成域名:443。
 func (n *Native) adoptedLinks(a *adoptedInbound, publicHost string) []string {
-	if links := scriptLinks(singbox.URLDir, a.Port); len(links) > 0 {
-		return links
+	host, port, selfSteal := selfStealLinkHostPort(a)
+	if !selfSteal {
+		if links := scriptLinks(singbox.URLDir, a.Port); len(links) > 0 {
+			return links
+		}
+		host, port = publicHost, a.Port
 	}
 	ib := a.toNative()
 	if ib == nil {
 		return nil
 	}
+	ib.Port = port
 	var out []string
 	for _, c := range ib.Clients {
-		if l := shareLink(ib, c, publicHost); l != "" {
+		if l := shareLink(ib, c, host); l != "" {
 			out = append(out, l)
 		}
 	}
 	return out
-}
-
-func (n *Native) InboundLinks(ids []int, publicHost string) ([]string, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.refreshAdopted()
-
-	var out []string
-	for _, id := range ids {
-		if a := n.adoptedByID(id); a != nil {
-			out = append(out, n.adoptedLinks(a, publicHost)...)
-		}
-	}
-	return out, nil
 }
 
 // ---- 分流规则 ----

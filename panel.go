@@ -19,7 +19,6 @@ type Panel interface {
 	// Inbounds 列出配置目录里现有的入站（只读）。
 	Inbounds() ([]Inbound, error)
 	InboundDetail(id int, publicHost string) (*InboundDetail, error)
-	InboundLinks(ids []int, publicHost string) ([]string, error)
 
 	// Existing 列出配置目录里别的文件定义的出站 / 端点（可作规则目标）和规则集（可直接引用）。
 	Existing() ([]ForeignOutbound, []ForeignRuleSet)

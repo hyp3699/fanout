@@ -102,7 +102,6 @@ function renderExits(){
   const list = $('#list');
   const n = view.exits.length;
   $('#ecount').textContent = n ? n + ' 个' : '';
-  $('#exportAll').disabled = !(view.inbounds || []).length;
   $('#stopall').disabled = !n;
 
   if(!n){
@@ -888,25 +887,6 @@ $('#ovdl').onclick = () => {
   toast('已下载 ' + a.download);
 };
 $('#ovcopy').onclick = () => { if(curOvpn) copy(curOvpn.config, '配置已复制'); };
-
-// ---- 导出 ----
-$('#exportAll').onclick = async () => {
-  const ids = (view.inbounds || []).map(i => i.id);
-  if(!ids.length){ toast('还没有入站可导出', true); return; }
-  $('#exbox').value = '读取中…';
-  $('#excount').textContent = '';
-  openModal('export');
-  try{
-    const d = await api('/api/inbounds/links?ids=' + ids.join(','));
-    $('#exbox').value = (d.links || []).join('\n');
-    $('#excount').textContent = (d.links || []).length + ' 条';
-  }catch(err){ $('#exbox').value = '导出失败: ' + err.message; }
-};
-$('#copyall').onclick = () => {
-  const v = $('#exbox').value;
-  if(!v) return toast('没有可复制的内容', true);
-  copy(v);
-};
 
 // ---- 设置：改密码 / 改路径 / 改端口 / 改本地监听 ----
 let curSettings = null;

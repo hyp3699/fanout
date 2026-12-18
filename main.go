@@ -257,7 +257,6 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 	// 入站只读：fanout 不建、不改、不删入站，只列出配置目录里已有的
 	mux.HandleFunc("/api/inbounds", apiInbounds)
 	mux.HandleFunc("/api/inbounds/detail", apiInboundDetail)
-	mux.HandleFunc("/api/inbounds/links", apiInboundLinks)
 	// 分流规则
 	mux.HandleFunc("/api/rules", apiRules(mgr))
 	mux.HandleFunc("/api/rules/save", apiRuleSave(mgr))
@@ -891,48 +890,6 @@ func publicHost(r *http.Request) string {
 		return "<服务器IP>"
 	}
 	return host
-}
-
-// apiInboundLinks 批量导出多个入站的分享链接。
-func apiInboundLinks(w http.ResponseWriter, r *http.Request) {
-	x, err := openPanel()
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-
-	var ids []int
-	if raw := r.URL.Query().Get("ids"); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
-				ids = append(ids, n)
-			}
-		}
-	} else {
-		list, err := x.Inbounds()
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
-		}
-		for _, ib := range list {
-			ids = append(ids, ib.ID)
-		}
-	}
-	if len(ids) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "没有可导出的入站"})
-		return
-	}
-
-	host := r.URL.Query().Get("host")
-	if host == "" {
-		host = publicHost(r)
-	}
-	links, err := x.InboundLinks(ids, host)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "links": links})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"links": links})
 }
 
 // ---- 分流规则 ----
