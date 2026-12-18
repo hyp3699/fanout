@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TRAFFIC_STATE = "/etc/sing-box/user_manager/traffic/state.json"
 LIMIT_DIR = "/etc/sing-box/user_manager/limits"
+USER_LIMITS = "/etc/sing-box/user_manager/user_limits.json"
 URL_DIR = "/etc/sing-box/url"
 
 # S3：每用户随机订阅令牌（面板写在 /etc/sing-box/url/<用户>/<用户>-subtoken，
@@ -83,6 +84,19 @@ def make_subscription(username):
     else:
         remark = f"📊 剩余流量: 无限制 | 已用: {format_bytes(used)}"
     
+    # 到期停用：只下发备注行，不下发节点（到期日当天有效，次日停用，
+    # 与面板 user_expiry.go 同一口径；本地日期比较）。
+    expire_at = ""
+    ul = load_json(USER_LIMITS)
+    entry = (ul.get("users", {}) or {}).get(username, {}) if isinstance(ul, dict) else {}
+    if isinstance(entry, dict):
+        expire_at = str(entry.get("expire_at") or "")
+    if expire_at and time.strftime("%Y-%m-%d") > expire_at:
+        remark = f"⛔ 已过期（到期日 {expire_at}），请续期"
+        safe_remark = urllib.parse.quote(remark)
+        traffic_line = f"vless://00000000-0000-0000-0000-000000000000@127.0.0.1:10000?encryption=none&security=none&type=tcp#{safe_remark}"
+        return base64.b64encode(traffic_line.encode("utf-8")).decode("ascii") + "\n"
+
     # 加入 URL 编码，防止特殊字符导致客户端排序混乱或不显示
     safe_remark = urllib.parse.quote(remark)
     traffic_line = f"vless://00000000-0000-0000-0000-000000000000@127.0.0.1:10000?encryption=none&security=none&type=tcp#{safe_remark}"

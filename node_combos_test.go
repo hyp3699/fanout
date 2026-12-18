@@ -61,6 +61,33 @@ func checkInboundWithRealBin(t *testing.T, ib map[string]any) {
 	}
 }
 
+// checkEndpointWithRealBin 同上，但对象是 endpoint（WireGuard 入站不是
+// inbounds[]，要放进 endpoints[] 才能 check）。
+func checkEndpointWithRealBin(t *testing.T, ep map[string]any) {
+	t.Helper()
+	bin := os.Getenv("FANOUT_SINGBOX_BIN")
+	if bin == "" {
+		t.Skip("没设 FANOUT_SINGBOX_BIN，跳过真实 sing-box 校验")
+	}
+	conf := t.TempDir()
+	cfg, err := json.Marshal(map[string]any{
+		"log":       map[string]any{"level": "error"},
+		"endpoints": []any{ep},
+		"outbounds": []any{map[string]any{"type": "direct", "tag": "direct"}},
+		"route":     map[string]any{"final": "direct"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conf, "config.json"), cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "check", "-C", conf).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sing-box check 失败：%s", out)
+	}
+}
+
 // setupFakeDomainCert 在临时布局的证书目录里放一张 example.com 的假证书，
 // 让 buildInboundDoc 里“domain”类 TLS 能找到证书文件。
 func setupFakeDomainCert(t *testing.T, lp panelLayout) {
@@ -164,6 +191,7 @@ var legalCombos = []struct {
 	{"snell", "native", "default", "snell"},
 	{"snell", "native", "unshaped", "snell"},
 	{"snell", "native", "unsafe-raw", "snell"},
+	{"wireguard", "native", "none", "wireguard"},
 }
 
 // 不合法组合：解析必须报错。
@@ -194,6 +222,8 @@ var illegalCombos = []struct{ proto, transport, security string }{
 	{"vless", "", "none"},                // 没选传输
 	{"vless", "tcp", ""},                 // 没选安全
 	{"snell", "native", "none"},          // Snell 第三栏是模式，没有 none
+	{"wireguard", "tcp", "none"},         // WireGuard 无传输选择
+	{"wireguard", "native", "tls"},       // WireGuard 无 TLS 档
 	{"vless", "xhttp-udp", "none"},       // XHTTP(UDP) 必须配 TLS
 	{"vmess", "xhttp-udp", "tls"},        // XHTTP(UDP) 仅 VLESS
 	{"trojan", "xhttp-udp", "tls"},       // XHTTP(UDP) 仅 VLESS

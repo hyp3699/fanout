@@ -157,6 +157,23 @@ assert(!rSheet.includes('nQuickStart'), '普通节点面板里没有 cf隧道');
 assert(el('#qcount').textContent.includes('1'), 'cf隧道单独一栏');
 assert(!el('#nodes').innerHTML.includes('a.trycloudflare.com') && el('#quicknodes').innerHTML.includes('a.trycloudflare.com'), 'cf隧道不混在普通节点里');
 
+// ---- WireGuard 节点卡片与管理弹窗 ----
+const wgNode = {
+  file: 'wireguard-1.json', kind: 'wireguard', number: 1, tag: 'wireguard-1',
+  protocol: 'wireguard', port: 51820, listen: '::',
+  users: [{ name: 'wireguard-user1', username: '10.66.66.2/32' }, { name: 'alice', username: '10.66.66.3/32' }],
+  port_ok: { tcp: false, udp: true }, cdn_domains: [], quick: false,
+  wg_subnet: '10.66.66.0/24', wg_mtu: 1280, wg_server_pub: 'SERVERPUBKEY=',
+  links: ['wg://203.0.113.9:51820?private_key=AAA%3D&local_address=10.66.66.2/32&mtu=1280&public_key=SERVERPUBKEY%3D&persistent_keepalive_interval=25#wireguard'],
+};
+assert(ctx.nodeBadges(wgNode).includes('UDP 已放行'), 'WireGuard 卡片显示 UDP 放行状态');
+const wgSheet = ctx.nodeSheetHTML(wgNode, '{}');
+assert(wgSheet.includes('隧道网段 10.66.66.0/24') && wgSheet.includes('服务端公钥 SERVERPUBKEY='), 'WireGuard 弹窗显示网段与服务端公钥');
+assert(wgSheet.includes('id="nMTU"') && wgSheet.includes('id="nMTUSave"') && wgSheet.includes('id="nWGLinks"'), 'WireGuard 弹窗有 MTU 编辑与用户链接入口');
+assert(wgSheet.includes('限速/流量不支持') && wgSheet.includes('disabled'), 'WireGuard 用户行限速入口禁用并说明');
+assert(wgSheet.includes('>换密钥</button>') && !wgSheet.includes('>换 UUID</button>'), 'WireGuard 用户行是换密钥不是换 UUID');
+assert(wgSheet.includes('修改端口'), 'WireGuard 弹窗保留改端口');
+
 // ---- 后端详情面板 ----
 const sheet = ctx.nodeSheetHTML(ctx.nodesState.nodes[0], '{}');
 assert(sheet.includes('修改端口') && sheet.includes('Reality 伪装域名'), '入站面板有端口与 Reality 区块');
@@ -465,13 +482,14 @@ comboRow('mixed', 'native', 'tls', 'mixed', 'domain');
 for (const m of ['aes-128-gcm', 'aes-192-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305', 'none']) comboRow('shadowsocks', 'native', m, 'shadowsocks', 'none');
 for (const v of ['v1', 'v2', 'v3']) comboRow('shadowtls', 'native', v, 'shadowtls', 'none', { hs: true });
 for (const m of ['default', 'unshaped', 'unsafe-raw']) comboRow('snell', 'native', m, 'snell', 'none');
+comboRow('wireguard', 'native', 'none', 'wireguard', 'none');
 ctx.nodesState.combos = {
   protocols: [
     { id: 'vless', label: 'VLESS' }, { id: 'vmess', label: 'VMess' }, { id: 'trojan', label: 'Trojan' },
     { id: 'shadowsocks', label: 'Shadowsocks' }, { id: 'hysteria2', label: 'Hysteria2' }, { id: 'tuic', label: 'TUIC' },
     { id: 'anytls', label: 'AnyTLS' }, { id: 'naive', label: 'NaiveProxy' }, { id: 'socks5', label: 'SOCKS5' },
     { id: 'http', label: 'HTTP 代理' }, { id: 'mixed', label: 'Mixed' },
-    { id: 'shadowtls', label: 'ShadowTLS' }, { id: 'snell', label: 'Snell' },
+    { id: 'shadowtls', label: 'ShadowTLS' }, { id: 'snell', label: 'Snell' }, { id: 'wireguard', label: 'WireGuard' },
   ],
   combos: comboRows,
   transport_labels: { tcp: 'TCP', ws: 'WebSocket', http: 'HTTP', grpc: 'gRPC', quic: 'QUIC', httpupgrade: 'HTTPUpgrade', xhttp: 'XHTTP', 'xhttp-udp': 'XHTTP (UDP)', native: '原生' },
@@ -584,6 +602,17 @@ assert(el('#ncTransportSec').hidden, 'Snell 没有传输选择');
 el('#ncTransport').value = 'native';
 ctx.updateComboTransport();
 assert(el('#ncSecurity').innerHTML.includes('默认') && el('#ncSecurity').innerHTML.includes('无塑形') && el('#ncSecurity').innerHTML.includes('原始'), 'Snell 第三部分列三种模式');
+assert(el('#ncWGWrap').hidden, '非 WireGuard 不显示 MTU 区');
+// WireGuard：无传输选择，显示 MTU 区与不支持说明
+el('#ncProto').value = 'wireguard';
+ctx.updateComboProto();
+assert(el('#ncTransportSec').hidden, 'WireGuard 没有传输选择');
+el('#ncTransport').value = 'native';
+ctx.updateComboTransport();
+el('#ncSecurity').value = 'none';
+ctx.updateComboFields();
+assert(!el('#ncWGWrap').hidden, 'WireGuard 显示 MTU 区');
+assert(fs.readFileSync('web.go', 'utf8').includes('限速、流量统计、到量停用都不支持'), 'WireGuard 区注明限速等不支持');
 el('#ncProto').value = 'vless';
 ctx.updateComboProto();
 el('#ncTransport').value = 'http';
@@ -880,7 +909,7 @@ ctx.subsState = { subs: [{
 }], nodes: [] };
 ctx.renderSubs();
 const subsHTML2 = el('#subs').innerHTML;
-assert(subsHTML2.includes('JSON 订阅（ShadowTLS 专用）：https://sub.example.com/abc-json'), '挂 ShadowTLS 的用户卡片显示 JSON 订阅地址');
+assert(subsHTML2.includes('JSON 订阅（ShadowTLS / WireGuard）：https://sub.example.com/abc-json'), '挂 ShadowTLS 的用户卡片显示 JSON 订阅地址');
 assert(subsHTML2.includes('单条 shadowtls:// 链接连上也走不通'), '用户卡片注明单条 shadowtls 链接走不通');
 assert((subsHTML2.match(/abc-json/g) || []).length === 1, '没挂 ShadowTLS 的用户不显示 JSON 订阅（bob 的卡片里没有 -json 地址）');
 assert(!subsHTML2.includes('def-json'), '没挂 ShadowTLS 的用户不显示 JSON 订阅地址');
@@ -3531,6 +3560,21 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   responses['api/nodes/detail?file=c.json'] = {node: {tag: 'C', protocol: 'shadowtls', links: [L4]}};
   await ctx.showNodeLinks('c.json');
   assert(el('#lkbody').innerHTML.includes('JSON 订阅'), 'ShadowTLS 仍提示走 JSON 订阅');
+  const wgLong = 'wg://203.0.113.9:51820?private_key=' + 'A'.repeat(80) + '%3D&local_address=10.66.66.2/32&mtu=1280&public_key=BBB%3D&persistent_keepalive_interval=25#wireguard';
+  responses['api/nodes/detail?file=wg.json'] = {
+    node: {tag: 'wireguard-1', kind: 'wireguard', protocol: 'wireguard', links: [wgLong]},
+    wg_peers: [
+      {name: 'wireguard-user1', address: '10.66.66.2/32', link: wgLong, conf: '[Interface]\nPrivateKey = SECRET1\n'},
+      {name: 'alice', address: '10.66.66.3/32', link: wgLong.replace('10.66.66.2', '10.66.66.3'), conf: '[Interface]\nPrivateKey = SECRET2\n'},
+    ],
+  };
+  await ctx.showNodeLinks('wg.json');
+  h = el('#lkbody').innerHTML;
+  assert(h.includes('wireguard-user1') && h.includes('alice') && h.includes('10.66.66.3/32'), 'WireGuard 链接弹窗按用户列 peer');
+  assert((h.match(/data-wgconf-copy/g) || []).length === 2 && (h.match(/data-wgconf-dl/g) || []).length === 2,
+    'WireGuard 每用户有复制/下载 .conf 按钮');
+  assert(!h.includes('SECRET1') && !h.includes('SECRET2'), '.conf 全文不在页面展开');
+  assert(h.includes('…') && h.includes('data-copy="wg://'), 'WireGuard 长链接截断预览、完整链接进复制');
   responses['api/nodes/detail?file=d.json'] = {error: '不存在'};
   await ctx.showNodeLinks('d.json');
   assert(el('#lkbody').innerHTML.includes('读取失败'), '读取失败写在弹窗里');
@@ -4515,4 +4559,72 @@ async function run(name, want, fn){
   assert(el('#toast').textContent.includes('重新创建出口后再导出'), '存量无配置时提示重新创建');
   assert(!el('#ovpnbox').classList.contains('open'), '导出失败不开弹窗');
   ctx.fetch = realFetchOvpn;
+}
+
+// ---- WireGuard 分流规则与限速页 ----
+vm.runInContext(`view = {
+  exits: [{host: 'jp.example.com', label: '日本', status: 'up'}],
+  inbounds: [
+    {tag: 'vless-ws-1', protocol: 'vless', port: 23457, users: ['alice']},
+    {tag: 'wireguard-1', protocol: 'wireguard', port: 51820, users: []},
+  ],
+  rules: [{id: 1, name: 'WG 走日本', enabled: true, active: true, all: true,
+    users: [], inbound_tags: ['wireguard-1'], missing_inbound_tags: [],
+    exit: 'jp.example.com', exit_host: 'jp.example.com', exit_label: '日本', exit_state: 'up'}],
+  outbounds: [], rule_sets: [], public_ip: '5.6.7.8',
+}; renderRules();`, ctx);
+assert(el('#rules').innerHTML.includes('wireguard-1') && el('#rules').innerHTML.includes('WireGuard 整节点'),
+  '规则列表显示 WireGuard 整节点芯片');
+ctx.openRule(1);
+assert(!el('#rwgwrap').hidden, '规则编辑器显示 WireGuard 节点区');
+assert(el('#rwg').innerHTML.includes('value="wireguard-1"') && el('#rwg').innerHTML.includes('checked'),
+  '规则编辑器 WireGuard 节点已勾选');
+ctx.closeModal('rulebox');
+
+vm.runInContext(`users = {users: [
+  {name: 'alice', inbounds: ['wireguard-1'], wg_only: true, has_wg: true, total: 0, period_total: 0, rules: 0},
+], traffic_ready: true, speed_ready: true}; curUser = 'alice'; renderUsers(); fillUser();`, ctx);
+assert(el('#users').innerHTML.includes('WireGuard 不支持'), '限速页 WG-only 用户显示不支持');
+assert(el('#uspeedcur').textContent.includes('已禁用'), '限速弹窗说明 WG-only 入口已禁用');
+assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').disabled,
+  '限速弹窗 WG-only 保存入口禁用');
+// ---- 到期时间 / IP 限制 ----
+{
+  ctx.subsState = { subs: [{
+    name: 'carol', uuid: 'u-3', path: '/ghi', sub_url: 'https://sub.example.com/ghi',
+    protocols: [], disabled_in: ['vless-1.json'], links: [], has_sub: true, has_nginx: true,
+    traffic_used: 0, limit_bytes: 0, limit_on: false, speed_text: '',
+    expire_at: '2026-12-01', expired: true, days_left: 0, ip_limit: 2, online_ips: ['1.1.1.1'],
+  }, {
+    name: 'dave', uuid: 'u-4', path: '/jkl', sub_url: 'https://sub.example.com/jkl',
+    protocols: ['vless-1'], links: [], has_sub: true, has_nginx: true,
+    traffic_used: 0, limit_bytes: 0, limit_on: false, speed_text: '',
+    expire_at: '2027-01-31', expired: false, days_left: 44, ip_limit: 0,
+  }], nodes: [] };
+  ctx.renderSubs();
+  const h = el('#subs').innerHTML;
+  assert(h.includes('已过期'), '过期用户卡片标已过期');
+  assert(h.includes('IP 上限 2'), '用户卡片显示 IP 上限');
+  assert(h.includes('到期 2027-01-31') && h.includes('剩余 44 天'), '用户卡片显示到期日与剩余天数');
+
+  vm.runInContext('users = ' + JSON.stringify({ users: [{
+    name: 'carol', inbounds: [], missing: true, total: 0, period_total: 0, rules: 0,
+    expire_at: '2026-12-01', expired: true, days_left: 0, ip_limit: 2, online_ips: ['1.1.1.1', '2.2.2.2'],
+  }], traffic_ready: true, speed_ready: true }), ctx);
+  ctx.renderUsers();
+  const uh = el('#users').innerHTML;
+  assert(uh.includes('已过期（2026-12-01）'), '用户列表标已过期');
+  assert(uh.includes('IP 上限 2') && uh.includes('在线 2 个 IP'), '用户列表显示 IP 上限与在线数');
+
+  await ctx.openUser('carol');
+  assert(el('#uexpire').value === '2026-12-01', '限速/流量弹窗填入到期日');
+  assert(el('#uiplimit').value === '2', '限速/流量弹窗填入 IP 上限');
+  assert(el('#uexpcur').textContent.includes('已过期') && el('#uexpcur').textContent.includes('1.1.1.1'),
+    '弹窗显示已过期与在线 IP');
+  const webGoExp = fs.readFileSync('web.go', 'utf8');
+  assert(webGoExp.includes('id="uexpire"') && webGoExp.includes('id="uiplimit"') &&
+    webGoExp.includes('id="uexpsave"') && webGoExp.includes('id="uexpdel"'),
+    '弹窗有到期/IP 输入与保存/清除按钮');
+  const appJsExp = fs.readFileSync('web/app.js', 'utf8');
+  assert(appJsExp.includes("userPost('/api/users/limit'"), '保存到期/IP 走 /api/users/limit');
 }

@@ -76,7 +76,12 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 		purgePortRules(n.Port)
 	}
 	// 只清别的入站里没有的用户；占位用户不动（与脚本 delete_inbound 一致）。
+	// WireGuard 用户即 peer：订阅用户还挂在别的入站上，不能连带清他的
+	// 流量数据，整段跳过；peer 记录在配置删掉后随节点一起清。
 	for _, u := range n.Users {
+		if n.Kind == wgKind {
+			break
+		}
 		if u.Name == "" || u.Name == placeholderUser || userUsedBy(others, u.Name) {
 			continue
 		}
@@ -89,6 +94,10 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 		return err
 	}
 	removeEncMarker(file)
+	// WireGuard 节点删了，peer 身份记录一起清掉（私钥不留孤儿）。
+	if n.Kind == wgKind {
+		_ = purgeWGNode(n.Tag)
+	}
 	// ShadowTLS 入站删了，内层 SS 一起清掉，不留孤儿入站（v1.5.24）。
 	_ = removeInnerSS(n)
 	// 删掉的入站文件里可能有限速规则复制过的出站：限速文件跟着重建
@@ -130,7 +139,11 @@ func setNodePort(file string, newPort int) (*node, error) {
 	if portInUse(newPort, proto) {
 		return nil, fmt.Errorf("端口 %d 已被占用", newPort)
 	}
+	// WireGuard 是 endpoint，端口字段同名 listen_port，改法一致。
 	ib := firstInbound(doc)
+	if ib == nil {
+		ib = endpointOf(doc)
+	}
 	if ib == nil {
 		return nil, fmt.Errorf("入站配置为空")
 	}
@@ -176,6 +189,11 @@ func rotateNodeCred(file, userName, value string) (string, error) {
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return "", err
+	}
+	// WireGuard：换该用户的 peer 密钥对（隧道地址不变），旧链接/.conf
+	// 立刻失效，订阅自动更新。传进来的 value 不用（私钥必须成对生成）。
+	if n.Kind == wgKind {
+		return rotateWGPeerCred(n, doc, userName)
 	}
 	ib := firstInbound(doc)
 	if ib == nil {
@@ -1005,6 +1023,7 @@ type nodeOptions struct {
 	Flow           *string         `json:"flow"`
 	FallbackServer *string         `json:"fallback_server"`
 	FallbackPort   *int            `json:"fallback_port"`
+	MTU            *int            `json:"mtu"` // WireGuard MTU
 }
 
 // setNodeOptions 按指针字段改一个入站的可选参数：改配置 → sing-box check
@@ -1013,6 +1032,28 @@ func setNodeOptions(file string, opts nodeOptions) (*node, error) {
 	n, doc, err := loadNode(file)
 	if err != nil {
 		return nil, err
+	}
+	// WireGuard 是 endpoint：只有 MTU 可改，链接里的 mtu 跟着重建。
+	if n.Kind == wgKind {
+		if opts.MTU == nil {
+			return nil, fmt.Errorf("WireGuard 只能改 MTU")
+		}
+		mtu, err := validateWGMTU(*opts.MTU)
+		if err != nil {
+			return nil, err
+		}
+		ep := endpointOf(doc)
+		if ep == nil {
+			return nil, fmt.Errorf("入站配置为空")
+		}
+		ep["mtu"] = mtu
+		if err := saveNodeDoc(file, doc); err != nil {
+			return nil, err
+		}
+		return rebuildNodeLinkFile(n, file)
+	}
+	if opts.MTU != nil {
+		return nil, fmt.Errorf("只有 WireGuard 能改 MTU")
 	}
 	ib := firstInbound(doc)
 	if ib == nil {

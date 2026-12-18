@@ -668,6 +668,7 @@ func agentStandalone(workDir string, o agentRunOpts) (http.Handler, func(), erro
 			log.Printf("恢复上次状态失败: %v", err)
 		}
 		quickSyncWatchdog()
+		startUserLimitLoop()
 		mgr.WatchHealth()
 	}()
 	var once sync.Once

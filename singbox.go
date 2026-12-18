@@ -64,7 +64,7 @@ var fanoutManagedFiles = []string{fanoutOutboundsFile, fanoutRouteFile}
 
 // reservedPorts 是本机已知被占用、但未必正在监听的端口（warp socks、本地 API），
 // 给出口随机分配 SOCKS5 端口时避开。
-var reservedPorts = []int{40000, 9093, 9094}
+var reservedPorts = []int{40000, 9093, 9094, 9095} // 9095 = IP 限制的 clash_api
 
 func isManagedFile(name string) bool {
 	for _, f := range fanoutManagedFiles {
@@ -116,8 +116,14 @@ func buildFanoutFiles(rules []*RouteRule, existing []*adoptedInbound, tunnels []
 	if opts.InboundUsers == nil {
 		opts.InboundUsers = map[string][]string{}
 	}
+	if opts.InboundTags == nil {
+		opts.InboundTags = map[string]bool{}
+	}
 	for _, a := range existing {
 		opts.InboundUsers[a.Tag] = a.Users
+		if a.Type == "wireguard" {
+			opts.InboundTags[a.Tag] = true
+		}
 		for _, u := range a.Users {
 			have[u] = true
 		}

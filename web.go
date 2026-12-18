@@ -365,6 +365,9 @@ const indexTemplate = `<!DOCTYPE html>
         <input id="rname" type="text" placeholder="比如：奈飞走日本"></label>
       <div class="f"><span class="lbl">用户（按入站里的用户名匹配，可多选）</span>
         <div class="inchk" id="rins"></div></div>
+      <div class="f" id="rwgwrap" hidden><span class="lbl">WireGuard 节点（整节点匹配，可多选）</span>
+        <div class="inchk" id="rwg"></div>
+        <div class="hintline">WireGuard 没有用户名身份，只能整节点分流；与上面选的用户是「或」关系。</div></div>
       <label class="f"><span>目标</span>
         <select id="rexit"></select></label>
       <label class="chk" style="margin-bottom:14px"><input type="checkbox" id="rall"> 全部流量都走这个目标</label>
@@ -438,6 +441,20 @@ const indexTemplate = `<!DOCTYPE html>
           <span class="spacer"></span>
           <button class="danger" id="utrafdel">取消流量限制</button>
           <button class="primary" id="utrafsave">保存流量限制</button>
+        </div>
+      </div>
+      <div class="usec" style="margin-top:18px">
+        <h3>到期时间 / IP 限制</h3>
+        <div class="hint" id="uexpcur" style="margin-bottom:8px"></div>
+        <div class="urow">
+          <input id="uexpire" type="date" title="到期日期，留空不限期">
+          <input id="uiplimit" type="number" min="0" max="100" step="1" placeholder="同时在线 IP 上限，0 不限">
+        </div>
+        <div class="hint">到期日当天有效，次日自动停用（摘除入站凭据、订阅不下发节点），改日期续期自动恢复。IP 超限的新 IP 连接约 10 秒内会被断开；需要带 bandwidth-limiter 的内核。</div>
+        <div class="urow" style="margin-top:10px">
+          <span class="spacer"></span>
+          <button class="danger" id="uexpdel">清除到期/IP</button>
+          <button class="primary" id="uexpsave">保存到期/IP</button>
         </div>
       </div>
     </div>
@@ -587,6 +604,10 @@ const indexTemplate = `<!DOCTYPE html>
       <div class="sec" id="ncFallbackWrap" hidden><h3>Trojan fallback（可选）</h3>
         <div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
         <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label></div>
+      </div>
+      <div class="sec" id="ncWGWrap" hidden><h3>WireGuard</h3>
+        <label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
+        <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div>
       </div>
     </div>
     <div class="foot">
@@ -1183,7 +1204,7 @@ const indexTemplate = `<!DOCTYPE html>
     <div class="body">
       <div class="sub mono" id="smURL"></div>
       <div class="sub mono" id="smJSONURL" hidden></div>
-      <div class="hintline" id="smJSONHint" hidden>ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通。</div>
+      <div class="hintline" id="smJSONHint" hidden>ShadowTLS / WireGuard 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通，WireGuard 在普通订阅里也有 wg:// 链接。</div>
       <div class="acts" style="flex-wrap:wrap;gap:6px;margin-top:10px">
         <button data-smact="links">看节点</button>
         <button data-smact="rebuild">重建</button>

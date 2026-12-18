@@ -51,6 +51,7 @@ type panelLayout struct {
 	CDNCountsFile     string // CDN IP 段数计数（/etc/sing-box/cdn-ip-counts，与脚本共用）
 	CDNLastUpdateFile string // CDN IP 上次全同步时间（/etc/sing-box/cdn-ip-last-update，与脚本共用）
 	WarpFile          string // WARP 节点身份列表（/etc/sing-box/warp-nodes.json，0600，含私钥）
+	WGPeersFile       string // WireGuard 入站 peer 身份（/etc/sing-box/wg-peers.json，0600，含私钥）
 	SelfStealFile     string // 偷自己伪装站状态（/etc/sing-box/selfsteal.json，0600，含网盘密码）
 	SelfStealDir      string // 偷自己伪装站数据目录（网盘文件与二进制）
 	AcmeSh            string // acme.sh 路径
@@ -100,6 +101,7 @@ func panelPaths() panelLayout {
 		CDNCountsFile:        filepath.Join(base, "cdn-ip-counts"),
 		CDNLastUpdateFile:    filepath.Join(base, "cdn-ip-last-update"),
 		WarpFile:             filepath.Join(base, "warp-nodes.json"),
+		WGPeersFile:          filepath.Join(base, "wg-peers.json"),
 		SelfStealFile:        filepath.Join(base, "selfsteal.json"),
 		SelfStealDir:         filepath.Join(base, "selfsteal"),
 		AcmeSh:               filepath.Join(homeDir(), ".acme.sh", "acme.sh"),

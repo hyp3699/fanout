@@ -172,8 +172,11 @@ function renderRules(){
     const dot = !r.enabled ? 'off' : (r.active ? 'up' : 'failed');
     const tip = !r.enabled ? '已停用' : (r.active ? '生效中' : (stateTip(r) || '不生效'));
     const miss = new Set(r.missing_users || []);
+    const missTag = new Set(r.missing_inbound_tags || []);
     const ins = (r.users || []).map(t => '<span class="chip static' + (miss.has(t) ? ' miss' : '') + '"'
-      + (miss.has(t) ? ' title="配置目录里的入站已经没有这个用户"' : '') + '>' + esc(t) + '</span>').join('');
+      + (miss.has(t) ? ' title="配置目录里的入站已经没有这个用户"' : '') + '>' + esc(t) + '</span>').join('')
+      + (r.inbound_tags || []).map(t => '<span class="chip static' + (missTag.has(t) ? ' miss' : '') + '"'
+        + (missTag.has(t) ? ' title="这个 WireGuard 节点已经删了"' : ' title="WireGuard 整节点"') + '>' + esc(t) + '</span>').join('');
     const name = r.name || ('规则 #' + r.id);
     return '<div class="rule' + (r.enabled ? '' : ' off') + '">'
       + '<span class="dot ' + dot + '" title="' + esc(tip) + '"></span>'
@@ -252,14 +255,17 @@ function renderUsers(){
     const ins = u.missing
       ? '<span class="chip static miss" title="不在任何入站里（可能已到量停用）">不在入站</span>'
       : (u.inbounds || []).map(t => '<span class="chip static">' + esc(t) + '</span>').join('');
-    const sp = u.speed ? (u.speed.text + ' ' + (MODE[u.speed.mode] || '')) : '未设置';
+    const sp = u.wg_only ? 'WireGuard 不支持' : (u.speed ? (u.speed.text + ' ' + (MODE[u.speed.mode] || '')) : '未设置');
     const tbad = u.missing;
     return '<div class="rule">'
       + '<span class="rname">' + esc(u.name) + '</span>'
       + '<span class="chips">' + ins + '</span>'
       + '<span class="rcond">已用 ' + esc(fmtBytes(u.total)) + (u.rules ? ' ｜ 分流 ' + u.rules + ' 条' : '') + '</span>'
-      + '<span class="uinfo' + (tbad ? ' bad' : '') + '">流量 ' + esc(trafText(u)) + '</span>'
+      + '<span class="uinfo' + (tbad ? ' bad' : '') + '">流量 ' + esc(u.wg_only ? 'WireGuard 不支持' : trafText(u)) + '</span>'
       + '<span class="uinfo">限速 ' + esc(sp) + '</span>'
+      + (u.expired ? '<span class="uinfo bad">已过期（' + esc(u.expire_at) + '）</span>'
+        : (u.expire_at ? '<span class="uinfo">到期 ' + esc(u.expire_at) + '（剩余 ' + u.days_left + ' 天）</span>' : ''))
+      + (u.ip_limit ? '<span class="uinfo">IP 上限 ' + u.ip_limit + ((u.online_ips || []).length ? ' · 在线 ' + u.online_ips.length + ' 个 IP' : '') + '</span>' : '')
       + '<span class="acts"><button class="icon" data-ulimit="' + esc(u.name) + '" title="限速 / 流量限制">'
       +   '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button></span>'
       + '</div>';
@@ -279,13 +285,31 @@ function fillUser(){
   const u = (users.users || []).find(x => x.name === curUser);
   if(!u) return;
   $('#utitle').textContent = '用户 ' + u.name;
-  $('#uspeedcur').textContent = '当前限速：' + (u.speed ? u.speed.text + ' ' + (MODE[u.speed.mode] || '') : '未设置')
+  // WireGuard 没有 auth_user：只挂 WG 的用户限速/流量入口整体禁用并说明；
+  // 混挂普通入站时限速只对普通入站那部分流量生效，WG 部分不限。
+  const wgNote = u.wg_only
+    ? '该用户只挂在 WireGuard 节点上：WireGuard 没有用户名身份（auth_user），限速、流量统计、到量停用、IP 限制都不支持，下面限速/流量入口已禁用；到期时间对 WireGuard 生效（到期摘 peer）。'
+    : (u.has_wg ? '该用户也挂在 WireGuard 节点上：限速/流量/IP 限制只对普通入站的流量生效，WireGuard 部分不限、也不计入统计；到期停用对 WireGuard 生效。' : '');
+  $('#uspeedcur').textContent = (wgNote ? wgNote + '　｜　' : '')
+    + '当前限速：' + (u.speed ? u.speed.text + ' ' + (MODE[u.speed.mode] || '') : '未设置')
     + (u.rules ? '　｜　该用户有 ' + u.rules + ' 条分流规则，限速后照常生效' : '')
     + (users.speed_ready ? '' : '　｜　当前内核不支持限速，需要 -xhttp-limiter 版 sing-box');
   $('#utrafcur').textContent = (users.traffic_ready ? '' : '未检测到流量统计服务（需要先用 sing-box-08.sh 安装）　｜　')
     + '流量限制：' + trafText(u) + '　｜　本周期已用 ' + fmtBytes(u.period_total) + '，累计 ' + fmtBytes(u.total);
-  $('#uspeeddel').disabled = !u.speed;
-  $('#utrafdel').disabled = !u.traffic;
+  const wgOnly = !!u.wg_only;
+  ['#uspeed', '#umode', '#uspeedsave', '#ulimit', '#uperiod', '#utrafsave'].forEach(sel => {
+    const el = $(sel); if(el) el.disabled = wgOnly;
+  });
+  $('#uspeeddel').disabled = wgOnly || !u.speed;
+  $('#utrafdel').disabled = wgOnly || !u.traffic;
+  $('#uexpcur').textContent = (u.expired
+      ? '已过期（到期日 ' + u.expire_at + '），已停用；改到未来日期保存即恢复'
+      : (u.expire_at ? '到期 ' + u.expire_at + '（剩余 ' + u.days_left + ' 天）' : '不限期'))
+    + '　｜　' + (u.ip_limit
+      ? 'IP 上限 ' + u.ip_limit + ((u.online_ips || []).length ? '，当前在线 ' + u.online_ips.join('、') : '')
+      : 'IP 不限')
+    + (users.speed_ready ? '' : '　｜　当前内核不支持 IP 限制，需要 -xhttp-limiter 版 sing-box');
+  $('#uexpdel').disabled = !u.expire_at && !u.ip_limit;
 }
 
 // 限速/流量弹窗。after：保存后回调（节点面板据此刷新自己）
@@ -306,6 +330,8 @@ async function openUser(name, after){
   $('#ulimit').value = u.traffic && u.traffic.enabled
     ? (u.traffic.limit_unit === 'GB' ? String(u.traffic.limit_value) : u.traffic.limit_value + 'MB') : '';
   $('#uperiod').value = (u.traffic && u.traffic.period) || 'none';
+  $('#uexpire').value = u.expire_at || '';
+  $('#uiplimit').value = u.ip_limit ? String(u.ip_limit) : '';
   calcSpeedHint();
   fillUser();
   openModal('userbox');
@@ -345,6 +371,17 @@ $('#utrafdel').onclick = async e => {
   if(!(await confirmBox('取消 ' + curUser + ' 的流量限制？'))) return;
   $('#ulimit').value = '';
   userPost('/api/users/traffic', {name: curUser, limit: '0'}, e.target, '已取消流量限制');
+};
+$('#uexpsave').onclick = e => {
+  const ip = $('#uiplimit').value.trim();
+  const n = ip === '' ? 0 : Number(ip);
+  if(!Number.isInteger(n) || n < 0 || n > 100){ toast('IP 上限填 0–100 的整数（0 不限）', true); return; }
+  userPost('/api/users/limit', {name: curUser, expire_at: $('#uexpire').value, ip_limit: n}, e.target, '到期/IP 已保存');
+};
+$('#uexpdel').onclick = async e => {
+  if(!(await confirmBox('清除 ' + curUser + ' 的到期时间与 IP 限制？'))) return;
+  $('#uexpire').value = ''; $('#uiplimit').value = '';
+  userPost('/api/users/limit', {name: curUser, expire_at: '', ip_limit: 0}, e.target, '已清除到期/IP');
 };
 
 // ---- 入站（只读） ----
@@ -654,6 +691,17 @@ function openRule(id, exitHost){
         + '<input type="checkbox" disabled> <s>' + esc(t) + '</s></label>').join('')
     : '<span class="dim">配置目录里的入站还没有用户</span>';
 
+  // WireGuard 节点没有用户名身份，只能整节点选（inbound_tags）。
+  const wgNodes = (view.inbounds || []).filter(i => i.protocol === 'wireguard');
+  const wgSel = new Set(r ? (r.inbound_tags || []) : []);
+  const wgMissing = r ? (r.missing_inbound_tags || []) : [];
+  $('#rwgwrap').hidden = !(wgNodes.length || wgMissing.length);
+  $('#rwg').innerHTML = wgNodes.map(i => '<label class="chk"><input type="checkbox" value="' + esc(i.tag) + '"'
+      + (wgSel.has(i.tag) ? ' checked' : '') + '> ' + esc(i.tag)
+      + ' <span class="dim">:' + i.port + ' WireGuard</span></label>').join('')
+    + wgMissing.map(t => '<label class="chk" title="这个 WireGuard 节点已经删了，保存时会去掉">'
+      + '<input type="checkbox" disabled> <s>' + esc(t) + '</s></label>').join('');
+
   // 目标：fanout 的出口，或配置目录里已有的出站 / 端点。value 带前缀区分两类
   const exits = view.exits || [];
   let eopts = exits.map(e => '<option value="exit:' + esc(e.host) + '"'
@@ -714,6 +762,7 @@ $('#rsave').onclick = async e => {
     name: $('#rname').value.trim(),
     enabled: $('#renabled').checked,
     users: Array.from(document.querySelectorAll('#rins input:checked:not(:disabled)')).map(x => x.value),
+    inbound_tags: Array.from(document.querySelectorAll('#rwg input:checked:not(:disabled)')).map(x => x.value),
     exit: $('#rexit').value.startsWith('exit:') ? $('#rexit').value.slice(5) : '',
     outbound: $('#rexit').value.startsWith('out:') ? $('#rexit').value.slice(4) : '',
     all: all,

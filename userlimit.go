@@ -77,6 +77,17 @@ type UserView struct {
 	Speed        *UserSpeed        `json:"speed,omitempty"`
 	Traffic      *UserTrafficLimit `json:"traffic,omitempty"`
 	TrafficRules int               `json:"rules"`
+	// WGOnly 表示该用户只挂在 WireGuard 节点上：WG 没有 auth_user，
+	// 限速/流量统计/到量停用都不生效，界面禁用入口并说明。
+	// 混挂普通入站时为 false（限速只对普通入站那部分流量生效）。
+	WGOnly bool `json:"wg_only,omitempty"`
+	// HasWG 表示该用户挂在 WireGuard 节点上（混挂时界面提示 WG 部分不限速）。
+	HasWG     bool     `json:"has_wg,omitempty"`
+	ExpireAt  string   `json:"expire_at,omitempty"` // 到期日 YYYY-MM-DD，空 = 不限期
+	Expired   bool     `json:"expired,omitempty"`
+	DaysLeft  int      `json:"days_left"` // 剩余天数（含到期日），-1 = 不限期
+	IPLimit   int      `json:"ip_limit,omitempty"`
+	OnlineIPs []string `json:"online_ips,omitempty"` // 最近轮询看到的在线 IP
 }
 
 // UsersView 是 /api/users 的返回。
@@ -370,13 +381,41 @@ func listUsers() UsersView {
 			where[u] = append(where[u], a.Tag)
 		}
 	}
+	// WireGuard peer 也列出来（scanAdopted 不给 WG 用户名，auth_user
+	// 匹配不到）：只挂 WG 的用户标 wg_only，界面禁用限速/流量入口。
+	wgWhere := wgAllPeerNames()
+	var wgOnly []string
+	for name, tags := range wgWhere {
+		if _, ok := where[name]; !ok {
+			wgOnly = append(wgOnly, name)
+		}
+		where[name] = append(where[name], tags...)
+	}
+	sort.Strings(wgOnly)
+	order = append(order, wgOnly...)
 	limits := limitFiles()
 	speeds := loadSpeedStore()
+	userLimits := loadUserLimits().Users
 	// 到量被停用的用户已经不在入站里，也要列出来，才能解除
 	var extra []string
 	for u := range limits {
 		if _, ok := where[u]; !ok {
 			extra = append(extra, u)
+		}
+	}
+	// 到期被停用的用户不在入站里，也要列出来才能续期
+	for u := range userLimits {
+		if _, ok := where[u]; !ok {
+			found := false
+			for _, x := range extra {
+				if x == u {
+					found = true
+					break
+				}
+			}
+			if !found {
+				extra = append(extra, u)
+			}
 		}
 	}
 	if ents, err := os.ReadDir(umDisabledDir); err == nil {
@@ -400,6 +439,10 @@ func listUsers() UsersView {
 
 	for _, name := range append(order, extra...) {
 		v := UserView{Name: name, Inbounds: where[name], TrafficRules: rules[name]}
+		if tags := wgWhere[name]; len(tags) > 0 {
+			v.HasWG = true
+			v.WGOnly = len(where[name]) == len(tags)
+		}
 		if v.Inbounds == nil {
 			v.Inbounds = []string{}
 			v.Missing = true
@@ -431,6 +474,15 @@ func listUsers() UsersView {
 			} else if t.DisabledByLimit {
 				v.Traffic = &t
 			}
+		}
+		if e := userLimits[name]; e != nil {
+			v.ExpireAt = e.ExpireAt
+			v.Expired = entryExpired(e, time.Now())
+			v.DaysLeft = expireDaysLeft(e, time.Now())
+			v.IPLimit = e.IPLimit
+			v.OnlineIPs = onlineIPsOf(name)
+		} else {
+			v.DaysLeft = -1
 		}
 		view.Users = append(view.Users, v)
 	}

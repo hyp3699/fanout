@@ -22,6 +22,9 @@ type ForeignOutbound struct {
 	File string `json:"file"`
 	// Endpoint 表示它来自 endpoints（wireguard、tailscale 等），1.11 起端点也能当出站用
 	Endpoint bool `json:"endpoint,omitempty"`
+	// Listen 表示带 listen_port 的服务端 endpoint（WireGuard 入站）：
+	// 它是入站不是出站，把流量路由回它自己只会打环，不列为可选目标。
+	Listen bool `json:"-"`
 }
 
 // ForeignRuleSet 是配置目录里别的文件定义的一个 route.rule_set。
@@ -85,7 +88,7 @@ func scanForeign(dir string) foreignConf {
 		}
 		for _, o := range doc.Endpoints {
 			if tag := str(o["tag"]); tag != "" {
-				fc.Outbounds = append(fc.Outbounds, ForeignOutbound{Tag: tag, Type: str(o["type"]), File: name, Endpoint: true})
+				fc.Outbounds = append(fc.Outbounds, ForeignOutbound{Tag: tag, Type: str(o["type"]), File: name, Endpoint: true, Listen: num(o["listen_port"]) > 0})
 			}
 		}
 		if doc.Route.Final != "" {
@@ -110,7 +113,7 @@ func scanForeign(dir string) foreignConf {
 func (fc foreignConf) Routable() []ForeignOutbound {
 	out := []ForeignOutbound{}
 	for _, o := range fc.Outbounds {
-		if !unroutableTypes[o.Type] {
+		if !unroutableTypes[o.Type] && !o.Listen {
 			out = append(out, o)
 		}
 	}

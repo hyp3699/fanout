@@ -75,6 +75,7 @@ var nodeKindLabels = map[string]struct{ label, note string }{
 	"trojan-http-reality":  {"Trojan HTTP Reality", "Reality + HTTP 传输"},
 	"trojan-grpc-reality":  {"Trojan gRPC Reality", "Reality + gRPC"},
 	"trojan-xhttp-reality": {"Trojan XHTTP Reality", "Reality + XHTTP"},
+	"wireguard":            {"WireGuard", "UDP 隧道，每用户独立密钥；限速/流量统计不支持"},
 }
 
 func nodeKindOptions() []nodeKindOption {
@@ -149,6 +150,10 @@ func handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		obfsPwd = hy2ObfsPassword(n)
 	}
 	out := map[string]any{"node": n, "config": cfg, "obfs_password": obfsPwd}
+	if n.Kind == wgKind {
+		// 每 peer 自己的链接与 .conf（含私钥，管理员分发用）。
+		out["wg_peers"] = wgPeersPublic(n)
+	}
 	// v1.7.15：本机有全局 IPv6 时，IP 直连的链接配一条 v6 链接（与 node.links 一一对应，给不了的是空串）
 	if v6 := hostGlobalIPv6(); v6 != "" {
 		out["ipv6"] = v6

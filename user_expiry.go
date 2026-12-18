@@ -1,0 +1,775 @@
+package main
+
+// 用户到期时间 + IP 限制（与限速/流量限制同在「限速/流量」弹窗里设置）。
+//
+// 到期：user_manager/user_limits.json 按用户名存 expire_at（YYYY-MM-DD，
+// 当天有效、次日 0 点停用）。停用 = 把该用户从各入站 users 里摘掉并把
+// 原凭据备份在同一文件的 saved 里；续期（改到未来日期或清空）按备份
+// 原样放回。只 reload，不重启 sing-box。订阅侧：sub_service.py 与
+// JSON 订阅都查这份文件，已过期只下发流量备注行、不下发节点。
+// 与流量到量停用的协调：两边各存各的备份、只恢复自己摘掉的；
+// 对账每分钟跑一次幂等收敛——流量服务在过期期间把人恢复了，
+// 下一轮对账会再摘掉；到期恢复时流量备份还在，人继续停用，
+// 等流量解除后由流量服务恢复。手动删用户时整条记录一起删，
+// 到期恢复不会把已删用户复活（was_subscriber 再兜一层）。
+//
+// IP 限制：sing-box 的 clash_api /connections 不带用户名（v1.14.9 实测
+// metadata 只有 sourceIP/type 等），但 matched rule 会原样带出
+// "auth_user=<用户名> => route(limit-users)"。所以 IP 受限用户和限速
+// 用户一样走 bandwidth-limiter 出站（内部 route 复制分流规则，
+// 分流照常），且 limiter 的 route 规则改成每用户一条，规则字段
+// 就能认出连接属于谁。面板每 10 秒拉一次 /connections，按用户数
+// 不同来源 IP，超过上限的 IP（按最早连接时间排，超出的算新 IP）
+// 的连接用 DELETE /connections/{id} 断开——检测+踢超限档，
+// 不是连接建立瞬间拒绝；超限 IP 重连后约 10 秒内会被再踢，
+// 实际用不了。需要带 bandwidth-limiter 的内核（与限速同一要求），
+// clash_api 由面板自动在 config.json 里开（127.0.0.1:9095 + 随机
+// secret）；已有 clash_api 配置时沿用现有的。经 CDN / SNI 分流
+// 且来源 IP 被剥成 127.0.0.1 的节点认不出真实 IP，限制对它不生效。
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// userLimitEntry 是一个用户的到期 / IP 限制记录。
+type userLimitEntry struct {
+	ExpireAt         string             `json:"expire_at,omitempty"` // YYYY-MM-DD，空 = 不限期
+	IPLimit          int                `json:"ip_limit,omitempty"`  // 同时在线 IP 上限，0 = 不限
+	DisabledByExpire bool               `json:"disabled_by_expire,omitempty"`
+	WasSubscriber    bool               `json:"was_subscriber,omitempty"` // 停用时是订阅用户（删了就别复活）
+	Saved            []savedInboundUser `json:"saved,omitempty"`          // 到期摘掉的凭据备份
+}
+
+// savedInboundUser 是从某个入站文件摘掉的一条用户凭据。
+type savedInboundUser struct {
+	File         string         `json:"file"`
+	InboundIndex int            `json:"inbound_index"`
+	User         map[string]any `json:"user"`
+}
+
+type userLimitStore struct {
+	Users map[string]*userLimitEntry `json:"users"`
+}
+
+// userLimitsPath 是到期/IP 限制存储（与限速/流量同在 user_manager 下）。
+func userLimitsPath() string {
+	return filepath.Join(panelPaths().UserManagerDir, "user_limits.json")
+}
+
+var userLimitMu sync.Mutex
+
+func loadUserLimits() *userLimitStore {
+	st := &userLimitStore{Users: map[string]*userLimitEntry{}}
+	blob, err := os.ReadFile(userLimitsPath())
+	if err != nil {
+		return st
+	}
+	if json.Unmarshal(blob, st) != nil || st.Users == nil {
+		st.Users = map[string]*userLimitEntry{}
+	}
+	return st
+}
+
+func saveUserLimits(st *userLimitStore) error {
+	blob, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(userLimitsPath(), append(blob, '\n'), 0600)
+}
+
+// userLimitOf 取一个用户的记录（没有返回零值）。
+func userLimitOf(name string) userLimitEntry {
+	if e := loadUserLimits().Users[name]; e != nil {
+		return *e
+	}
+	return userLimitEntry{}
+}
+
+// parseExpireDate 解析 YYYY-MM-DD（本地时区当天 0 点）。
+func parseExpireDate(s string) (time.Time, error) {
+	return time.ParseInLocation("2006-01-02", strings.TrimSpace(s), time.Local)
+}
+
+// entryExpired 到期日当天有效，次日 0 点起算过期。
+func entryExpired(e *userLimitEntry, now time.Time) bool {
+	if e == nil || strings.TrimSpace(e.ExpireAt) == "" {
+		return false
+	}
+	d, err := parseExpireDate(e.ExpireAt)
+	if err != nil {
+		return false // 存坏了不误停用户，界面上改掉即可
+	}
+	return !now.Before(d.AddDate(0, 0, 1))
+}
+
+// expireDaysLeft 剩余天数（含到期日当天）；不限期返回 -1，已过期返回 0。
+func expireDaysLeft(e *userLimitEntry, now time.Time) int {
+	if e == nil || strings.TrimSpace(e.ExpireAt) == "" {
+		return -1
+	}
+	d, err := parseExpireDate(e.ExpireAt)
+	if err != nil {
+		return -1
+	}
+	end := d.AddDate(0, 0, 1)
+	if !now.Before(end) {
+		return 0
+	}
+	return int(end.Sub(now).Hours()+23) / 24
+}
+
+// userExpiredNow 订阅下发前查：这个用户现在是否已过期。
+func userExpiredNow(name string) bool {
+	return entryExpired(loadUserLimits().Users[name], time.Now())
+}
+
+// ipLimitedUsers 返回 IP 受限用户集合（limiter 生成与轮询共用）。
+func ipLimitedUsers() map[string]int {
+	out := map[string]int{}
+	for name, e := range loadUserLimits().Users {
+		if e != nil && e.IPLimit > 0 {
+			out[name] = e.IPLimit
+		}
+	}
+	return out
+}
+
+// ---- 到期停用 / 恢复 ----
+
+// confFilesWithUser 扫配置目录，返回含该用户的入站文件（与删用户同一口径：
+// 跳过面板托管文件与 cloudflared）。
+func confFilesWithUser(name string) []string {
+	lp := panelPaths()
+	entries, err := os.ReadDir(lp.ConfDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		fname := e.Name()
+		if e.IsDir() || !strings.HasSuffix(fname, ".json") || isManagedFile(fname) || fname == "cloudflared.json" {
+			continue
+		}
+		doc, err := readNodeDoc(fname)
+		if err != nil {
+			continue
+		}
+		for _, ib := range inboundsOf(doc) {
+			found := false
+			for _, u := range inboundUserMaps(ib) {
+				if userDisplayName(u) == name {
+					found = true
+					break
+				}
+			}
+			if found {
+				out = append(out, fname)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// disableExpiredUser 把用户从各入站摘掉，凭据并入 entry.Saved。
+// persist 在收集完备份、改配置之前调用，确保备份先落盘。
+// 返回是否改了配置。
+func disableExpiredUser(name string, e *userLimitEntry, persist func() error) (bool, error) {
+	files := confFilesWithUser(name)
+	e.DisabledByExpire = true
+	if len(files) == 0 {
+		// 已不在普通入站（可能流量到量先停了）：不动别人的备份；
+		// 但 WireGuard peer 还要摘，否则过期用户走 WG 还能连。
+		return setWGUserDisabled(name, true)
+	}
+	if !e.WasSubscriber {
+		e.WasSubscriber = pathExists(filepath.Join(panelPaths().URLDir, name, name+"-uuid"))
+	}
+	// 先把要摘的凭据收进备份并落盘，再逐文件摘除：中途失败下一轮对账
+	// 还能接着摘，恢复时备份也齐全。
+	type pending struct {
+		file string
+		doc  map[string]any
+	}
+	var pend []pending
+	for _, fname := range files {
+		doc, err := readNodeDoc(fname)
+		if err != nil {
+			continue
+		}
+		changed := false
+		for idx, ib := range inboundsOf(doc) {
+			users, _ := ib["users"].([]any)
+			if users == nil {
+				continue
+			}
+			var kept []any
+			for _, u := range users {
+				o := obj(u)
+				if o != nil && userDisplayName(o) == name {
+					changed = true
+					dup := false
+					for _, s := range e.Saved {
+						if s.File == fname && s.InboundIndex == idx {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						e.Saved = append(e.Saved, savedInboundUser{File: fname, InboundIndex: idx, User: o})
+					}
+					continue
+				}
+				kept = append(kept, u)
+			}
+			if changed {
+				if kept == nil {
+					kept = []any{}
+				}
+				ib["users"] = kept
+			}
+		}
+		if changed {
+			pend = append(pend, pending{file: fname, doc: doc})
+		}
+	}
+	if len(pend) == 0 {
+		return false, nil
+	}
+	if persist != nil {
+		if err := persist(); err != nil {
+			return false, err
+		}
+	}
+	for _, p := range pend {
+		if err := saveNodeDoc(p.file, p.doc); err != nil {
+			return true, fmt.Errorf("%s 摘除到期用户 %s 失败: %w", p.file, name, err)
+		}
+	}
+	if _, err := setWGUserDisabled(name, true); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// restoreExpiredUser 按备份把凭据放回各入站。返回是否改了配置。
+func restoreExpiredUser(name string, e *userLimitEntry) (bool, error) {
+	if e.WasSubscriber && !pathExists(filepath.Join(panelPaths().URLDir, name, name+"-uuid")) {
+		// 订阅用户已被手动删除：不复活，备份作废（记录由对账整条清掉）。
+		e.Saved = nil
+		e.DisabledByExpire = false
+		return false, nil
+	}
+	changed := false
+	var remain []savedInboundUser
+	byFile := map[string][]savedInboundUser{}
+	var order []string
+	for _, s := range e.Saved {
+		if _, ok := byFile[s.File]; !ok {
+			order = append(order, s.File)
+		}
+		byFile[s.File] = append(byFile[s.File], s)
+	}
+	sort.Strings(order)
+	for _, fname := range order {
+		doc, err := readNodeDoc(fname)
+		if err != nil {
+			continue // 入站文件已删：这份备份作废，不留着反复重试
+		}
+		ibs := inboundsOf(doc)
+		fileChanged := false
+		for _, s := range byFile[fname] {
+			if s.InboundIndex < 0 || s.InboundIndex >= len(ibs) {
+				continue
+			}
+			ib := ibs[s.InboundIndex]
+			users, _ := ib["users"].([]any)
+			present := false
+			for _, u := range users {
+				if o := obj(u); o != nil && userDisplayName(o) == name {
+					present = true
+					break
+				}
+			}
+			if present {
+				continue // 已被别的路径恢复（流量解除等）：不重复加
+			}
+			ib["users"] = append(users, s.User)
+			fileChanged = true
+		}
+		if !fileChanged {
+			continue
+		}
+		if err := saveNodeDoc(fname, doc); err != nil {
+			remain = append(remain, byFile[fname]...)
+			return changed, fmt.Errorf("%s 恢复用户 %s 失败: %w", fname, name, err)
+		}
+		changed = true
+	}
+	e.Saved = remain
+	wgChanged, err := setWGUserDisabled(name, false)
+	if err != nil {
+		return changed || wgChanged, err
+	}
+	changed = changed || wgChanged
+	if len(remain) == 0 {
+		e.DisabledByExpire = false
+	}
+	return changed, nil
+}
+
+// reconcileUserLimits 到期对账：过期摘除、续期恢复，幂等。
+// 面板启动与每分钟各跑一次；改设置时也立即跑一次。
+func reconcileUserLimits(now time.Time) error {
+	userLimitMu.Lock()
+	defer userLimitMu.Unlock()
+	st := loadUserLimits()
+	if len(st.Users) == 0 {
+		return nil
+	}
+	changedConf := false
+	dirty := false
+	var firstErr error
+	for name, e := range st.Users {
+		if e == nil {
+			continue
+		}
+		if entryExpired(e, now) {
+			wasDisabled := e.DisabledByExpire
+			changed, err := disableExpiredUser(name, e, func() error { return saveUserLimits(st) })
+			if changed {
+				changedConf = true
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			if !wasDisabled || changed {
+				dirty = true
+			}
+		} else if e.DisabledByExpire || len(e.Saved) > 0 {
+			changed, err := restoreExpiredUser(name, e)
+			if changed {
+				changedConf = true
+			}
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			dirty = true
+			// 订阅用户已删且无其它限制：整条记录清掉，同名新用户不受旧记录影响。
+			if e.WasSubscriber && !pathExists(filepath.Join(panelPaths().URLDir, name, name+"-uuid")) &&
+				e.IPLimit == 0 && len(e.Saved) == 0 {
+				delete(st.Users, name)
+			}
+		}
+	}
+	if dirty {
+		if err := saveUserLimits(st); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if changedConf {
+		_ = refreshUserSubs()
+		if err := applySingboxReload(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// purgeUserLimit 删用户时清掉其到期/IP 记录（重建保留数据时不调）。
+func purgeUserLimit(name string) {
+	userLimitMu.Lock()
+	defer userLimitMu.Unlock()
+	st := loadUserLimits()
+	if _, ok := st.Users[name]; !ok {
+		return
+	}
+	delete(st.Users, name)
+	_ = saveUserLimits(st)
+}
+
+// ---- 设置（到期 + IP 上限一次保存）----
+
+func setUserLimit(name, expireAt string, ipLimit int) error {
+	name = strings.TrimSpace(name)
+	if !validUserName(name) {
+		return fmt.Errorf("用户名无效")
+	}
+	expireAt = strings.TrimSpace(expireAt)
+	if expireAt != "" {
+		if _, err := parseExpireDate(expireAt); err != nil {
+			return fmt.Errorf("到期日期格式不对，例如 2027-01-31")
+		}
+	}
+	if ipLimit < 0 || ipLimit > 100 {
+		return fmt.Errorf("IP 上限填 0–100（0 = 不限）")
+	}
+	if ipLimit > 0 && !speedReady() {
+		return fmt.Errorf("当前 sing-box 内核不支持 IP 限制，请先换成带 bandwidth-limiter 的 -xhttp-limiter 版本")
+	}
+
+	userLimitMu.Lock()
+	st := loadUserLimits()
+	old := st.Users[name]
+	var oldCopy *userLimitEntry
+	if old != nil {
+		c := *old
+		oldCopy = &c
+	}
+	e := old
+	if e == nil {
+		e = &userLimitEntry{}
+		st.Users[name] = e
+	}
+	ipChanged := e.IPLimit != ipLimit
+	e.ExpireAt = expireAt
+	e.IPLimit = ipLimit
+	if expireAt == "" && ipLimit == 0 && !e.DisabledByExpire && len(e.Saved) == 0 {
+		delete(st.Users, name)
+	}
+	if err := saveUserLimits(st); err != nil {
+		userLimitMu.Unlock()
+		return err
+	}
+	userLimitMu.Unlock()
+
+	rollback := func(err error) error {
+		userLimitMu.Lock()
+		st2 := loadUserLimits()
+		if oldCopy == nil {
+			delete(st2.Users, name)
+		} else {
+			st2.Users[name] = oldCopy
+		}
+		_ = saveUserLimits(st2)
+		userLimitMu.Unlock()
+		_ = syncLimiterAndReload()
+		return err
+	}
+
+	if ipChanged {
+		// 已装的 speed_limit_sync.py 要同步到新版（合并 IP 用户），
+		// 否则 sing-box ExecReload 时它会把 IP 用户从 limiter 里抹掉。
+		if layoutOverride == nil {
+			_ = installSpeedHook()
+		}
+		if ipLimit > 0 {
+			if err := ensureClashAPI(); err != nil {
+				return rollback(fmt.Errorf("开启连接统计（clash_api）失败：%w", err))
+			}
+		}
+		if err := syncLimiterAndReload(); err != nil {
+			return rollback(err)
+		}
+	}
+	// 到期/续期立即生效，不等下一分钟对账。
+	if err := reconcileUserLimits(time.Now()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// syncLimiterAndReload 重建 00-limiter.json（check 不过回滚）并 reload。
+func syncLimiterAndReload() error {
+	restore, changed, err := syncLimiterFile(panelPaths().ConfDir)
+	if err != nil {
+		restore()
+		return err
+	}
+	if err := singboxCheck(); err != nil {
+		restore()
+		return err
+	}
+	if changed {
+		return applySingboxReload()
+	}
+	return nil
+}
+
+// ---- clash_api（连接统计）----
+
+const clashAPIPort = 9095
+
+// clashAPIConf 读 config.json 里现有的 clash_api 设置。
+func clashAPIConf() (addr, secret string, ok bool) {
+	blob, err := os.ReadFile(panelPaths().MainConfig)
+	if err != nil {
+		return "", "", false
+	}
+	var doc map[string]any
+	if json.Unmarshal(blob, &doc) != nil {
+		return "", "", false
+	}
+	exp := obj(doc["experimental"])
+	if exp == nil {
+		return "", "", false
+	}
+	api := obj(exp["clash_api"])
+	if api == nil {
+		return "", "", false
+	}
+	addr = strings.TrimSpace(str(api["external_controller"]))
+	if addr == "" {
+		return "", "", false
+	}
+	return addr, str(api["secret"]), true
+}
+
+// ensureClashAPI 没有 clash_api 时在 config.json 里开一个本机的
+// （check 不过回滚），已有则沿用。只 reload。
+func ensureClashAPI() error {
+	if _, _, ok := clashAPIConf(); ok {
+		return nil
+	}
+	lp := panelPaths()
+	doc := map[string]any{}
+	if blob, err := os.ReadFile(lp.MainConfig); err == nil {
+		if json.Unmarshal(blob, &doc) != nil {
+			return fmt.Errorf("config.json 解析失败")
+		}
+	}
+	exp := obj(doc["experimental"])
+	if exp == nil {
+		exp = map[string]any{}
+		doc["experimental"] = exp
+	}
+	secret, err := randomToken(24)
+	if err != nil {
+		return err
+	}
+	exp["clash_api"] = map[string]any{
+		"external_controller": fmt.Sprintf("127.0.0.1:%d", clashAPIPort),
+		"secret":              secret,
+	}
+	blob, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeSingboxConf(lp.MainConfig, append(blob, '\n'), 0600); err != nil {
+		return err
+	}
+	return applySingboxReload()
+}
+
+// clashConn 是一条活跃连接（只取 IP 限制要用的字段）。
+type clashConn struct {
+	ID       string
+	User     string
+	SourceIP string
+	Start    time.Time
+}
+
+// parseClashConns 解析 /connections 返回；用户名从 matched rule 里认
+// （"auth_user=<名> => route(limit-users)"，见文件头注释）。
+func parseClashConns(blob []byte) []clashConn {
+	var doc struct {
+		Connections []struct {
+			ID       string `json:"id"`
+			Rule     string `json:"rule"`
+			Start    string `json:"start"`
+			Metadata struct {
+				SourceIP string `json:"sourceIP"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if json.Unmarshal(blob, &doc) != nil {
+		return nil
+	}
+	var out []clashConn
+	for _, c := range doc.Connections {
+		user := ""
+		if strings.HasPrefix(c.Rule, "auth_user=") {
+			rest := strings.TrimPrefix(c.Rule, "auth_user=")
+			if i := strings.Index(rest, " =>"); i > 0 {
+				user = rest[:i]
+			}
+		}
+		start, _ := time.Parse(time.RFC3339Nano, c.Start)
+		out = append(out, clashConn{ID: c.ID, User: user, SourceIP: c.Metadata.SourceIP, Start: start})
+	}
+	return out
+}
+
+// ipLimitKicks 判定要踢的连接：每用户按 IP 的最早连接时间排序，
+// 前 limit 个 IP 放行，其余 IP 的连接全踢。返回要踢的连接 ID 与
+// 每用户当前在线 IP（界面显示用）。
+func ipLimitKicks(conns []clashConn, limits map[string]int) (kick []string, online map[string][]string) {
+	online = map[string][]string{}
+	byUser := map[string][]clashConn{}
+	for _, c := range conns {
+		if c.User == "" || c.SourceIP == "" {
+			continue
+		}
+		byUser[c.User] = append(byUser[c.User], c)
+	}
+	for user, list := range byUser {
+		firstSeen := map[string]time.Time{}
+		for _, c := range list {
+			if t, ok := firstSeen[c.SourceIP]; !ok || c.Start.Before(t) {
+				firstSeen[c.SourceIP] = c.Start
+			}
+		}
+		ips := make([]string, 0, len(firstSeen))
+		for ip := range firstSeen {
+			ips = append(ips, ip)
+		}
+		sort.Slice(ips, func(i, j int) bool {
+			if !firstSeen[ips[i]].Equal(firstSeen[ips[j]]) {
+				return firstSeen[ips[i]].Before(firstSeen[ips[j]])
+			}
+			return ips[i] < ips[j]
+		})
+		online[user] = ips
+		limit := limits[user]
+		if limit <= 0 || len(ips) <= limit {
+			continue
+		}
+		excess := map[string]bool{}
+		for _, ip := range ips[limit:] {
+			excess[ip] = true
+		}
+		for _, c := range list {
+			if excess[c.SourceIP] {
+				kick = append(kick, c.ID)
+			}
+		}
+	}
+	sort.Strings(kick)
+	return kick, online
+}
+
+// onlineIPsCache 最近一次轮询看到的每用户在线 IP（界面显示）。
+var onlineIPsCache struct {
+	sync.Mutex
+	ips map[string][]string
+	at  time.Time
+}
+
+func onlineIPsOf(name string) []string {
+	onlineIPsCache.Lock()
+	defer onlineIPsCache.Unlock()
+	if time.Since(onlineIPsCache.at) > 30*time.Second {
+		return nil
+	}
+	return onlineIPsCache.ips[name]
+}
+
+var clashHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
+// pollIPLimits 拉一次连接表，踢超限 IP 的连接。没有 IP 受限用户时不拉。
+func pollIPLimits() {
+	limits := ipLimitedUsers()
+	if len(limits) == 0 {
+		return
+	}
+	addr, secret, ok := clashAPIConf()
+	if !ok {
+		return
+	}
+	base := "http://" + addr
+	req, err := http.NewRequest(http.MethodGet, base+"/connections", nil)
+	if err != nil {
+		return
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := clashHTTPClient.Do(req)
+	if err != nil {
+		return
+	}
+	blob, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	kick, online := ipLimitKicks(parseClashConns(blob), limits)
+	onlineIPsCache.Lock()
+	onlineIPsCache.ips = online
+	onlineIPsCache.at = time.Now()
+	onlineIPsCache.Unlock()
+	for _, id := range kick {
+		req, err := http.NewRequest(http.MethodDelete, base+"/connections/"+id, nil)
+		if err != nil {
+			continue
+		}
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		if resp, err := clashHTTPClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}
+	if len(kick) > 0 {
+		log.Printf("IP 限制：断开 %d 条超限连接", len(kick))
+	}
+}
+
+// ---- 后台循环与 HTTP ----
+
+var userLimitLoopOnce sync.Once
+
+// startUserLimitLoop 启动到期对账（每分钟）与 IP 轮询（每 10 秒）。
+// 面板与 agent 独立模式各调一次，Once 防重复。
+func startUserLimitLoop() {
+	userLimitLoopOnce.Do(func() {
+		go func() {
+			// 订阅服务已装时把新版 sub_service.py 推上去（到期门控在里面），
+			// 没装订阅服务的机器不因为这个功能多装一个服务。
+			if layoutOverride == nil && pathExists(subServicePath) {
+				_ = ensureSubService()
+			}
+			// 启动先对账一次：面板停机期间过期的用户立刻停用，
+			// 续期了但没恢复的也补上。
+			if err := reconcileUserLimits(time.Now()); err != nil {
+				log.Printf("用户到期对账失败: %v", err)
+			}
+			minute := time.NewTicker(time.Minute)
+			tenSec := time.NewTicker(10 * time.Second)
+			defer minute.Stop()
+			defer tenSec.Stop()
+			for {
+				select {
+				case now := <-minute.C:
+					if err := reconcileUserLimits(now); err != nil {
+						log.Printf("用户到期对账失败: %v", err)
+					}
+				case <-tenSec.C:
+					pollIPLimits()
+				}
+			}
+		}()
+	})
+}
+
+func apiUserLimit(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	var in struct {
+		Name     string `json:"name"`
+		ExpireAt string `json:"expire_at"`
+		IPLimit  int    `json:"ip_limit"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+		return
+	}
+	if err := setUserLimit(in.Name, in.ExpireAt, in.IPLimit); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

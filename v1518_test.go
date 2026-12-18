@@ -64,9 +64,9 @@ func TestV1518ResolveCombo(t *testing.T) {
 		}
 	}
 	// 矩阵总数：v1.5.18 时 62 条；v1.7.11 补 HTTP/Mixed 4 条 + SS 方法 3 条 +
-	// Trojan Reality 三传输 3 条 = 72 条。
-	if len(comboTable) != 72 {
-		t.Errorf("组合表应为 72 条，实际 %d 条", len(comboTable))
+	// Trojan Reality 三传输 3 条 = 72 条；WireGuard 入站 1 条 = 73 条。
+	if len(comboTable) != 73 {
+		t.Errorf("组合表应为 73 条，实际 %d 条", len(comboTable))
 	}
 }
 

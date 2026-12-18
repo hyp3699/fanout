@@ -50,11 +50,32 @@ func scanAdopted(dir string) []*adoptedInbound {
 			continue
 		}
 		var doc struct {
-			Inbounds []map[string]any `json:"inbounds"`
+			Inbounds  []map[string]any `json:"inbounds"`
+			Endpoints []map[string]any `json:"endpoints"`
 		}
 		if err := json.Unmarshal(blob, &doc); err != nil {
 			log.Printf("跳过无法解析的 sing-box 配置 %s: %v", name, err)
 			continue
+		}
+		// WireGuard 入站是带 listen_port 的 endpoint：也算入站（分流规则
+		// 按 inbound tag 整节点匹配，托管模式下只有它也要跑 sing-box）。
+		// peer 没有用户名，Users 留空——auth_user 规则匹配不到 WG 流量，
+		// 不能把 peer 名字塞进来假装能按用户分流/限速。
+		for _, ep := range doc.Endpoints {
+			if str(ep["type"]) != "wireguard" || num(ep["listen_port"]) <= 0 {
+				continue
+			}
+			tag := str(ep["tag"])
+			if tag == "" {
+				continue
+			}
+			out = append(out, &adoptedInbound{
+				Tag:  tag,
+				Type: "wireguard",
+				Port: num(ep["listen_port"]),
+				File: name,
+				Raw:  ep,
+			})
 		}
 		for _, ib := range doc.Inbounds {
 			tag := str(ib["tag"])

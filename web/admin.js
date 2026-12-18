@@ -110,7 +110,9 @@ function userLimitText(name){
   const tr = u.traffic && u.traffic.enabled
     ? ('流量 ' + fmtBytes(u.period_total) + ' / ' + fmtBytes(u.traffic.limit_bytes))
     : ('已用 ' + fmtBytes(u.total) + ' · 不限量');
-  return sp + ' · ' + tr;
+  const exp = u.expired ? '已过期' : (u.expire_at ? ('到期 ' + u.expire_at + ' 剩 ' + u.days_left + ' 天') : '');
+  const ip = u.ip_limit ? ('IP 上限 ' + u.ip_limit) : '';
+  return [sp, tr, exp, ip].filter(Boolean).join(' · ');
 }
 
 function tag(cls, text){ return '<span class="badge ' + cls + '">' + esc(text) + '</span>'; }
@@ -388,7 +390,7 @@ function nodeBadges(n){
   const out = [];
   const okT = n.port_ok && n.port_ok.tcp;
   const okU = n.port_ok && n.port_ok.udp;
-  const need = (n.kind === 'hysteria2' || n.kind === 'tuic' || n.transport === 'quic') ? 'udp'
+  const need = (n.kind === 'hysteria2' || n.kind === 'tuic' || n.kind === 'wireguard' || n.transport === 'quic') ? 'udp'
     : (n.kind === 'xhttp-udp-tls' || n.kind === 'naiveproxy') ? 'both' : 'tcp';
   if(need === 'both') out.push((okT && okU) ? tag('ok', 'TCP/UDP 已放行') : tag('bad', '端口未放行'));
   else if(need === 'udp') out.push(okU ? tag('ok', 'UDP 已放行') : tag('bad', 'UDP 未放行'));
@@ -431,6 +433,8 @@ function nodeOffUsers(n){
 }
 
 function nodeLimitText(n){
+  // WireGuard 没有 auth_user，限速/流量对它不生效，卡片上不显示免得误以为限住了。
+  if(n.kind === 'wireguard') return '';
   const names = (n.users || []).map(u => u.name).filter(Boolean).concat(nodeOffUsers(n));
   const one = name => {
     const u = userLimitOf(name);
@@ -502,11 +506,14 @@ document.addEventListener('click', async e => {
 // v1.7.15：每条链接一张卡（复制 + 二维码）；IP 直连且这台 VPS 有全局 IPv6 时，IPv4 / IPv6 各一张。
 // links_v6 由处理请求的那台机器给（与 links 一一对应，给不了的是空串；老版本子机没有这个字段）。
 function linkCardHTML(l, tag){
+  // 长链接只显示截断预览（与 WARP 卡片一致），完整链接只进剪贴板/二维码，
+  // 全文展开会把弹窗按钮顶出屏幕。
+  const preview = l && l.length > 96 ? l.slice(0, 96) + '…（共 ' + l.length + ' 字符）' : (l || '');
   return '<div class="client lcard" data-link="' + esc(l) + '"><div class="crow">'
     + (tag ? '<span class="cemail">' + esc(tag) + '</span>' : '') + '<span class="spacer"></span>'
     + '<button class="icon" data-lqr="1" data-qrtitle="' + esc(tag || '') + '" title="二维码">' + ICON.qr + '</button>'
     + '<button class="icon" data-copy="' + esc(l) + '" title="复制">' + ICON.copy + '</button></div>'
-    + '<div class="share">' + esc(l) + '</div></div>';
+    + '<div class="share">' + esc(preview) + '</div></div>';
 }
 
 function linkCardsHTML(links, l6){
@@ -531,10 +538,46 @@ async function showNodeLinks(file){
   let html = links.length ? linkCardsHTML(links, d.links_v6) : '<div class="empty small">还没有链接文件</div>';
   // v1.5.24：ShadowTLS 单条链接连上也走不通，要走 JSON 订阅。
   if(n.protocol === 'shadowtls'){
-    html += '<div class="dim lnote">ShadowTLS 单条链接连不通，用 JSON 订阅导入：用户页 → 该用户 → “ShadowTLS 专用订阅（JSON）”。</div>';
+    html += '<div class="dim lnote">ShadowTLS 单条链接连不通，用 JSON 订阅导入：用户页 → 该用户 → “JSON 订阅”。</div>';
+  }
+  // WireGuard：每用户独立密钥，链接文件里只有主用户的；这里按 peer 列全，
+  // 每人一张链接卡（复制/二维码）+ .conf 复制/下载。.conf 全文只进剪贴板
+  // 与下载文件，不在页面上展开（长文本会把关闭按钮顶出屏幕）。
+  if(n.kind === 'wireguard' && Array.isArray(d.wg_peers)){
+    wgPeersCur = d.wg_peers;
+    html = d.wg_peers.map((p, i) =>
+      '<div class="dim lnote" style="margin-top:10px">' + esc(p.name) + ' · 隧道地址 ' + esc(p.address) + '</div>'
+      + linkCardHTML(p.link, p.name)
+      + '<div class="rowbtn" style="margin-top:6px">'
+      + '<button data-wgconf-copy="' + i + '">复制 .conf</button>'
+      + '<button data-wgconf-dl="' + i + '">下载 .conf</button></div>'
+    ).join('') || '<div class="empty small">还没有用户</div>';
+    html += '<div class="dim lnote">订阅用户在自己的订阅里也能拿到这个节点（wg:// 链接与 JSON 订阅）；.conf 给官方 WireGuard 客户端导入。</div>';
   }
   $('#lkbody').innerHTML = html;
 }
+
+var wgPeersCur = [];
+document.addEventListener('click', e => {
+  const cp = e.target.closest && e.target.closest('[data-wgconf-copy]');
+  if(cp){
+    const p = wgPeersCur[Number(cp.dataset.wgconfCopy)];
+    if(p) copy(p.conf);
+    return;
+  }
+  const dl = e.target.closest && e.target.closest('[data-wgconf-dl]');
+  if(dl){
+    const p = wgPeersCur[Number(dl.dataset.wgconfDl)];
+    if(!p) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([p.conf], {type: 'text/plain'}));
+    a.download = (p.name || 'wireguard') + '.conf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+});
 
 // 二维码库只在第一次点二维码时加载
 var qrLib = null;
@@ -817,20 +860,25 @@ function nodeSheetHTML(n, config){
   // SS none / 2022-chacha 是单用户方法（没有 users 数组，合成用户显示），
   // 限速按 auth_user 匹配不到，不给限速入口免得设了不生效。
   const ssSingle = n.kind === 'shadowsocks' && ['none', '2022-blake3-chacha20-poly1305'].includes(n.method);
+  // WireGuard 没有 auth_user：限速/流量统计/到量停用都不生效，
+  // 入口禁用并说明，不假装能限（与 SS 单用户同款处理再进一步明示）。
+  const isWG = n.kind === 'wireguard';
   const users = (n.users || []).map((u, i) => {
     const cred = u.uuid || u.username || u.password || '';
-    const lim = (u.name && !ssSingle) ? userLimitText(u.name) : '';
+    const lim = (u.name && !ssSingle && !isWG) ? userLimitText(u.name) : '';
     return '<div class="drow"><span class="grow"><b>' + esc(u.name || ('用户' + (i + 1))) + '</b>'
       + '<div class="dim mono">' + esc(cred) + '</div>'
       + (lim ? '<div class="ulim">' + esc(lim) + '</div>' : '') + '</span>'
-      + ((u.name && !ssSingle) ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
-      + '<button data-uuid-rotate="' + esc(u.name) + '">换 UUID</button></div>';
-  }).join('') + nodeOffUsers(n).map(name => {
+      + ((u.name && !ssSingle && !isWG) ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
+      + (isWG ? '<button disabled title="WireGuard 没有用户名身份（auth_user），限速与流量限制对它不生效">限速/流量不支持</button>' : '')
+      + ((!isWG || u.name) ? '<button data-uuid-rotate="' + esc(u.name) + '">' + (isWG ? '换密钥' : '换 UUID') + '</button>' : '')
+      + '</div>';
+  }).join('') + (isWG ? '' : nodeOffUsers(n).map(name => {
     const lim = userLimitText(name);
     return '<div class="drow"><span class="grow"><b>' + esc(name) + '</b>'
       + '<div class="ulim">已停用' + (lim ? ' · ' + esc(lim) : '') + '</div></span>'
       + '<button data-ulimit="' + esc(name) + '">限速/流量</button></div>';
-  }).join('');
+  }).join(''));
   const tcp = n.port_ok && n.port_ok.tcp, udp = n.port_ok && n.port_ok.udp;
   const isReality = n.reality;
   const isHy2 = n.kind === 'hysteria2';
@@ -858,6 +906,14 @@ function nodeSheetHTML(n, config){
     + '<div class="kvitem"><b>' + esc(n.protocol) + '</b><span>协议</span></div>'
     + '<div class="kvitem"><b>' + esc(n.file) + '</b><span>配置文件</span></div>'
     + '</div></div>'
+
+    + (isWG ? ('<div class="sec"><h3>WireGuard</h3>'
+      + '<div class="hintline">隧道网段 ' + esc(n.wg_subnet || '') + '（服务端 .1，用户从 .2 起）· UDP 监听</div>'
+      + '<div class="hintline mono" style="overflow-wrap:anywhere">服务端公钥 ' + esc(n.wg_server_pub || '') + '</div>'
+      + '<div class="hintline">每用户独立密钥对与隧道地址，在「链接」里按用户复制 wg:// 链接或下载 .conf；订阅用户在自己的订阅里也有。限速、流量统计、到量停用对 WireGuard 不生效（没有用户名身份）；分流在出口页按整节点绑出口，默认直出。</div>'
+      + '<div class="rowbtn" style="margin-top:8px"><input id="nMTU" type="text" inputmode="numeric" value="' + esc(n.wg_mtu || 1280) + '" style="flex:1;min-width:110px">'
+      + '<button class="primary" id="nMTUSave">保存 MTU</button>'
+      + '<button id="nWGLinks">用户链接 / .conf</button></div></div>') : '')
 
     + (n.cert_eligible ? ('<div class="sec"><h3>证书</h3>'
       + '<div class="hintline">' + (n.cert_domain
@@ -995,10 +1051,19 @@ function bindNodeSheet(n){
   // “这个出口不在了”。改成 data-uuid-rotate，彻底分开。
   document.querySelectorAll('#nodebody [data-uuid-rotate]').forEach(b => {
     b.onclick = async () => {
-      if(!(await confirmBox('把 ' + b.dataset.uuidRotate + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。'))) return;
+      const tip = n.kind === 'wireguard'
+        ? '把 ' + b.dataset.uuidRotate + ' 的 WireGuard 密钥换成新的？旧链接/.conf 会失效，订阅会自动更新，隧道地址不变。'
+        : '把 ' + b.dataset.uuidRotate + ' 的 UUID/密码换成新的？旧链接会失效，订阅会自动更新。';
+      if(!(await confirmBox(tip))) return;
       run('/api/nodes/cred', {file: file, user: b.dataset.uuidRotate}, '已换新凭据', b);
     };
   });
+  if($('#nMTUSave')) $('#nMTUSave').onclick = e => {
+    const mtu = Number($('#nMTU').value);
+    if(!mtu || mtu < 576 || mtu > 9000) return toast('MTU 要在 576-9000 之间', true);
+    run('/api/nodes/options', {file, mtu}, 'MTU 已保存', (e && e.currentTarget));
+  };
+  if($('#nWGLinks')) $('#nWGLinks').onclick = () => showNodeLinks(file);
   const all = document.querySelector('#nodebody [data-credall]');
   if(all) all.onclick = async () => {
     if(!(await confirmBox('把这个入站所有用户的凭据都换一遍？'))) return;
@@ -2114,6 +2179,7 @@ function openNodeCreate(){
   $('#ncUpMbps').value = ''; $('#ncDownMbps').value = ''; $('#ncIgnoreClientBW').checked = false;
   $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = ''; ncFlowCombo = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
+  $('#ncMTU').value = '';
   $('#ncSelfSteal').checked = false; syncNcSelfSteal();
   fillCertSelect('#ncDomain');
   fillCertSelect('#ncSSDomain');
@@ -2141,6 +2207,7 @@ function updateComboProto(){
   $('#ncHy2Wrap').hidden = proto !== 'hysteria2';
   $('#ncTuicWrap').hidden = proto !== 'tuic';
   $('#ncFallbackWrap').hidden = proto !== 'trojan';
+  $('#ncWGWrap').hidden = proto !== 'wireguard';
   updateComboTransport();
 }
 
@@ -2265,7 +2332,8 @@ async function openSubAdd(){
       ? '<label class="dim"><input type="checkbox" value="' + esc(n.file) + '" disabled> '
         + esc(n.tag) + ' <span class="dim">:' + n.port + '（' + (n.kind === 'snell' ? 'Snell' : 'Shadowsocks ' + esc(n.method)) + ' 不支持加用户）</span></label>'
       : '<label><input type="checkbox" value="' + esc(n.file) + '" checked> '
-        + esc(n.tag) + ' <span class="dim">:' + n.port + '</span></label>').join('')
+        + esc(n.tag) + ' <span class="dim">:' + n.port
+        + (n.kind === 'wireguard' ? '（WireGuard，独立密钥；限速/流量不支持）' : '') + '</span></label>').join('')
     : '<div class="hintline">还没有入站，先添加一个</div>';
   const go = $('#saGo'); go.disabled = false; go.textContent = '创建';
   $('#saSite').hidden = true;
@@ -2325,19 +2393,26 @@ function renderSubs(){
       : ('已用 ' + fmtBytes(s.traffic_used) + ' · 无限制');
     return '<div class="card" data-sub="' + esc(s.name) + '">'
       + '<div class="top"><span class="name">' + esc(s.name) + '</span>'
-      + (s.speed_text ? '<span class="badge warn">' + esc(s.speed_text) + '</span>' : '') + '</div>'
+      + (s.speed_text ? '<span class="badge warn">' + esc(s.speed_text) + '</span>' : '')
+      + (s.expired ? tag('bad', '已过期') : (s.expire_at ? '<span class="badge">到期 ' + esc(s.expire_at) + ' · 剩余 ' + s.days_left + ' 天</span>' : ''))
+      + (s.ip_limit ? '<span class="badge">IP 上限 ' + s.ip_limit + ((s.online_ips || []).length ? ' · 在线 ' + s.online_ips.length : '') + '</span>' : '')
+      + '</div>'
       + '<div class="sub">' + esc(traf) + ' · ' + (s.links || []).length + ' 条节点</div>'
       + '<div class="top" style="margin-top:6px;gap:5px">' + (chips || ((s.disabled_in || []).length
           ? tag('bad', '已停用') + (s.disabled_in || []).map(p => '<span class="badge">' + esc(p) + '</span>').join('')
           : tag('bad', '没有挂任何入站'))) + '</div>'
       + '<div class="sub mono">' + esc(s.sub_url || '（订阅地址未生成）') + '</div>'
-      + (s.has_shadowtls && s.sub_json_url
-          ? '<div class="sub mono">JSON 订阅（ShadowTLS 专用）：' + esc(s.sub_json_url) + '</div>'
-            + '<div class="hintline">ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box）；单条 shadowtls:// 链接连上也走不通。</div>'
+      + ((s.has_json_sub || s.has_shadowtls) && s.sub_json_url
+          ? '<div class="sub mono">JSON 订阅（ShadowTLS / WireGuard）：' + esc(s.sub_json_url) + '</div>'
+            + '<div class="hintline">' + (s.has_shadowtls ? 'ShadowTLS 节点走这个 JSON 订阅导入（Throne / sing-box），单条 shadowtls:// 链接连上也走不通。' : '')
+            + (s.has_wireguard ? 'WireGuard 节点在这个 JSON 订阅里是 endpoint 出站，普通订阅里也有 wg:// 链接。' : '') + '</div>'
           : '')
       + (userLimitText(s.name) ? '<div class="ulim">' + esc(userLimitText(s.name)) + '</div>' : '')
       + '<div class="acts"><button data-sact="copy">复制订阅</button>'
-      + '<button data-ulimit="' + esc(s.name) + '">限速/流量</button>'
+      // 只挂 WireGuard 的用户限速/流量不生效，入口禁用并说明。
+      + (((s.protocols || []).length && (s.protocols || []).every(p => p.startsWith('wireguard-')))
+          ? '<button disabled title="只挂在 WireGuard 节点上：没有用户名身份，限速与流量限制不生效">限速/流量不支持</button>'
+          : '<button data-ulimit="' + esc(s.name) + '">限速/流量</button>')
       + '<button data-sact="manage">管理</button></div></div>';
   }).join('');
 }
@@ -2348,10 +2423,10 @@ function openSubMgr(name){
   const sub = (subsState.subs || []).find(x => x.name === name) || {};
   $('#smTitle').textContent = name;
   $('#smURL').textContent = sub.sub_url || '（订阅地址未生成）';
-  // v1.5.24：挂在 ShadowTLS 节点上的用户多一条 JSON 订阅。
-  const hasJSON = !!(sub.has_shadowtls && sub.sub_json_url);
+  // v1.5.24：挂在 ShadowTLS / WireGuard 节点上的用户多一条 JSON 订阅。
+  const hasJSON = !!((sub.has_json_sub || sub.has_shadowtls) && sub.sub_json_url);
   $('#smJSONURL').hidden = !hasJSON;
-  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS 专用）：' + sub.sub_json_url : '';
+  $('#smJSONURL').textContent = hasJSON ? 'JSON 订阅（ShadowTLS / WireGuard）：' + sub.sub_json_url : '';
   $('#smJSONHint').hidden = !hasJSON;
   openModal('submgr');
 }
@@ -3969,6 +4044,11 @@ function initAdmin(){
       body.sni = '';
     }
     if($('#ncProto').value === 'tuic') body.congestion = $('#ncCongestion').value;
+    if($('#ncProto').value === 'wireguard'){
+      const mtu = Number($('#ncMTU').value) || 0;
+      if(mtu && (mtu < 576 || mtu > 9000)) return toast('MTU 要在 576-9000 之间（留空默认 1280）', true);
+      if(mtu) body.mtu = mtu;
+    }
     ncFlowBody(body);
     if($('#ncProto').value === 'trojan'){
       const fbServer = $('#ncFallbackServer').value.trim(), fbPort = Number($('#ncFallbackPort').value) || 0;

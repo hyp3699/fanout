@@ -202,6 +202,7 @@ func main() {
 		// 临时隧道守护：面板重启后把定时器与想跑（.want）的隧道接回来。
 		// 手动停掉的没有 .want 标记，不会被复活。
 		quickSyncWatchdog()
+		startUserLimitLoop()
 
 		// 偷自己伪装站选了测速站时，测速监听是面板进程自己起的，
 		// 重启后接回来（网盘是 systemd 单元，不用管）。
@@ -267,6 +268,7 @@ func registerCoreRoutes(mux *http.ServeMux, mgr *Manager) {
 	mux.HandleFunc("/api/users", apiUsers)
 	mux.HandleFunc("/api/users/speed", apiUserSpeed)
 	mux.HandleFunc("/api/users/traffic", apiUserTraffic)
+	mux.HandleFunc("/api/users/limit", apiUserLimit)
 
 	// sing-box JSON 订阅：Throne / sing-box 客户端走订阅导入 ShadowTLS 节点
 	// （两条出站：SS detour → ShadowTLS）；鉴权在 auth.Wrap 里放行本机调用。

@@ -42,6 +42,8 @@ type RuleView struct {
 	ExitState string `json:"exit_state"`
 	// MissingUsers 是规则里引用了、但配置目录里的入站已经没有的用户名
 	MissingUsers []string `json:"missing_users,omitempty"`
+	// MissingInboundTags 是规则里引用了、但已经删掉的 WireGuard 节点 tag
+	MissingInboundTags []string `json:"missing_inbound_tags,omitempty"`
 	// MissingRuleSets 是规则里引用了、但配置目录里已经没有的已有规则集
 	MissingRuleSets []string `json:"missing_rule_sets,omitempty"`
 	// Active 表示这条规则此刻真的写进了 sing-box 配置
@@ -157,7 +159,11 @@ func (m *Manager) ExitsOf() ExitsView {
 func ruleViews(rules []RouteRule, exits []Exit, byHost map[string]int, inbounds []Inbound,
 	outbounds []ForeignOutbound, ruleSets []ForeignRuleSet) []RuleView {
 	have := map[string]bool{}
+	wgTags := map[string]bool{}
 	for _, ib := range inbounds {
+		if ib.Protocol == "wireguard" {
+			wgTags[ib.Tag] = true
+		}
 		for _, u := range ib.Users {
 			have[u] = true
 		}
@@ -204,6 +210,13 @@ func ruleViews(rules []RouteRule, exits []Exit, byHost map[string]int, inbounds 
 				present++
 			} else {
 				rv.MissingUsers = append(rv.MissingUsers, t)
+			}
+		}
+		for _, t := range r.InboundTags {
+			if wgTags[t] {
+				present++
+			} else {
+				rv.MissingInboundTags = append(rv.MissingInboundTags, t)
 			}
 		}
 		rv.Active = r.Enabled && rv.ExitState == "up" && present > 0 && hasCond

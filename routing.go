@@ -39,6 +39,12 @@ type RouteRule struct {
 	Enabled bool   `json:"enabled"`
 	// Users 是用户名列表（配置目录里入站的 users[].name），生成 auth_user
 	Users []string `json:"users"`
+	// InboundTags 是整节点匹配的入站 tag（目前只有 WireGuard endpoint：
+	// peer 没有用户名、auth_user 匹配不到，只能按 inbound tag 整节点分流）。
+	// 与 Users 是「或」关系，生成时拆成两组规则，不能写进同一条
+	// （sing-box 同一条规则里 auth_user 与 inbound 是「与」，WG 流量
+	// 没有 auth_user，写一起永远不命中）。
+	InboundTags []string `json:"inbound_tags,omitempty"`
 	// Inbounds 是老版本按入站 tag 匹配留下的字段，只在加载时迁移成 Users，不再写回
 	Inbounds []string `json:"inbounds,omitempty"`
 	// Exit 是出口节点主机名经 sanitizeTag 后的形式，对应出站 fanout-exit-<Exit>。
@@ -74,14 +80,16 @@ type RuleSetRef struct {
 
 // RuleInput 是界面提交的一条规则（新建或修改）。
 type RuleInput struct {
-	ID       int          `json:"id"`
-	Name     string       `json:"name"`
-	Enabled  *bool        `json:"enabled"`
-	Users    []string     `json:"users"`
-	Exit     string       `json:"exit"`     // 出口的节点主机名；与 Outbound 二选一
-	Outbound string       `json:"outbound"` // 已有出站 / 端点的 tag；与 Exit 二选一
-	Domains  string       `json:"domains"`  // 文本框原文：一行一个，也容忍逗号和空格
-	RuleSets []RuleSetRef `json:"rule_sets"`
+	ID      int      `json:"id"`
+	Name    string   `json:"name"`
+	Enabled *bool    `json:"enabled"`
+	Users   []string `json:"users"`
+	// InboundTags 整节点匹配的入站 tag（WireGuard 节点），与 Users 至少选一个
+	InboundTags []string     `json:"inbound_tags"`
+	Exit        string       `json:"exit"`     // 出口的节点主机名；与 Outbound 二选一
+	Outbound    string       `json:"outbound"` // 已有出站 / 端点的 tag；与 Exit 二选一
+	Domains     string       `json:"domains"`  // 文本框原文：一行一个，也容忍逗号和空格
+	RuleSets    []RuleSetRef `json:"rule_sets"`
 	// LocalRuleSets 是勾选的已有规则集 tag
 	LocalRuleSets []string `json:"local_rule_sets"`
 	All           bool     `json:"all"`
@@ -381,10 +389,11 @@ func ruleHash(s string) string {
 
 // ruleEnv 是校验规则时可选的东西。
 type ruleEnv struct {
-	Users     map[string]bool // 配置目录里入站中现有的用户名
-	Exits     map[string]bool // fanout 的出口（sanitizeTag 后的主机名）
-	Outbounds map[string]bool // 配置目录里已有的、能当目标的出站 / 端点 tag
-	RuleSets  map[string]bool // 配置目录里已有的规则集 tag
+	Users       map[string]bool // 配置目录里入站中现有的用户名
+	InboundTags map[string]bool // 可整节点匹配的入站 tag（WireGuard endpoint）
+	Exits       map[string]bool // fanout 的出口（sanitizeTag 后的主机名）
+	Outbounds   map[string]bool // 配置目录里已有的、能当目标的出站 / 端点 tag
+	RuleSets    map[string]bool // 配置目录里已有的规则集 tag
 }
 
 // normalizeRule 校验界面提交的规则并转成存盘形态。
@@ -415,8 +424,20 @@ func normalizeRule(in RuleInput, env ruleEnv, prev *RouteRule) (*RouteRule, erro
 		seen[name] = true
 		r.Users = append(r.Users, name)
 	}
-	if len(r.Users) == 0 {
-		return nil, fmt.Errorf("至少选一个用户")
+	seenTag := map[string]bool{}
+	for _, tag := range in.InboundTags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || seenTag[tag] {
+			continue
+		}
+		if !env.InboundTags[tag] && (prev == nil || !strIn(prev.InboundTags, tag)) {
+			return nil, fmt.Errorf("入站 %s 不存在或不支持整节点分流（目前只有 WireGuard 节点可以）", tag)
+		}
+		seenTag[tag] = true
+		r.InboundTags = append(r.InboundTags, tag)
+	}
+	if len(r.Users) == 0 && len(r.InboundTags) == 0 {
+		return nil, fmt.Errorf("至少选一个用户或 WireGuard 节点")
 	}
 
 	exit, outbound := strings.TrimSpace(in.Exit), strings.TrimSpace(in.Outbound)
@@ -524,6 +545,9 @@ func (r *RouteRule) needsResolve() bool {
 type buildOptions struct {
 	// InboundUsers 是入站 tag -> 用户名，老规则（按入站 tag）靠它展开成用户名
 	InboundUsers map[string][]string
+	// InboundTags 是现存可整节点匹配的入站 tag（WireGuard endpoint），
+	// 规则引用了已删节点的 tag 时跳过那部分，不留悬空引用。
+	InboundTags map[string]bool
 	// RuleSetDir 存放 fanout 预先下载好的规则集文件，存在时写进 initial_path，
 	// sing-box 启动时下载不到也能用它起来。空表示不写。
 	RuleSetDir string
@@ -546,10 +570,12 @@ type buildOptions struct {
 // 跳过（或去掉那个规则集）并记日志。
 func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[string]bool, opts buildOptions) (outRules []any, outSets []any) {
 	type activeRule struct {
-		r        *RouteRule
-		users    []any
-		outbound string
-		sets     []resolvedRuleSet
+		r     *RouteRule
+		users []any
+		// inboundTags 是整节点匹配的入站 tag（WireGuard），与 users 是「或」
+		inboundTags []any
+		outbound    string
+		sets        []resolvedRuleSet
 		// local 是引用的已有规则集；localIP 是其中需要解析后再匹配一遍的
 		local, localIP []string
 	}
@@ -557,6 +583,8 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 	var active []activeRule
 	sniffSeen := map[string]bool{}
 	var sniff []string
+	sniffTagSeen := map[string]bool{}
+	var sniffTags []string
 
 	// 规则集 tag 按来源去重；跟第三方撞名时加后缀
 	setTag := map[string]string{}
@@ -593,10 +621,17 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 				tags = append(tags, t)
 			}
 		}
-		if len(tags) == 0 {
+		// 整节点匹配（WireGuard）：节点已删的 tag 跳过，不留悬空引用。
+		var inTags []string
+		for _, t := range r.InboundTags {
+			if opts.InboundTags[t] {
+				inTags = append(inTags, t)
+			}
+		}
+		if len(tags) == 0 && len(inTags) == 0 {
 			continue
 		}
-		a := activeRule{r: r, users: toAnySlice(tags), outbound: outbound}
+		a := activeRule{r: r, users: toAnySlice(tags), inboundTags: toAnySlice(inTags), outbound: outbound}
 		if !r.All {
 			for _, t := range r.LocalRuleSets {
 				frs, ok := opts.Foreign.ruleSet(t)
@@ -641,6 +676,12 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 					sniff = append(sniff, t)
 				}
 			}
+			for _, t := range inTags {
+				if !sniffTagSeen[t] {
+					sniffTagSeen[t] = true
+					sniffTags = append(sniffTags, t)
+				}
+			}
 		}
 	}
 
@@ -650,15 +691,40 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 	if len(sniff) > 0 {
 		outRules = append(outRules, map[string]any{"auth_user": toAnySlice(sniff), "action": "sniff"})
 	}
+	if len(sniffTags) > 0 {
+		outRules = append(outRules, map[string]any{"inbound": toAnySlice(sniffTags), "action": "sniff"})
+	}
 	for _, a := range active {
-		route := func(m map[string]any) map[string]any {
-			m["auth_user"] = a.users
-			m["action"] = "route"
-			m["outbound"] = a.outbound
-			return m
+		// 匹配主体有两组：auth_user（普通入站用户）与 inbound（WireGuard
+		// 整节点）。两组是「或」，必须拆成两条规则分别生成——写进同一条
+		// sing-box 按「与」匹配，WG 流量没有 auth_user 永远不命中。
+		type matcher struct {
+			key  string
+			vals []any
+		}
+		var matchers []matcher
+		if len(a.users) > 0 {
+			matchers = append(matchers, matcher{"auth_user", a.users})
+		}
+		if len(a.inboundTags) > 0 {
+			matchers = append(matchers, matcher{"inbound", a.inboundTags})
+		}
+		route := func(m map[string]any) []any {
+			out := make([]any, 0, len(matchers))
+			for _, mt := range matchers {
+				cp := map[string]any{}
+				for k, v := range m {
+					cp[k] = v
+				}
+				cp[mt.key] = mt.vals
+				cp["action"] = "route"
+				cp["outbound"] = a.outbound
+				out = append(out, cp)
+			}
+			return out
 		}
 		if a.r.All {
-			outRules = append(outRules, route(map[string]any{}))
+			outRules = append(outRules, route(map[string]any{})...)
 			continue
 		}
 		fields := domainFields(a.r.Domains)
@@ -669,7 +735,7 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 					m[k] = toAnySlice(fields[k])
 				}
 			}
-			outRules = append(outRules, route(m))
+			outRules = append(outRules, route(m)...)
 		}
 		setTags := append([]string{}, a.local...)
 		ipSetTags := append([]string{}, a.localIP...)
@@ -683,17 +749,19 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 		// 域名规则和规则集分成两条：同一条里规则集是否与域名字段"合并"取决于规则集的形状，
 		// 分开写语义最清楚，两条都送到同一个出口
 		if len(setTags) > 0 {
-			outRules = append(outRules, route(map[string]any{"rule_set": toAnySlice(setTags)}))
+			outRules = append(outRules, route(map[string]any{"rule_set": toAnySlice(setTags)})...)
 		}
 		if a.r.needsResolve() || len(a.localIP) > 0 {
 			// 目标是域名时 IP 类条件（ip_cidr、geoip）匹配不到，先解析再匹配一遍。
 			// 解析只作用于这些入站里前面没命中的流量；prefer_ipv4 照顾隧道里没有 IPv6。
-			outRules = append(outRules, map[string]any{"auth_user": a.users, "action": "resolve", "strategy": "prefer_ipv4"})
+			for _, mt := range matchers {
+				outRules = append(outRules, map[string]any{mt.key: mt.vals, "action": "resolve", "strategy": "prefer_ipv4"})
+			}
 			if cidr := fields["ip_cidr"]; len(cidr) > 0 {
-				outRules = append(outRules, route(map[string]any{"ip_cidr": toAnySlice(cidr)}))
+				outRules = append(outRules, route(map[string]any{"ip_cidr": toAnySlice(cidr)})...)
 			}
 			if len(ipSetTags) > 0 {
-				outRules = append(outRules, route(map[string]any{"rule_set": toAnySlice(ipSetTags)}))
+				outRules = append(outRules, route(map[string]any{"rule_set": toAnySlice(ipSetTags)})...)
 			}
 		}
 	}

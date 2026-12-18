@@ -46,6 +46,7 @@ type comboEntry struct {
 var comboProtocolOrder = []string{
 	"vless", "vmess", "trojan", "shadowsocks", "hysteria2",
 	"tuic", "anytls", "naive", "socks5", "http", "mixed", "shadowtls", "snell",
+	"wireguard",
 }
 
 var comboProtocolLabels = map[string]string{
@@ -54,6 +55,7 @@ var comboProtocolLabels = map[string]string{
 	"anytls": "AnyTLS", "naive": "NaiveProxy", "socks5": "SOCKS5",
 	"http": "HTTP 代理", "mixed": "Mixed",
 	"shadowtls": "ShadowTLS", "snell": "Snell",
+	"wireguard": "WireGuard",
 }
 
 var comboTransportOrder = []string{
@@ -156,6 +158,9 @@ var comboTable = []comboEntry{
 	{Protocol: "snell", Transport: "native", Security: "default", Kind: "snell", Cert: "none"},
 	{Protocol: "snell", Transport: "native", Security: "unshaped", Kind: "snell", Cert: "none"},
 	{Protocol: "snell", Transport: "native", Security: "unsafe-raw", Kind: "snell", Cert: "none"},
+	// ---- WireGuard：endpoint 不是普通入站，没有传输/安全选择，UDP 监听，
+	// 每用户一个 peer（独立密钥对 + 隧道内 /32），见 wireguard.go。
+	{Protocol: "wireguard", Transport: "native", Security: "none", Kind: "wireguard", Cert: "none"},
 }
 
 // resolveCombo 把三项选择解析成入站类型；不合法直接报错。

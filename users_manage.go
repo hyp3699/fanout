@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // 订阅用户（脚本「添加用户」建的那套）：
@@ -27,8 +28,10 @@ type subscriber struct {
 	UUID         string   `json:"uuid"`
 	Path         string   `json:"path"`
 	SubURL       string   `json:"sub_url"`
-	SubJSONURL   string   `json:"sub_json_url,omitempty"`  // ShadowTLS 专用 JSON 订阅（有 ShadowTLS 节点时才有）
+	SubJSONURL   string   `json:"sub_json_url,omitempty"`  // JSON 订阅（有 ShadowTLS / WireGuard 节点时才有）
 	HasShadowTLS bool     `json:"has_shadowtls,omitempty"` // 是否挂在 ShadowTLS 节点上
+	HasWireGuard bool     `json:"has_wireguard,omitempty"` // 是否挂在 WireGuard 节点上
+	HasJSONSub   bool     `json:"has_json_sub,omitempty"`  // 是否有 JSON 订阅（ShadowTLS 或 WireGuard）
 	Protocols    []string `json:"protocols"`               // 出现在哪些入站 tag 里
 	DisabledIn   []string `json:"disabled_in,omitempty"`   // 到量被移出的入站
 	Links        []string `json:"links"`
@@ -38,6 +41,11 @@ type subscriber struct {
 	LimitBytes   int64    `json:"limit_bytes"`
 	LimitOn      bool     `json:"limit_on"`
 	SpeedText    string   `json:"speed_text"`
+	ExpireAt     string   `json:"expire_at,omitempty"`
+	Expired      bool     `json:"expired,omitempty"`
+	DaysLeft     int      `json:"days_left"`
+	IPLimit      int      `json:"ip_limit,omitempty"`
+	OnlineIPs    []string `json:"online_ips,omitempty"`
 }
 
 // listSubscribers 列出所有订阅用户。
@@ -49,6 +57,7 @@ func listSubscribers() []subscriber {
 	}
 	nodes, _ := listNodes()
 	speeds := loadSpeedLimits()
+	userLimits := loadUserLimits().Users
 	var out []subscriber
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -88,14 +97,19 @@ func listSubscribers() []subscriber {
 					if n.Protocol == "shadowtls" {
 						sub.HasShadowTLS = true
 					}
+					if n.Protocol == "wireguard" {
+						sub.HasWireGuard = true
+					}
 					break
 				}
 			}
 		}
 		// v1.5.24：挂在 ShadowTLS 节点上的用户多一条 JSON 订阅
-		// （Throne / sing-box 走这个导入 ShadowTLS 节点）；老用户的
+		// （Throne / sing-box 走这个导入 ShadowTLS 节点）；WireGuard
+		// 节点同样走 JSON 订阅下发 endpoint 出站。老用户的
 		// nginx 片段缺 -json location 时顺手补上（只补一次）。
-		if sub.HasShadowTLS {
+		sub.HasJSONSub = sub.HasShadowTLS || sub.HasWireGuard
+		if sub.HasJSONSub {
 			sub.SubJSONURL = userSubJSONURL(name)
 			ensureSubJSONLocation(name)
 		}
@@ -105,6 +119,19 @@ func listSubscribers() []subscriber {
 		sub.TrafficUsed, sub.LimitBytes, sub.LimitOn = subscriberQuota(name)
 		if sp, ok := speeds[name]; ok {
 			sub.SpeedText = sp
+		}
+		sub.DaysLeft = -1
+		if e := userLimits[name]; e != nil {
+			sub.ExpireAt = e.ExpireAt
+			sub.Expired = entryExpired(e, time.Now())
+			sub.DaysLeft = expireDaysLeft(e, time.Now())
+			sub.IPLimit = e.IPLimit
+			sub.OnlineIPs = onlineIPsOf(name)
+			if sub.Expired && len(sub.Protocols) == 0 && len(sub.DisabledIn) == 0 {
+				for _, s := range e.Saved {
+					sub.DisabledIn = append(sub.DisabledIn, s.File)
+				}
+			}
 		}
 		out = append(out, sub)
 	}
@@ -283,6 +310,19 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 	// users 数组），整体拒绝，一个都不写；否则循环里逐个保存、Snell
 	// 报错即返，前面入站会留下孤儿用户。
 	for _, t := range targets {
+		if isWGDoc(t.doc) {
+			// WireGuard 干跑只校验网段还有空位（已有 peer 是重建复用，不算冲突）。
+			if _, ok := wgPeerOf(str(endpointOf(t.doc)["tag"]), name); !ok {
+				subnet := wgSubnetOf(endpointOf(t.doc))
+				if subnet == nil {
+					return nil, fmt.Errorf("%s: 隧道网段读不出来（address 字段异常）", t.file)
+				}
+				if _, err := wgAllocAddress(subnet, wgUsedAddresses(str(endpointOf(t.doc)["tag"]), endpointOf(t.doc))); err != nil {
+					return nil, fmt.Errorf("%s: %w", t.file, err)
+				}
+			}
+			continue
+		}
 		ib := firstInbound(t.doc)
 		if ib == nil {
 			continue
@@ -297,6 +337,24 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 	}
 	created := 0
 	for _, t := range targets {
+		if isWGDoc(t.doc) {
+			// WireGuard：建 peer 身份（或复用重建保留的），同步 peers[] 落盘；
+			// 落盘失败把新建的身份撤掉，不留孤儿私钥。
+			n := describeNode(t.file, t.doc)
+			_, reused, err := addWGPeer(n, t.doc, name)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", t.file, err)
+			}
+			syncWGDocPeers(t.doc, n.Tag)
+			if err := saveNodeDoc(t.file, t.doc); err != nil {
+				if !reused {
+					_, _ = removeWGPeer(n.Tag, name)
+				}
+				return nil, fmt.Errorf("%s: %w", t.file, err)
+			}
+			created++
+			continue
+		}
 		ib := firstInbound(t.doc)
 		if ib == nil {
 			continue
@@ -451,6 +509,20 @@ func addUserToInbound(ib map[string]any, name, uuid string) error {
 
 // userLineFor 造一条「这个用户的链接」用于取凭据。
 func userLineFor(doc map[string]any, name, uuid string) string {
+	// WireGuard：凭据就是该用户自己的 wg 链接（私钥 + 隧道地址在 query 里，
+	// applyUserCred 靠它换身份）。host/port/mtu 用占位，换身份时以源链接为准。
+	if isWGDoc(doc) {
+		ep := endpointOf(doc)
+		peer, ok := wgPeerOf(str(ep["tag"]), name)
+		if !ok {
+			return ""
+		}
+		mtu := num(ep["mtu"])
+		if mtu == 0 {
+			mtu = wgDefaultMTU
+		}
+		return wgLink("0.0.0.0", 1, mtu, peer, wgPublicKeyOf(str(ep["private_key"])), "")
+	}
 	ib := firstInbound(doc)
 	if ib == nil {
 		return ""
@@ -751,6 +823,9 @@ func writeSubscriberFile(name string, links []string) {
 	lp := panelPaths()
 	dir := filepath.Join(lp.URLDir, name)
 	content := trafficLineFor(name) + "\n" + strings.Join(links, "\n")
+	if userExpiredNow(name) {
+		content = trafficLineFor(name)
+	}
 	_ = writeFileAtomic(filepath.Join(dir, name+"-sub"),
 		[]byte(base64.StdEncoding.EncodeToString([]byte(content))), 0644)
 }
@@ -798,6 +873,26 @@ func deleteSubscriber(name string, preserveData bool) error {
 		if err != nil {
 			continue
 		}
+		// WireGuard：摘掉该用户的 peer 并同步配置（释放隧道地址）。
+		// preserveData 是重建用户：保留 peer 身份，重建时复用，
+		// 密钥与地址不变、客户端不用重新导入。
+		if isWGDoc(doc) {
+			if preserveData {
+				continue
+			}
+			tag := str(endpointOf(doc)["tag"])
+			if _, ok := wgPeerOf(tag, name); !ok {
+				continue
+			}
+			if _, err := removeWGPeer(tag, name); err != nil {
+				return err
+			}
+			syncWGDocPeers(doc, tag)
+			if err := saveNodeDoc(fname, doc); err != nil {
+				return err
+			}
+			continue
+		}
 		changed := false
 		for _, ib := range inboundsOf(doc) {
 			users, _ := ib["users"].([]any)
@@ -826,6 +921,7 @@ func deleteSubscriber(name string, preserveData bool) error {
 	_ = removeV2RayUser(name)
 	if !preserveData {
 		_ = deleteUserTrafficData(name)
+		purgeUserLimit(name) // 到期/IP 记录随用户一起删，不复活
 	}
 	// 2. 移动用户目录与 Nginx 片段到回收目录
 	if dir := filepath.Join(lp.URLDir, name); pathExists(dir) {
@@ -859,6 +955,9 @@ func rebuildSubscriberWith(name string, newUUID, newPath bool) (*subscriber, err
 	}
 	if len(detail.Protocols) == 0 && len(disabledTags(name)) > 0 {
 		return nil, fmt.Errorf("用户已到量停用，先在 限速/流量 里解除")
+	}
+	if userExpiredNow(name) {
+		return nil, fmt.Errorf("用户已过期，先在 限速/流量 里续期")
 	}
 	files := make([]string, 0, len(detail.Protocols))
 	for _, tag := range detail.Protocols {
@@ -912,6 +1011,9 @@ func nodeFileForTag(tag string) string {
 			continue
 		}
 		if ib := firstInbound(doc); ib != nil && str(ib["tag"]) == tag {
+			return e.Name()
+		}
+		if ep := endpointOf(doc); ep != nil && str(ep["tag"]) == tag {
 			return e.Name()
 		}
 	}

@@ -244,6 +244,10 @@ func (n *Native) ruleCount() map[string]int {
 	c := map[string]int{}
 	for _, a := range n.adopted {
 		for _, r := range n.store.Rules {
+			if strIn(r.InboundTags, a.Tag) {
+				c[a.Tag]++
+				continue
+			}
 			for _, u := range r.Users {
 				if strIn(a.Users, u) {
 					c[a.Tag]++
@@ -386,6 +390,7 @@ func (n *Native) Existing() ([]ForeignOutbound, []ForeignRuleSet) {
 func cloneRule(r *RouteRule) RouteRule {
 	c := *r
 	c.Users = append([]string(nil), r.Users...)
+	c.InboundTags = append([]string(nil), r.InboundTags...)
 	c.Inbounds = append([]string(nil), r.Inbounds...)
 	c.LocalRuleSets = append([]string(nil), r.LocalRuleSets...)
 	c.Domains = append([]string(nil), r.Domains...)
@@ -400,9 +405,12 @@ func (n *Native) SaveRule(in RuleInput, tunnels []*Tunnel) (*RouteRule, error) {
 	n.mu.Lock()
 	n.refreshAdopted()
 	fc := scanForeign(singbox.ConfDir)
-	env := ruleEnv{Users: map[string]bool{}, Exits: map[string]bool{},
+	env := ruleEnv{Users: map[string]bool{}, InboundTags: map[string]bool{}, Exits: map[string]bool{},
 		Outbounds: fc.outboundTags(), RuleSets: fc.ruleSetTags()}
 	for _, a := range n.adopted {
+		if a.Type == "wireguard" {
+			env.InboundTags[a.Tag] = true
+		}
 		for _, u := range a.Users {
 			env.Users[u] = true
 		}

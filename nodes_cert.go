@@ -357,6 +357,11 @@ func rebuildNodeLinkFile(oldNode *node, file string) (*node, error) {
 	}
 	var direct []string
 	for _, u := range n.Users {
+		// WireGuard 链接带用户私钥：链接文件（进总订阅）只能放主用户的，
+		// 订阅用户的链接只进他自己的订阅，绝不能全写进来。
+		if n.Kind == wgKind && len(direct) > 0 {
+			break
+		}
 		direct = append(direct, buildNodeLinks(n, u, nil)...)
 	}
 	direct = carryCertLinkParams(oldLines, n, direct)

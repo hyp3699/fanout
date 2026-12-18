@@ -108,6 +108,8 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 		CFCredsFile:          filepath.Join(dir, "cf-creds.json"),
 		CDNCountsFile:        filepath.Join(dir, "cdn-ip-counts"),
 		CDNLastUpdateFile:    filepath.Join(dir, "cdn-ip-last-update"),
+		WarpFile:             filepath.Join(dir, "warp-nodes.json"),
+		WGPeersFile:          filepath.Join(dir, "wg-peers.json"),
 		SelfStealFile:        filepath.Join(dir, "selfsteal.json"),
 		SelfStealDir:         filepath.Join(dir, "selfsteal"),
 		AcmeSh:               filepath.Join(dir, ".acme.sh", "acme.sh"),

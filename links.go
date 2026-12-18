@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 这一份是 sing-box-08.sh 里 refresh_user_subscriptions / update_sub_file 的 Go 版。
@@ -155,8 +156,17 @@ func looseKey(sl *parsedShareLink) string {
 		scheme, host = "http-proxy", ""
 		fragment = strings.Replace(fragment, "https_proxy", "http_proxy", 1)
 	}
+	// WireGuard 链接的身份在 query 里（private_key / local_address 每用户
+	// 不同），匹配时忽略这两项，靠 host + public_key 对回节点；
+	// mtu / persistent_keepalive_interval 是可编辑选项，改了也不能让旧行
+	// 对不上新行被刷掉，一并忽略。不忽略的话用户订阅里的 wg 行每次
+	// 刷新都会对不上被刷掉。
+	skip := []string{"sni", "encryption", "flow", "congestion_control"}
+	if scheme == "wg" {
+		skip = append(skip, "private_key", "local_address", "mtu", "persistent_keepalive_interval")
+	}
 	return strings.Join([]string{scheme, host, sl.Path,
-		quoteKV(sl.Query, "sni", "encryption", "flow", "congestion_control"), fragment}, "\x00")
+		quoteKV(sl.Query, skip...), fragment}, "\x00")
 }
 
 // quickTunnelKey 按备注认临时隧道链接：域名每次都变，只能按备注对。
@@ -239,8 +249,46 @@ func applyUserCred(src, userLine, uuid string) string {
 		return src
 	case "shadowtls":
 		return replaceUserinfo(src, "shadowtls", up.Userinfo)
+	case "wg":
+		// WireGuard：源链接（主用户）换上该用户的私钥与隧道地址，
+		// host/port/mtu/服务端公钥/备注全用源的。
+		priv, local := "", ""
+		for _, kv := range up.Query {
+			switch kv.K {
+			case "private_key":
+				priv = kv.V
+			case "local_address":
+				local = kv.V
+			}
+		}
+		if priv == "" || local == "" {
+			return src
+		}
+		out := replaceQueryValue(src, "private_key", priv)
+		return replaceQueryValue(out, "local_address", local)
 	}
 	return src
+}
+
+// replaceQueryValue 替换链接 query 里某个参数的值（没有这个参数就原样返回）。
+func replaceQueryValue(line, key, value string) string {
+	i := strings.Index(line, "?")
+	if i < 0 {
+		return line
+	}
+	head, rest := line[:i+1], line[i+1:]
+	frag := ""
+	if j := strings.Index(rest, "#"); j >= 0 {
+		frag, rest = rest[j:], rest[:j]
+	}
+	parts := strings.Split(rest, "&")
+	for k, p := range parts {
+		if strings.HasPrefix(p, key+"=") {
+			parts[k] = key + "=" + value
+			return head + strings.Join(parts, "&") + frag
+		}
+	}
+	return line
 }
 
 // ssUserinfoPassword 把 ss 链接里的 userinfo（base64(method:旧密码)）
@@ -490,6 +538,9 @@ func refreshUserSubs() error {
 		subFile := filepath.Join(dir, name+"-sub")
 		if pathExists(subFile) {
 			content := trafficLineFor(name) + "\n" + strings.Join(newLines, "\n")
+			if userExpiredNow(name) {
+				content = trafficLineFor(name) // 已过期：订阅文件不下发节点
+			}
 			_ = writeFileAtomic(subFile, []byte(base64.StdEncoding.EncodeToString([]byte(content))), 0644)
 		}
 	}
@@ -648,7 +699,9 @@ func trafficLineFor(name string) string {
 		}
 	}
 	var remark string
-	if enabled && limitBytes > 0 {
+	if e := userLimitOf(name); entryExpired(&e, time.Now()) {
+		remark = fmt.Sprintf("⛔ 已过期（到期日 %s），请续期", e.ExpireAt)
+	} else if enabled && limitBytes > 0 {
 		rem := limitBytes - used
 		if rem < 0 {
 			rem = 0

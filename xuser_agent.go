@@ -103,6 +103,10 @@ func xuserNodesLocal() ([]xNodeBrief, error) {
 }
 
 func docHasUser(doc map[string]any, name string) bool {
+	if isWGDoc(doc) {
+		_, ok := wgPeerOf(str(endpointOf(doc)["tag"]), name)
+		return ok
+	}
 	for _, ib := range inboundsOf(doc) {
 		for _, u := range inboundUserMaps(ib) {
 			if userDisplayName(u) == name {
@@ -161,6 +165,22 @@ func removeUserExcept(name string, keep map[string]bool) (bool, error) {
 		if err != nil {
 			continue
 		}
+		// WireGuard：摘 peer 并同步配置（释放隧道地址）。
+		if isWGDoc(doc) {
+			tag := str(endpointOf(doc)["tag"])
+			if _, ok := wgPeerOf(tag, name); !ok {
+				continue
+			}
+			if _, err := removeWGPeer(tag, name); err != nil {
+				return changed, err
+			}
+			syncWGDocPeers(doc, tag)
+			if err := saveNodeDoc(fname, doc); err != nil {
+				return changed, fmt.Errorf("%s: %w", fname, err)
+			}
+			changed = true
+			continue
+		}
 		dirty := false
 		for _, ib := range inboundsOf(doc) {
 			users, _ := ib["users"].([]any)
@@ -194,7 +214,7 @@ func removeUserExcept(name string, keep map[string]bool) (bool, error) {
 	return changed, nil
 }
 
-// xuserJSONOutbounds 用户在给定入站里的 JSON 订阅出站（目前只有 ShadowTLS）。
+// xuserJSONOutbounds 用户在给定入站里的 JSON 订阅出站（ShadowTLS 与 WireGuard）。
 func xuserJSONOutbounds(name string, files []string) []map[string]any {
 	want := map[string]bool{}
 	for _, f := range files {
@@ -203,8 +223,16 @@ func xuserJSONOutbounds(name string, files []string) []map[string]any {
 	out := []map[string]any{}
 	nodes, _ := listNodes()
 	for _, n := range nodes {
-		if want[n.File] && n.Protocol == "shadowtls" {
+		if !want[n.File] {
+			continue
+		}
+		switch n.Protocol {
+		case "shadowtls":
 			out = append(out, shadowtlsOutboundsForUser(n, name)...)
+		case "wireguard":
+			if ep := wgEndpointOutbound(n, name); ep != nil {
+				out = append(out, ep)
+			}
 		}
 	}
 	return out
@@ -316,6 +344,17 @@ func xuserApplyLocal(req xApplyReq) (xApplyResp, error) {
 		}
 	}
 	for _, t := range targets {
+		if isWGDoc(t.doc) {
+			// WireGuard 干跑只校验网段还有空位。
+			subnet := wgSubnetOf(endpointOf(t.doc))
+			if subnet == nil {
+				return resp, fmt.Errorf("%s: 隧道网段读不出来（address 字段异常）", t.file)
+			}
+			if _, err := wgAllocAddress(subnet, wgUsedAddresses(str(endpointOf(t.doc)["tag"]), endpointOf(t.doc))); err != nil {
+				return resp, fmt.Errorf("%s: %w", t.file, err)
+			}
+			continue
+		}
 		ib := firstInbound(t.doc)
 		if ib == nil {
 			return resp, fmt.Errorf("%s: 没有入站", t.file)
@@ -333,6 +372,22 @@ func xuserApplyLocal(req xApplyReq) (xApplyResp, error) {
 		return resp, err
 	}
 	for _, t := range targets {
+		if isWGDoc(t.doc) {
+			n := describeNode(t.file, t.doc)
+			_, reused, err := addWGPeer(n, t.doc, name)
+			if err != nil {
+				return resp, fmt.Errorf("%s: %w", t.file, err)
+			}
+			syncWGDocPeers(t.doc, n.Tag)
+			if err := saveNodeDoc(t.file, t.doc); err != nil {
+				if !reused {
+					_, _ = removeWGPeer(n.Tag, name)
+				}
+				return resp, fmt.Errorf("%s: %w", t.file, err)
+			}
+			changed = true
+			continue
+		}
 		if err := addUserToInbound(firstInbound(t.doc), name, uuid); err != nil {
 			return resp, fmt.Errorf("%s: %w", t.file, err)
 		}

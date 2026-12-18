@@ -66,19 +66,35 @@ func limiterSpeedStorePath() string {
 // limiterMu 串行化 00-limiter.json 的生成（Go 与 python 两条路径）。
 var limiterMu sync.Mutex
 
+// ipLimitPlaceholderSpeed 是只有 IP 限制、没有限速的用户在 limiter 里的
+// 占位速度：大到实际不限速，只是借 limiter 出站让连接的 matched rule
+// 带上用户名（IP 限制靠它认连接，见 user_expiry.go）。
+const ipLimitPlaceholderSpeed = "10000MB"
+
 // buildLimiterDoc 按配置目录（不含 00-limiter.json）和限速用户生成 00-limiter.json 的内容。
-// 没有限速用户时返回 nil（文件应当删除）。
+// IP 受限用户（user_limits.json）也并进来（占位速度，见上）。
+// 两边都没有时返回 nil（文件应当删除）。
 func buildLimiterDoc(confDir string, users map[string]map[string]any) map[string]any {
-	names := make([]string, 0, len(users))
+	speeds := map[string]map[string]any{}
 	for n, v := range users {
 		if v != nil && str(v["speed"]) != "" {
-			names = append(names, n)
+			speeds[n] = v
 		}
+	}
+	for n := range ipLimitedUsers() {
+		if _, ok := speeds[n]; !ok {
+			speeds[n] = map[string]any{"speed": ipLimitPlaceholderSpeed, "mode": "bidirectional"}
+		}
+	}
+	names := make([]string, 0, len(speeds))
+	for n := range speeds {
+		names = append(names, n)
 	}
 	if len(names) == 0 {
 		return nil
 	}
 	sort.Strings(names)
+	users = speeds
 
 	files, _ := filepath.Glob(filepath.Join(confDir, "*.json"))
 	sort.Strings(files)
@@ -150,16 +166,24 @@ func buildLimiterDoc(confDir string, users map[string]map[string]any) map[string
 			"name": n, "strategy": "global", "mode": mode, "speed": str(users[n]["speed"]),
 		})
 	}
+	// route 规则每用户一条（sniff 合并一条）：clash_api 的 matched rule
+	// 会带出 "auth_user=<名> => route(limit-users)"，IP 限制靠它认连接
+	// 属于谁；合并成一条就只剩一串名字认不出来。
+	routeRules := []any{
+		map[string]any{"auth_user": toAnySlice(names), "action": "sniff"},
+	}
+	for _, n := range names {
+		routeRules = append(routeRules, map[string]any{
+			"auth_user": []any{n}, "outbound": limiterTag,
+		})
+	}
 	return map[string]any{
 		"outbounds": []any{map[string]any{
 			"type": "bandwidth-limiter", "tag": limiterTag, "strategy": "users",
 			"users": lusers,
 			"route": map[string]any{"rules": rules, "final": final},
 		}},
-		"route": map[string]any{"rules": []any{
-			map[string]any{"auth_user": toAnySlice(names), "action": "sniff"},
-			map[string]any{"auth_user": toAnySlice(names), "outbound": limiterTag},
-		}},
+		"route": map[string]any{"rules": routeRules},
 	}
 }
 

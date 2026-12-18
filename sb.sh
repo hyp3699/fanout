@@ -7179,6 +7179,7 @@ import copy, glob, json, os, shutil, subprocess, sys
 
 CONF_DIR = os.environ.get("SB_CONF_DIR", "/etc/sing-box/conf")
 STORE = os.environ.get("SB_SPEED_STORE", "/etc/sing-box/user_manager/speed_limits.json")
+LIMITS = os.environ.get("SB_USER_LIMITS", "/etc/sing-box/user_manager/user_limits.json")
 SB_BIN = os.environ.get("SB_BIN", "/etc/sing-box/sing-box")
 OUT = os.path.join(CONF_DIR, "00-limiter.json")
 TAG = "limit-users"
@@ -7196,6 +7197,12 @@ def build():
     store = load(STORE) or {}
     users = store.get("users", {}) if isinstance(store, dict) else {}
     users = {k: v for k, v in users.items() if isinstance(v, dict) and v.get("speed")}
+    # IP 受限用户也进 limiter（占位速度 10000MB 实际不限速）：面板靠
+    # clash_api 的 matched rule 带出的用户名认连接、踢超限 IP。
+    limits = load(LIMITS) or {}
+    for k, v in (limits.get("users", {}) if isinstance(limits, dict) else {}).items():
+        if isinstance(v, dict) and int(v.get("ip_limit") or 0) > 0 and k not in users:
+            users[k] = {"speed": "10000MB", "mode": "bidirectional"}
     if not users:
         return None
     rules, final = [], ""
@@ -7228,9 +7235,9 @@ def build():
             } for n in names],
             "route": {"rules": rules, "final": final or "direct"},
         }],
-        "route": {"rules": [
-            {"auth_user": names, "action": "sniff"},
-            {"auth_user": names, "outbound": TAG},
+        # 每用户一条 route 规则：matched rule 带出用户名，IP 限制靠它认连接
+        "route": {"rules": [{"auth_user": names, "action": "sniff"}] + [
+            {"auth_user": [n], "outbound": TAG} for n in names
         ]},
     }
 

@@ -854,7 +854,7 @@ func TestV1523ShadowTLSRotateLiveConnect(t *testing.T) {
 	}
 }
 
-// TestV1523AllCombosRealCheck：v1.5.23 全量组合回归——legalCombos 里的 72 种
+// TestV1523AllCombosRealCheck：v1.5.23 全量组合回归——legalCombos 里的 73 种
 // 合法组合逐个 buildInboundDoc，再用真实 sing-box（带 XHTTP 补丁）逐个 check。
 // P1-3 只改了 socks5/naive 的 users[]，其余组合代码未变，但仍全量跑一遍确认
 // 没有波及；socks5/naive 在其中（去 name 后必须 check 通过）。
@@ -873,6 +873,15 @@ func TestV1523AllCombosRealCheck(t *testing.T) {
 			doc, _, err := buildInboundDoc(sp, 1, 20001)
 			if err != nil {
 				t.Fatalf("buildInboundDoc 报错：%v", err)
+			}
+			if c.proto == "wireguard" {
+				// WireGuard 是 endpoint，不是 inbounds[]。
+				ep := endpointOf(doc)
+				if ep == nil {
+					t.Fatal("没有 endpoint")
+				}
+				checkEndpointWithRealBin(t, ep)
+				return
 			}
 			ib := firstInbound(doc)
 			if ib == nil {

@@ -218,8 +218,11 @@ type node struct {
 	CertPath      string `json:"cert_path,omitempty"`
 	KeyPath       string `json:"key_path,omitempty"`
 	Method        string `json:"method,omitempty"`
-	Psk           string `json:"psk,omitempty"`        // Snell：顶层共享密钥（没有 users 数组）
-	SnellMode     string `json:"snell_mode,omitempty"` // Snell v6：default / unshaped / unsafe-raw
+	Psk           string `json:"psk,omitempty"`           // Snell：顶层共享密钥（没有 users 数组）
+	SnellMode     string `json:"snell_mode,omitempty"`    // Snell v6：default / unshaped / unsafe-raw
+	WGSubnet      string `json:"wg_subnet,omitempty"`     // WireGuard：隧道网段，如 10.66.66.0/24
+	WGMTU         int    `json:"wg_mtu,omitempty"`        // WireGuard：MTU
+	WGServerPub   string `json:"wg_server_pub,omitempty"` // WireGuard：服务端公钥（私钥只在配置里，不下发）
 
 	// 协议可选参数（v1.7.11 放开编辑；没设时为零值，界面按默认值显示）
 	Congestion     string          `json:"congestion,omitempty"`       // TUIC：cubic / new_reno / bbr
@@ -274,6 +277,8 @@ var nodeKinds = []string{
 	// v1.7.11 补齐的类型
 	"http-proxy", "mixed",
 	"trojan-http-reality", "trojan-grpc-reality", "trojan-xhttp-reality",
+	// WireGuard 入站（endpoint，见 wireguard.go）
+	"wireguard",
 }
 
 // nodeKindInfo 描述一种入站：文件前缀、tag 前缀、协议、默认自签证书。
@@ -342,6 +347,8 @@ var nodeKindInfos = map[string]nodeKindInfo{
 	"trojan-http-reality":  {"trojan-http-reality", "trojan-http-reality", "trojan-http-reality-user", "trojan", "tcp", "reality"},
 	"trojan-grpc-reality":  {"trojan-grpc-reality", "trojan-grpc-reality", "trojan-grpc-reality-user", "trojan", "tcp", "reality"},
 	"trojan-xhttp-reality": {"trojan-xhttp-reality", "trojan-xhttp-reality", "trojan-xhttp-reality-user", "trojan", "tcp", "reality"},
+	// WireGuard：endpoint 入站，UDP，用户即 peer（见 wireguard.go）
+	"wireguard": {"wireguard", "wireguard", "wireguard-user", "wireguard", "udp", "none"},
 }
 
 // knownNodeFile 判断文件名是不是脚本会建的入站文件（config.json 等不算）。
@@ -446,6 +453,9 @@ func userDisplayName(m map[string]any) string {
 
 // describeNode 把入站 JSON 摊平成界面用的结构。
 func describeNode(file string, doc map[string]any) *node {
+	if isWGDoc(doc) {
+		return describeWGNode(file, doc)
+	}
 	ib := firstInbound(doc)
 	if ib == nil {
 		return nil
@@ -951,6 +961,7 @@ type nodeCreateSpec struct {
 	Flow           string          `json:"flow"`             // VLESS 流控（v1.7.27）：xtls-rprx-vision / none；空 = 该类型默认（Reality+TCP vision，TCP+TLS 无）
 	FallbackServer string          `json:"fallback_server"`  // Trojan fallback 地址，空 = 不开
 	FallbackPort   int             `json:"fallback_port"`    // Trojan fallback 端口
+	MTU            int             `json:"mtu"`              // WireGuard MTU，0 = 默认 1280
 
 	// v1.7.38 Reality 偷自己：SNI 用自己域名（Domain 的证书），
 	// handshake 目标指本机 nginx 伪装站（127.0.0.1:8443 一带），
@@ -963,6 +974,13 @@ type nodeCreateSpec struct {
 	// PublicPort 是链接对外端口（443）。
 	Listen     string `json:"-"`
 	PublicPort int    `json:"-"`
+
+	// WireGuard 内部字段（createNode 分配好再传给 buildInboundDoc）：
+	// 网段、服务端私钥、主用户 peer。为空时 buildInboundDoc 自己生成
+	// 一套临时的（组合矩阵单测直接调 buildInboundDoc 走这条）。
+	WGSubnet     *net.IPNet `json:"-"`
+	WGServerPriv string     `json:"-"`
+	WGMainPeer   *wgPeer    `json:"-"`
 }
 
 // quickKindAlias 把界面上的「CF 临时隧道」映射成它实际的入站类型。
@@ -1029,6 +1047,12 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	}
 	if (spec.FallbackServer != "" || spec.FallbackPort != 0) && info.Proto != "trojan" {
 		return nil, nodeUser{}, fmt.Errorf("只有 Trojan 能设 fallback")
+	}
+	if spec.MTU != 0 && spec.Kind != wgKind {
+		return nil, nodeUser{}, fmt.Errorf("只有 WireGuard 能设 MTU")
+	}
+	if spec.Kind == wgKind {
+		return buildWGInboundDoc(spec, number, port)
 	}
 	uuid := newUUID()
 	password := randomAPIKey(24)
@@ -1713,6 +1737,31 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		}
 	}
 
+	// WireGuard：先分配不冲突的隧道网段、生成服务端密钥与主用户 peer，
+	// 身份在配置落盘成功后写进 peer 存储（0600），失败整体回滚。
+	if spec.Kind == wgKind {
+		subnet, err := allocWGSubnet()
+		if err != nil {
+			return nil, err
+		}
+		serverPriv, _, err := newWGKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		priv, pub, err := newWGKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		base := subnet.IP.To4()
+		spec.WGSubnet = subnet
+		spec.WGServerPriv = serverPriv
+		spec.WGMainPeer = &wgPeer{
+			Name:       fmt.Sprintf("%s%d", info.UserBase, number),
+			PrivateKey: priv, PublicKey: pub,
+			Address: net.IPv4(base[0], base[1], base[2], 2).String(),
+		}
+	}
+
 	doc, user, err := buildInboundDoc(spec, number, port)
 	if err != nil {
 		return nil, err
@@ -1729,6 +1778,22 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 	cleanup := func() {
 		_ = os.Remove(filepath.Join(lp.ConfDir, file))
 		removeEncMarker(file)
+		if spec.Kind == wgKind {
+			_ = purgeWGNode(fmt.Sprintf("%s-%d", info.TagBase, number))
+		}
+	}
+	if spec.Kind == wgKind {
+		// 配置已过 sing-box check 并落盘，主用户身份写进 peer 存储；
+		// 写不进去就整个回滚，不留一个没人能连的节点。
+		s, err := loadWGStore()
+		if err == nil {
+			s.Nodes[fmt.Sprintf("%s-%d", info.TagBase, number)] = []wgPeer{*spec.WGMainPeer}
+			err = saveWGStore(s)
+		}
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("保存 WireGuard 用户身份失败: %w", err)
+		}
 	}
 	// ShadowTLS 入站裸着走不通：建站时就配好内层 SS + detour
 	// （v1.5.24；内层文件只听 127.0.0.1，不对外放行）。
@@ -1787,7 +1852,10 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		cleanup()
 		return nil, err
 	}
-	_ = addV2RayUser(user.Name)
+	// WireGuard 没有 auth_user，流量统计按用户名匹配不到，不进统计名单。
+	if spec.Kind != wgKind {
+		_ = addV2RayUser(user.Name)
+	}
 	_ = rebuildSubFile()
 	_ = refreshUserSubs()
 	if err := applySingboxReload(); err != nil {
@@ -1865,6 +1933,23 @@ func fixSnellPSKInLink(line string) string {
 func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 	if len(shadow) > 0 {
 		return shadow
+	}
+	if n.Kind == wgKind {
+		// WG 链接带该用户自己的私钥：只能从 peer 存储取，存储里没有
+		// 这个用户就不生成（绝不拿别人的私钥拼链接）。
+		peer, ok := wgPeerOf(n.Tag, user.Name)
+		if !ok {
+			return nil
+		}
+		host := hostPublicIP()
+		if host == "" {
+			host = "<本机IP>"
+		}
+		mtu := n.WGMTU
+		if mtu == 0 {
+			mtu = wgDefaultMTU
+		}
+		return []string{wgLink(host, n.Port, mtu, peer, n.WGServerPub, nodeLinkRemark(n))}
 	}
 	host := hostPublicIP()
 	if host == "" {

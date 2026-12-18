@@ -56,7 +56,9 @@ func handleSubJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []map[string]any{}
-	if mgr := xusers; mgr != nil && isXUserDir(name) {
+	if userExpiredNow(name) {
+		// 已过期：JSON 订阅不下发节点（入站凭据也已被对账摘掉，双保险）
+	} else if mgr := xusers; mgr != nil && isXUserDir(name) {
 		// 跨 VPS 用户：各台（本机与子机）的 ShadowTLS 出站，子机经 mTLS 实时取、离线用缓存
 		if got, ok := mgr.subJSON(name); ok {
 			out = got
@@ -64,10 +66,14 @@ func handleSubJSON(w http.ResponseWriter, r *http.Request) {
 	} else {
 		nodes, _ := listNodes()
 		for _, n := range nodes {
-			if n.Protocol != "shadowtls" {
-				continue
+			switch n.Protocol {
+			case "shadowtls":
+				out = append(out, shadowtlsOutboundsForUser(n, name)...)
+			case "wireguard":
+				if ep := wgEndpointOutbound(n, name); ep != nil {
+					out = append(out, ep)
+				}
 			}
-			out = append(out, shadowtlsOutboundsForUser(n, name)...)
 		}
 	}
 	blob, err := json.Marshal(out)
