@@ -126,7 +126,12 @@ func expireDaysLeft(e *userLimitEntry, now time.Time) int {
 	if !now.Before(end) {
 		return 0
 	}
-	return int(end.Sub(now).Hours()+23) / 24
+	// 向上取整且最低 1：到期日最后 1 小时还没过期，不能显示剩 0 天。
+	days := int((end.Sub(now) + 24*time.Hour - 1) / (24 * time.Hour))
+	if days < 1 {
+		days = 1
+	}
+	return days
 }
 
 // userExpiredNow 订阅下发前查：这个用户现在是否已过期。
@@ -400,6 +405,26 @@ func purgeUserLimit(name string) {
 	_ = saveUserLimits(st)
 }
 
+// userWGOnly 判断用户是否只挂在 WireGuard 节点上（与 listUsers 的
+// wg_only 同口径：有 WG peer 且不在任何普通入站里）。到期停用摘掉的
+// 普通入站凭据在备份里，那种不算 wg-only（续期恢复后 IP 限制能生效）。
+func userWGOnly(name string) bool {
+	if len(wgUserTags(name)) == 0 {
+		return false
+	}
+	if e := loadUserLimits().Users[name]; e != nil && len(e.Saved) > 0 {
+		return false
+	}
+	for _, a := range scanAdopted(singbox.ConfDir) {
+		for _, u := range a.Users {
+			if u == name {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ---- 设置（到期 + IP 上限一次保存）----
 
 func setUserLimit(name, expireAt string, ipLimit int) error {
@@ -415,6 +440,11 @@ func setUserLimit(name, expireAt string, ipLimit int) error {
 	}
 	if ipLimit < 0 || ipLimit > 100 {
 		return fmt.Errorf("IP 上限填 0–100（0 = 不限）")
+	}
+	if ipLimit > 0 && userWGOnly(name) {
+		// WG 没有 auth_user，IP 限制对只挂 WG 的用户永远不生效：
+		// 直接报错，不存一个假限制（界面同步禁用输入框）。
+		return fmt.Errorf("该用户只挂在 WireGuard 节点上，WireGuard 没有用户名身份，IP 限制不支持")
 	}
 	if ipLimit > 0 && !speedReady() {
 		return fmt.Errorf("当前 sing-box 内核不支持 IP 限制，请先换成带 bandwidth-limiter 的 -xhttp-limiter 版本")

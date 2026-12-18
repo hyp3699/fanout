@@ -64,6 +64,14 @@ type wgStore struct {
 
 var wgMu sync.Mutex
 
+// wgStoreMu 护 wg-peers.json 的 load→改→save 整段：wgMu 只护解析缓存，
+// 没有整段锁时 HTTP 操作、到期对账、跨 VPS 同步并发读写会后写覆盖先写，
+// peer 私钥记录可能被冲掉。所有改存储的路径（addWGPeer、removeWGPeer、
+// setWGUserDisabled、purgeWGNode、rotateWGPeerCred、建节点写主用户）
+// 都要持这把锁；loadWGStore/saveWGStore 本身不加（调用方已持锁时
+// 不能重入）。只读路径（wgPeersOf 等）靠缓存 + 原子写，不用加。
+var wgStoreMu sync.Mutex
+
 // wgStoreCache 按 mtime+size 缓存存储解析结果：describeNode 每个 WG 节点
 // 都要读一遍 peer 列表，节点列表刷新时不重复读盘解析。
 var wgStoreCache struct {
@@ -500,6 +508,8 @@ func wgPeersPublic(n *node) []wgPeerPublic {
 // 调用方随后 syncWGDocPeers + saveNodeDoc，落盘失败时调 removeWGPeer 回滚
 // （复用的旧 peer 不能回滚删掉，返回值 reused 区分）。
 func addWGPeer(n *node, doc map[string]any, name string) (peer wgPeer, reused bool, err error) {
+	wgStoreMu.Lock()
+	defer wgStoreMu.Unlock()
 	if p, ok := wgPeerOf(n.Tag, name); ok {
 		return p, true, nil
 	}
@@ -531,6 +541,8 @@ func addWGPeer(n *node, doc map[string]any, name string) (peer wgPeer, reused bo
 // removeWGPeer 从存储里删掉某用户的 peer（释放地址）。只写存储，
 // 节点配置的 peers[] 同步与落盘由调用方做。
 func removeWGPeer(tag, name string) (bool, error) {
+	wgStoreMu.Lock()
+	defer wgStoreMu.Unlock()
 	s, err := loadWGStore()
 	if err != nil {
 		return false, err
@@ -551,29 +563,45 @@ func removeWGPeer(tag, name string) (bool, error) {
 // setWGUserDisabled 到期停用/续期恢复：把该用户在全部 WG 节点上的 peer
 // 标 Disabled（或清掉），同步各节点配置 peers[] 并落盘校验。身份保留，
 // 恢复后密钥与地址不变。返回是否改了配置。
+//
+// 补写语义：不只看存储标记是否已等于目标值，每次都把节点配置的
+// peers[] 与存储比对，不一致就重写。某节点上次保存失败时标记已落盘、
+// 配置还是旧的，下一分钟对账再调到这里能补上（旧实现标记相等直接
+// 返回，失败节点永不补写，过期用户在该节点还能连）。配置已一致时
+// 不写文件、不触发 check/reload，每分钟对账调用无副作用。
 func setWGUserDisabled(name string, disabled bool) (bool, error) {
+	wgStoreMu.Lock()
+	defer wgStoreMu.Unlock()
 	s, err := loadWGStore()
 	if err != nil {
 		return false, err
 	}
 	var tags []string
+	markerChanged := false
 	for tag, peers := range s.Nodes {
 		for i := range peers {
-			if peers[i].Name == name && peers[i].Disabled != disabled {
+			if peers[i].Name != name {
+				continue
+			}
+			tags = append(tags, tag)
+			if peers[i].Disabled != disabled {
 				peers[i].Disabled = disabled
 				s.Nodes[tag] = peers
-				tags = append(tags, tag)
-				break
+				markerChanged = true
 			}
+			break
 		}
 	}
 	if len(tags) == 0 {
 		return false, nil
 	}
-	if err := saveWGStore(s); err != nil {
-		return false, err
+	if markerChanged {
+		if err := saveWGStore(s); err != nil {
+			return false, err
+		}
 	}
 	sort.Strings(tags)
+	changed := markerChanged
 	for _, tag := range tags {
 		fname := nodeFileForTag(tag)
 		if fname == "" {
@@ -583,16 +611,28 @@ func setWGUserDisabled(name string, disabled bool) (bool, error) {
 		if err != nil {
 			continue
 		}
+		ep := endpointOf(doc)
+		if ep == nil {
+			continue
+		}
+		before, _ := json.Marshal(ep["peers"])
 		syncWGDocPeers(doc, tag)
+		after, _ := json.Marshal(ep["peers"])
+		if string(before) == string(after) {
+			continue // 配置已与存储一致，不写文件
+		}
 		if err := saveNodeDoc(fname, doc); err != nil {
 			return true, fmt.Errorf("%s 同步 WireGuard peer 停用状态失败: %w", fname, err)
 		}
+		changed = true
 	}
-	return true, nil
+	return changed, nil
 }
 
 // purgeWGNode 删节点时清掉该节点全部 peer 记录。
 func purgeWGNode(tag string) error {
+	wgStoreMu.Lock()
+	defer wgStoreMu.Unlock()
 	s, err := loadWGStore()
 	if err != nil {
 		return err
@@ -739,6 +779,8 @@ func buildWGInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, n
 // 落盘校验，失败把存储恢复原样。链接文件只在换的是主用户时重建
 // （链接文件里只有主用户的链接）；订阅用户靠 refreshUserSubs 换身份。
 func rotateWGPeerCred(n *node, doc map[string]any, userName string) (string, error) {
+	wgStoreMu.Lock()
+	defer wgStoreMu.Unlock()
 	s, err := loadWGStore()
 	if err != nil {
 		return "", err

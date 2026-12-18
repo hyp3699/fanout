@@ -440,6 +440,8 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
    弹窗整体固定不随页面滑动，只有中间内容区滚动；底部按钮栏整体上移约 20%，更好点 */
 @media (max-width:640px){
   .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
-  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox) .sheet .foot{
+  /* 居中小弹窗（确认/更新/解锁/输入/文本框/二维码/出口导出/续期/CF 子弹窗）
+     不吃底栏上移样式，否则底部多一截空白、按钮左偏。 */
+  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew) .sheet .foot{
     position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }

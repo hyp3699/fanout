@@ -222,9 +222,15 @@ func (n *Native) discardChanges() {
 	n.refreshAdopted()
 }
 
-// needsRunning 判断托管模式下是否需要 sing-box 进程：配置目录里有入站就要。
+// needsRunning 判断托管模式下是否需要 sing-box 进程：配置目录里有入站
+// 就要；另外有启用规则指向 warp-40000 且补装身份已注册时也要——
+// 补装的 socks 入站写在 fanout 自有文件里，scanAdopted 不计数，
+// 只看 adopted 会在无普通入站时把 sing-box 停掉，40000 无人监听。
 func (n *Native) needsRunning() bool {
-	return len(n.adopted) > 0
+	if len(n.adopted) > 0 {
+		return true
+	}
+	return n.store != nil && rulesNeedWarpBackend(n.store.Rules) && warpBackendIdentity() != nil
 }
 
 // OnTunnelsChanged 在隧道集合变化后重建配置。出站直接由隧道列表推导，

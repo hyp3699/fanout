@@ -7175,7 +7175,7 @@ speed_limit_write_sync_py() {
 # 根据 speed_limits.json 生成 /etc/sing-box/conf/00-limiter.json：
 # 限速用户先进入 bandwidth-limiter，再在其内部 route 中执行与外层相同的分流规则，
 # 因此同一用户名的限速和分流同时生效。
-import copy, glob, json, os, shutil, subprocess, sys
+import copy, fcntl, glob, json, os, shutil, subprocess, sys
 
 CONF_DIR = os.environ.get("SB_CONF_DIR", "/etc/sing-box/conf")
 STORE = os.environ.get("SB_SPEED_STORE", "/etc/sing-box/user_manager/speed_limits.json")
@@ -7206,11 +7206,20 @@ def build():
     if not users:
         return None
     rules, final = [], ""
+    known, direct = set(), ""
     for fn in sorted(glob.glob(os.path.join(CONF_DIR, "*.json"))):
         if os.path.abspath(fn) == os.path.abspath(OUT):
             continue
         data = load(fn)
-        if not isinstance(data, dict) or not isinstance(data.get("route"), dict):
+        if not isinstance(data, dict):
+            continue
+        for key in ("outbounds", "endpoints"):
+            for o in data.get(key) or []:
+                if isinstance(o, dict) and o.get("tag") and o.get("tag") != TAG:
+                    known.add(o["tag"])
+                    if not direct and o.get("type") == "direct":
+                        direct = o["tag"]
+        if not isinstance(data.get("route"), dict):
             continue
         r = data["route"]
         for rule in r.get("rules", []) or []:
@@ -7221,6 +7230,10 @@ def build():
             rules.append(copy.deepcopy(rule))
         if r.get("final"):
             final = r["final"]
+    # 出口已不在目录里（停了 / 删了）的规则丢掉，不给 limit-users 留悬空依赖
+    rules = [x for x in rules if not x.get("outbound") or x["outbound"] in known]
+    if not final or final not in known:
+        final = direct or "direct"
     names = sorted(users)
     return {
         "outbounds": [{
@@ -7233,7 +7246,7 @@ def build():
                 "mode": users[n].get("mode", "bidirectional"),
                 "speed": users[n]["speed"],
             } for n in names],
-            "route": {"rules": rules, "final": final or "direct"},
+            "route": {"rules": rules, "final": final},
         }],
         # 每用户一条 route 规则：matched rule 带出用户名，IP 限制靠它认连接
         "route": {"rules": [{"auth_user": names, "action": "sniff"}] + [
@@ -7243,6 +7256,22 @@ def build():
 
 
 def main():
+    # 与 Go 的 syncLimiterFile 用同一个锁文件互斥（flock，跨进程）。
+    # 以前两边各写各的 00-limiter.json，并发时会互相覆盖。
+    lock_path = os.path.join(CONF_DIR, ".limiter.lock")
+    lock_f = open(lock_path, "a")
+    try:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        _main_locked()
+    finally:
+        try:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_f.close()
+
+
+def _main_locked():
     cfg = build()
     bak = OUT + ".bak"
     had_old = os.path.exists(OUT)
@@ -7252,9 +7281,13 @@ def main():
         if had_old:
             os.remove(OUT)
     else:
-        with open(OUT + ".tmp", "w", encoding="utf-8") as f:
+        # 临时文件名带 pid：固定 .tmp 会被并发的另一份写入截断/覆盖；
+        # 用 O_EXCL + 0600 建文件，不给同机其他用户留读/预置符号链接的窗口。
+        tmp = OUT + ".tmp.%d" % os.getpid()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
-        os.replace(OUT + ".tmp", OUT)
+        os.replace(tmp, OUT)
     if cfg is not None and os.path.exists(SB_BIN) and "--no-check" not in sys.argv:
         p = subprocess.run([SB_BIN, "check", "-C", CONF_DIR], capture_output=True, text=True)
         if p.returncode != 0:

@@ -1785,11 +1785,13 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 	if spec.Kind == wgKind {
 		// 配置已过 sing-box check 并落盘，主用户身份写进 peer 存储；
 		// 写不进去就整个回滚，不留一个没人能连的节点。
+		wgStoreMu.Lock()
 		s, err := loadWGStore()
 		if err == nil {
 			s.Nodes[fmt.Sprintf("%s-%d", info.TagBase, number)] = []wgPeer{*spec.WGMainPeer}
 			err = saveWGStore(s)
 		}
+		wgStoreMu.Unlock()
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("保存 WireGuard 用户身份失败: %w", err)

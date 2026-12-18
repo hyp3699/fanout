@@ -3954,17 +3954,6 @@ document.addEventListener('click', async e => {
     renderSelfSteal(d);
     return;
   }
-  if(act === 'log'){
-    $('#logtitle').textContent = '伪装站日志';
-    $('#logtext').value = '读取中…';
-    openModal('logbox');
-    let d;
-    try{ d = await api('/api/selfsteal/log'); }
-    catch(err){ d = {error: String((err && err.message) || err)}; }
-    $('#logtext').value = d.error ? '读取失败：' + d.error : (d.log || '（空）');
-    $('#logcopy').onclick = () => copy($('#logtext').value);
-    return;
-  }
 });
 
 // ================= 初始化 =================

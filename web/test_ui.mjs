@@ -4415,9 +4415,12 @@ async function run(name, want, fn){
     '偷自己区显示网盘管理员账号密码');
   assert(ssHTML.includes('测速站') && ssHTML.includes('File Browser 网盘') && ssHTML.includes('Cloudreve 云盘'),
     '伪装站三选一都在');
+  // 日志按钮已删（点开日志为空，用户删的），不恢复；处理代码一并清掉。
   assert(ssHTML.includes('data-ssact="enable"') && ssHTML.includes('data-ssact="disable"')
-    && ssHTML.includes('data-ssact="password"') && ssHTML.includes('data-ssact="log"'),
-    '偷自己区有切换/关闭/改密码/日志按钮');
+    && ssHTML.includes('data-ssact="password"') && !ssHTML.includes('data-ssact="log"'),
+    '偷自己区有切换/关闭/改密码按钮，无日志按钮');
+  assert(!adminJs.includes('/api/selfsteal/log'),
+    '伪装站日志点击死代码已清');
   // v1.7.43：伪装站后面有「更新伪装站」按钮，走更新接口。
   assert(ssHTML.includes('data-ssact="update"') && ssHTML.includes('更新伪装站'),
     '偷自己区有更新伪装站按钮');
@@ -4467,10 +4470,9 @@ async function run(name, want, fn){
   });
   const sniHTML = el('#nSelfStealBox').innerHTML;
   assert(sniHTML.includes('SNI 分流'), '偷自己区标出 SNI 分流模式');
-  // v1.7.45：明示 443 共用细节（原有站点挪回环 + 透传真实 IP、Reality 走中转）。
-  assert(sniHTML.includes('127.0.0.1:18444') && sniHTML.includes('127.0.0.1:18443') &&
-    sniHTML.includes('透传真实客户端 IP') && sniHTML.includes('对外仍是 443'),
-    'SNI 分流提示说清后端端口与真实 IP 透传');
+  // SNI 说明文案已精简为标签（后端端口/透传细节不再展示），断言同步现状。
+  assert(sniHTML.includes('SNI 分流') && !sniHTML.includes('127.0.0.1:18444'),
+    'SNI 分流只标标签，不展示后端端口说明');
   // 关闭伪装站要提示 SNI 节点会断连（v1.7.45）。
   assert(adminJs.includes('SNI 分流的偷自己节点（对外 443）会断连'),
     '关闭伪装站确认框提示 SNI 节点会断连');

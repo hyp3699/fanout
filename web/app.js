@@ -297,7 +297,9 @@ function fillUser(){
   $('#utrafcur').textContent = (users.traffic_ready ? '' : '未检测到流量统计服务（需要先用 sing-box-08.sh 安装）　｜　')
     + '流量限制：' + trafText(u) + '　｜　本周期已用 ' + fmtBytes(u.period_total) + '，累计 ' + fmtBytes(u.total);
   const wgOnly = !!u.wg_only;
-  ['#uspeed', '#umode', '#uspeedsave', '#ulimit', '#uperiod', '#utrafsave'].forEach(sel => {
+  // IP 上限对只挂 WG 的用户不生效（无 auth_user），输入框一并禁用；
+  // 到期框保留（到期摘 peer，对 WG 生效）。
+  ['#uspeed', '#umode', '#uspeedsave', '#ulimit', '#uperiod', '#utrafsave', '#uiplimit'].forEach(sel => {
     const el = $(sel); if(el) el.disabled = wgOnly;
   });
   $('#uspeeddel').disabled = wgOnly || !u.speed;
@@ -373,7 +375,8 @@ $('#utrafdel').onclick = async e => {
   userPost('/api/users/traffic', {name: curUser, limit: '0'}, e.target, '已取消流量限制');
 };
 $('#uexpsave').onclick = e => {
-  const ip = $('#uiplimit').value.trim();
+  // WG-only 时 IP 输入框禁用，按 0 保存（后端也会拦截 ip_limit>0）。
+  const ip = $('#uiplimit').disabled ? '' : $('#uiplimit').value.trim();
   const n = ip === '' ? 0 : Number(ip);
   if(!Number.isInteger(n) || n < 0 || n > 100){ toast('IP 上限填 0–100 的整数（0 不限）', true); return; }
   userPost('/api/users/limit', {name: curUser, expire_at: $('#uexpire').value, ip_limit: n}, e.target, '到期/IP 已保存');
