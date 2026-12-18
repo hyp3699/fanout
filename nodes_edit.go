@@ -109,8 +109,8 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 	_ = refreshUserSubs()
 	_ = doc
 	if n.SelfSteal {
-		// 删掉最后一个偷自己节点：伪装站整个关掉（撤 SNI 分流、恢复原
-		// 443 站点、删伪装站 nginx 配置、停服务；网盘文件保留）。
+		// 删掉最后一个偷自己节点：伪装站整个关掉（删伪装站 nginx 配置、
+		// 停服务；443 SNI 分流保留并恢复纯默认 map；网盘文件保留）。
 		if err := selfStealCleanupIfNoNodes(); err != nil {
 			_ = applySingboxReload()
 			return fmt.Errorf("节点已删除，但关伪装站失败: %w", err)

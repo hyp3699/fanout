@@ -4083,7 +4083,7 @@ document.addEventListener('click', async e => {
   }
   if(act === 'disable'){
     const msg = (ssState && ssState.mode === 'sni')
-      ? '卸载伪装站？SNI 分流的偷自己节点（对外 443）会断连：443 还给原有站点，直到重新开启伪装站。'
+      ? '卸载伪装站？SNI 分流的偷自己节点（对外 443）会断连；443 SNI 分流和原有站点保留不动，只撤掉伪装站。'
       : '卸载伪装站？正在用它握手的偷自己节点会断连。';
     if(!(await confirmBox(msg))) return;
     const d = await withBusy(btn, () => postJSON('/api/selfsteal/disable', {}));

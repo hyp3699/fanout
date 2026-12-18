@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -421,39 +422,6 @@ func selfStealSiteProxyDirectives(hasRealIPHeader, hasPortInRedirect bool) strin
 		fmt.Fprintf(&b, "    port_in_redirect off;%s\n", mark)
 	}
 	return b.String()
-}
-
-// selfStealListen443Text 把一条原 listen 原文变成对外 443 的写法：
-// 原 listen 若是回环后端（老版本分流就是这样挪的）就换回 443，
-// 参数里的 proxy_protocol 一律去掉。解析不了返回空串。
-func selfStealListen443Text(text string) string {
-	t := strings.TrimSuffix(strings.TrimSpace(text), ";")
-	if !strings.HasPrefix(t, "listen ") {
-		return ""
-	}
-	fields := strings.Fields(strings.TrimPrefix(t, "listen "))
-	if len(fields) == 0 {
-		return ""
-	}
-	host, _, ok := parseNginxListenAddress(fields[0])
-	if !ok {
-		return ""
-	}
-	addr := "443"
-	if strings.HasPrefix(host, "[") {
-		addr = "[::]:443"
-	}
-	var params []string
-	for _, p := range fields[1:] {
-		if p != "proxy_protocol" {
-			params = append(params, p)
-		}
-	}
-	out := "listen " + addr
-	if len(params) > 0 {
-		out += " " + strings.Join(params, " ")
-	}
-	return out + ";"
 }
 
 // nginxTextRepl 是文本里的一处替换（start==end 是插入）。
@@ -901,26 +869,35 @@ func detectNginxStreamSupport(mainContent string) nginxStreamSupport {
 
 // ---- stream 配置渲染 ----
 
-func buildSelfStealStreamConf(st selfStealState, wrap bool, loadModules []string) string {
+// buildNginxStreamConf 渲染 443 SNI 分流配置。
+// 默认分流（withSelfSteal=false）map 只有 default → 原有 https 站点回环端口，
+// 所有 443 TLS 流量都带 PROXY protocol 进 nginx 回环后端；
+// withSelfSteal=true 时再加入无 SNI 与伪装站域名规则：routeReality=true
+// 时域名转 Reality 入站（经剥头中转），否则转伪装站站点本身。
+func buildNginxStreamConf(st selfStealState, withSelfSteal, routeReality, wrap bool, loadModules []string) string {
 	domainRe := regexp.QuoteMeta(st.Domain)
-	// 有剥头中转端口时 443 上游一律带 PROXY protocol（真实客户端 IP）；
-	// 没有（状态异常）就退回不带 PROXY 的老形态，先保证不把站点弄坏。
-	proxy := st.StripNginxPort > 0 && st.StripRealityPort > 0
 	noSNI := st.NginxPort
-	reality := st.RealityPort
-	if proxy {
+	if st.StripNginxPort > 0 {
 		noSNI = st.StripNginxPort
+	}
+	reality := st.RealityPort
+	if st.StripRealityPort > 0 {
 		reality = st.StripRealityPort
 	}
 	var b strings.Builder
-	b.WriteString("# fanout Reality 偷自己 SNI 分流（" + selfStealStreamMarker + "）：\n")
-	b.WriteString("# 443 上只看 SNI 不解密：偷自己域名转 Reality 入站，其他 SNI 转原有 https 站点，\n")
-	b.WriteString("# 无 SNI（按 IP 扫 443）转伪装站。\n")
-	if proxy {
-		b.WriteString("# 443 上游带 PROXY protocol 头，原有 https 站点靠它拿真实客户端 IP；\n")
-		b.WriteString("# Reality 与伪装站收不了这个头（Reality 直接做 TLS 握手、伪装站还要接\n")
-		b.WriteString("# Reality 自己的握手），经本机中转端口剥掉再转，两头零侵入。\n")
+	b.WriteString("# fanout nginx 443 SNI 分流（" + selfStealStreamMarker + "）：\n")
+	b.WriteString("# 443 上只看 SNI 不解密：默认转给回环上的原有 https 站点（127.0.0.1:" + strconv.Itoa(st.HTTPSPort) + "）。\n")
+	if withSelfSteal {
+		if routeReality {
+			b.WriteString("# 偷自己域名转 Reality 入站，无 SNI（按 IP 扫 443）转伪装站。\n")
+		} else {
+			b.WriteString("# 偷自己域名与无 SNI 转伪装站（当前没有 443 偷自己入站）。\n")
+		}
+	} else {
+		b.WriteString("# 当前没有开启伪装站/偷自己节点，所有 TLS 流量默认进原有 https 站点。\n")
 	}
+	b.WriteString("# 443 上游一律带 PROXY protocol 头，原有 https 站点靠它拿真实客户端 IP；\n")
+	b.WriteString("# Reality 与伪装站收不了这个头，各自经本机中转端口剥掉再转。\n")
 	if wrap {
 		for _, so := range loadModules {
 			fmt.Fprintf(&b, "load_module %s; # %s\n", so, selfStealStreamMarker)
@@ -932,33 +909,41 @@ func buildSelfStealStreamConf(st selfStealState, wrap bool, loadModules []string
 		indent = "    "
 	}
 	fmt.Fprintf(&b, "%smap $ssl_preread_server_name $fanout_selfsteal_backend {\n", indent)
-	// 无 SNI（按 IP 直连的扫描）转伪装站。map 里空串要写 ""：
-	// 正则 ~^$ 匹配不到空值，会落到 default 把原有 https 站点露出去。
-	fmt.Fprintf(&b, "%s    \"\" 127.0.0.1:%d;\n", indent, noSNI)
-	fmt.Fprintf(&b, "%s    ~*^%s\\.?$ 127.0.0.1:%d;\n", indent, domainRe, reality)
+	if withSelfSteal {
+		// 无 SNI（按 IP 直连的扫描）转伪装站。map 里空串要写 ""：
+		// 正则 ~^$ 匹配不到空值，会落到 default 把原有 https 站点露出去。
+		fmt.Fprintf(&b, "%s    \"\" 127.0.0.1:%d;\n", indent, noSNI)
+		domainTarget := noSNI
+		if routeReality && st.RealityPort > 0 {
+			domainTarget = reality
+		}
+		fmt.Fprintf(&b, "%s    ~*^%s\\.?$ 127.0.0.1:%d;\n", indent, domainRe, domainTarget)
+	}
 	fmt.Fprintf(&b, "%s    default 127.0.0.1:%d;\n", indent, st.HTTPSPort)
 	fmt.Fprintf(&b, "%s}\n", indent)
 	fmt.Fprintf(&b, "%sserver {\n", indent)
 	fmt.Fprintf(&b, "%s    listen 443;\n", indent)
 	fmt.Fprintf(&b, "%s    listen [::]:443;\n", indent)
 	fmt.Fprintf(&b, "%s    proxy_pass $fanout_selfsteal_backend;\n", indent)
-	if proxy {
-		fmt.Fprintf(&b, "%s    proxy_protocol on;\n", indent)
-	}
+	fmt.Fprintf(&b, "%s    proxy_protocol on;\n", indent)
 	fmt.Fprintf(&b, "%s    ssl_preread on;\n", indent)
 	fmt.Fprintf(&b, "%s    proxy_connect_timeout 5s;\n", indent)
 	fmt.Fprintf(&b, "%s    proxy_timeout 24h;\n", indent)
 	fmt.Fprintf(&b, "%s}\n", indent)
-	if proxy {
+	if withSelfSteal {
 		// 中转层只剥 PROXY 头：转发给入口的连接不带 PROXY，因此这里必须
 		// listen … proxy_protocol（只接带头的连接），proxy_pass 不带头。
-		for _, t := range []struct {
-			Port   int
-			Target int
-		}{{st.StripRealityPort, st.RealityPort}, {st.StripNginxPort, st.NginxPort}} {
+		var pairs [][2]int
+		if routeReality && st.RealityPort > 0 && st.StripRealityPort > 0 {
+			pairs = append(pairs, [2]int{st.StripRealityPort, st.RealityPort})
+		}
+		if st.NginxPort > 0 && st.StripNginxPort > 0 {
+			pairs = append(pairs, [2]int{st.StripNginxPort, st.NginxPort})
+		}
+		for _, t := range pairs {
 			fmt.Fprintf(&b, "%sserver {\n", indent)
-			fmt.Fprintf(&b, "%s    listen 127.0.0.1:%d proxy_protocol;\n", indent, t.Port)
-			fmt.Fprintf(&b, "%s    proxy_pass 127.0.0.1:%d;\n", indent, t.Target)
+			fmt.Fprintf(&b, "%s    listen 127.0.0.1:%d proxy_protocol;\n", indent, t[0])
+			fmt.Fprintf(&b, "%s    proxy_pass 127.0.0.1:%d;\n", indent, t[1])
 			fmt.Fprintf(&b, "%s    proxy_connect_timeout 5s;\n", indent)
 			fmt.Fprintf(&b, "%s    proxy_timeout 24h;\n", indent)
 			fmt.Fprintf(&b, "%s}\n", indent)
@@ -968,6 +953,13 @@ func buildSelfStealStreamConf(st selfStealState, wrap bool, loadModules []string
 		b.WriteString("}\n")
 	}
 	return b.String()
+}
+
+// buildSelfStealStreamConf 按状态渲染：开了伪装站就带伪装站规则，
+// 否则只有默认分流。
+func buildSelfStealStreamConf(st selfStealState, wrap bool, loadModules []string) string {
+	with := st.Enabled && st.Domain != "" && st.NginxPort > 0
+	return buildNginxStreamConf(st, with, with && st.RealityPort > 0, wrap, loadModules)
 }
 
 // stripSelfStealStreamMarkers 删掉主配置里我们加的 include / load_module 行。
@@ -1239,10 +1231,48 @@ func pickSelfStealBackendPort(preferred, existing int, reserved map[int]bool, re
 	return 0, fmt.Errorf("找不到空闲的本机端口")
 }
 
-// prepareSelfStealSNI 生成安装/更新分流的改动计划（不落盘，备份文件除外）。
-// st 的 RealityPort/HTTPSPort 会被填好；调用方把计划改动与伪装站配置
-// 一起走 applyNginxChanges，成功后再把 Backups 存进状态。
-func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
+// detectMovedHTTPSPort 从现有站点配置里认回已经挪到回环后端的分流端口
+// （127.0.0.1:<port> ssl … proxy_protocol，且所有站点同一个端口）。
+// 状态文件丢了但站点已被老版本分流挪过时用它续上，避免再挑新端口把站点晾着。
+func detectMovedHTTPSPort() int {
+	port := 0
+	for _, path := range nginxConfigCandidateFiles() {
+		blob, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		parsed, err := parseNginxConf(string(blob))
+		if err != nil {
+			continue
+		}
+		for _, l := range nginxHTTPListens(parsed) {
+			if l.hasParam("quic") || !l.hasParam("ssl") || !l.hasParam("proxy_protocol") {
+				continue
+			}
+			host, _, _ := parseNginxListenAddress(l.Address)
+			if host != "127.0.0.1" && host != "[::1]" {
+				continue
+			}
+			if l.Port <= 0 || l.Port == 443 {
+				continue
+			}
+			if port == 0 {
+				port = l.Port
+			} else if port != l.Port {
+				return 0
+			}
+		}
+	}
+	return port
+}
+
+// prepareNginxSNI 生成 SNI 分流安装/更新/切换的改动计划（不落盘，备份
+// 文件除外）。withSelfSteal 为真时 map 带伪装站无 SNI 与域名规则并预留
+// Reality/剥头中转端口；routeReality 为真时伪装站域名转 Reality 入站，
+// 否则转伪装站站点本身。st 的 RealityPort/HTTPSPort/剥头端口会被填好；
+// 调用方把计划改动与伪装站配置一起走 applyNginxChanges，成功后再把
+// Backups 存进状态。
+func prepareNginxSNI(st *selfStealState, withSelfSteal, routeReality bool) (*selfStealSNIPlan, error) {
 	mainPath := canonicalNginxPath(nginxMainConfFile())
 	mainBlob, err := os.ReadFile(mainPath)
 	if err != nil {
@@ -1277,40 +1307,53 @@ func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
 	for p := range nginxConfigListenPorts() {
 		reserved[p] = true
 	}
-	routed := selfStealRoutedNode(*st)
-	realityExisting := st.RealityPort
-	if routed != nil {
-		realityExisting = routed.Port
+	if withSelfSteal && routeReality {
+		routed := selfStealRoutedNode(*st)
+		realityExisting := st.RealityPort
+		if routed != nil {
+			realityExisting = routed.Port
+		}
+		delete(reserved, realityExisting)
+		rp, err := pickSelfStealBackendPort(selfStealRealityPort, realityExisting, reserved, routed != nil)
+		if err != nil {
+			return nil, err
+		}
+		st.RealityPort = rp
+		reserved[rp] = true
 	}
-	// 已有端口若正是配置里挪好的回环 listen / 已路由入站，占用是自己的。
+	if st.HTTPSPort == 0 {
+		if moved := detectMovedHTTPSPort(); moved > 0 {
+			st.HTTPSPort = moved
+		}
+	}
+	// 已有端口若正是配置里挪好的回环 listen，占用是自己的。
 	httpsReuse := st.HTTPSPort > 0 && reserved[st.HTTPSPort]
 	delete(reserved, st.HTTPSPort)
-	delete(reserved, realityExisting)
-	rp, err := pickSelfStealBackendPort(selfStealRealityPort, realityExisting, reserved, routed != nil)
-	if err != nil {
-		return nil, err
-	}
-	st.RealityPort = rp
-	reserved[rp] = true
 	hp, err := pickSelfStealBackendPort(selfStealHTTPSPort, st.HTTPSPort, reserved, httpsReuse)
 	if err != nil {
 		return nil, err
 	}
 	st.HTTPSPort = hp
-	// 剥 PROXY 头的中转端口：更新时优先沿用（此时 nginx 正听着它们，
-	// 端口“被占”是我们自己）。
-	stripReuse := st.StreamInstalled
-	sn, err := pickSelfStealBackendPort(0, st.StripNginxPort, reserved, stripReuse)
-	if err != nil {
-		return nil, err
+	reserved[hp] = true
+	if withSelfSteal {
+		// 剥 PROXY 头的中转端口：更新时优先沿用（此时 nginx 正听着它们，
+		// 端口“被占”是我们自己）。
+		stripReuse := st.StreamInstalled
+		sn, err := pickSelfStealBackendPort(0, st.StripNginxPort, reserved, stripReuse)
+		if err != nil {
+			return nil, err
+		}
+		reserved[sn] = true
+		st.StripNginxPort = sn
+		if routeReality && st.RealityPort > 0 {
+			sr, err := pickSelfStealBackendPort(0, st.StripRealityPort, reserved, stripReuse)
+			if err != nil {
+				return nil, err
+			}
+			reserved[sr] = true
+			st.StripRealityPort = sr
+		}
 	}
-	reserved[sn] = true
-	sr, err := pickSelfStealBackendPort(0, st.StripRealityPort, reserved, stripReuse)
-	if err != nil {
-		return nil, err
-	}
-	reserved[sr] = true
-	st.StripNginxPort, st.StripRealityPort = sn, sr
 
 	rewrites, err := scanNginx443Sites(st.HTTPSPort)
 	if err != nil {
@@ -1390,11 +1433,16 @@ func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
 			return nil, err
 		}
 	}
-	plan.Changes = append(plan.Changes, nginxFileChange{
-		Path: nginxStreamConfFile(),
-		Data: []byte(buildSelfStealStreamConf(*st, wrap, support.LoadModules)),
-		Mode: 0644,
-	})
+	streamPath := nginxStreamConfFile()
+	streamConf := buildNginxStreamConf(*st, withSelfSteal, routeReality, wrap, support.LoadModules)
+	oldStream, readErr := os.ReadFile(streamPath)
+	if readErr != nil || string(oldStream) != streamConf {
+		plan.Changes = append(plan.Changes, nginxFileChange{
+			Path: streamPath,
+			Data: []byte(streamConf),
+			Mode: 0644,
+		})
+	}
 	for _, b := range backupsByPath {
 		plan.Backups = append(plan.Backups, *b)
 	}
@@ -1402,116 +1450,138 @@ func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
 	return plan, nil
 }
 
-// prepareSelfStealSNIRemove 生成撤掉分流、恢复原站点的改动计划。
-func prepareSelfStealSNIRemove(st *selfStealState) (*selfStealSNIPlan, error) {
-	if st.HTTPSPort == 0 || st.RealityPort == 0 {
-		parseSelfStealStreamPorts(st)
-	}
-	plan := &selfStealSNIPlan{}
-	backupsByPath := map[string]selfStealNginxBackup{}
-	for _, b := range st.SNIBackups {
-		backupsByPath[b.Path] = b
-	}
-
-	restoreContent := func(path string, current []byte) []byte {
-		if b, ok := backupsByPath[path]; ok && sha256Hex(current) == b.RewrittenSHA256 {
-			if blob, err := os.ReadFile(b.Backup); err == nil {
-				return blob
-			}
-		}
-		// 文件在分流期间被改过：只把挪走的 listen 逆回去，保留其他改动。
-		parsed, err := parseNginxConf(string(current))
-		if err != nil || st.HTTPSPort <= 0 {
-			return current
-		}
-		type repl struct {
-			start, end int
-			text       string
-		}
-		var repls []repl
-		origIdx := 0
-		var origListens []string
-		if b, ok := backupsByPath[path]; ok {
-			origListens = b.OriginalListens
-		}
-		for _, l := range nginxHTTPListens(parsed) {
-			if l.Port != st.HTTPSPort || l.hasParam("quic") || !l.hasParam("ssl") {
-				continue
-			}
-			host, _, _ := parseNginxListenAddress(l.Address)
-			if host != "127.0.0.1" && host != "[::1]" {
-				continue
-			}
-			if origIdx < len(origListens) {
-				if t := selfStealListen443Text(origListens[origIdx]); t != "" {
-					repls = append(repls, repl{l.Directive.Start, l.Directive.End, t})
-					origIdx++
-					continue
-				}
-				origIdx++
-			}
-			newAddr := "443"
-			if host == "[::1]" {
-				newAddr = "[::]:443"
-			}
-			// 平移回 443 时不能带着 proxy_protocol（那是回环后端才用的）。
-			var params []string
-			for _, p := range l.Params {
-				if p != "proxy_protocol" {
-					params = append(params, p)
-				}
-			}
-			text := "listen " + newAddr
-			if len(params) > 0 {
-				text += " " + strings.Join(params, " ")
-			}
-			repls = append(repls, repl{l.Directive.Start, l.Directive.End, text + ";"})
-		}
-		out := current
-		for i := len(repls) - 1; i >= 0; i-- {
-			r := repls[i]
-			next := make([]byte, 0, len(out)-(r.end-r.start)+len(r.text))
-			next = append(next, out[:r.start]...)
-			next = append(next, r.text...)
-			next = append(next, out[r.end:]...)
-			out = next
-		}
-		return out
-	}
-
-	for _, path := range nginxConfigCandidateFiles() {
-		blob, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		restored := restoreContent(path, blob)
-		// 不管走哪条路都把注入的规则行（带分流标记）清掉：
-		// real_ip / port_in_redirect 都是分流期间临时加的。
-		restored = []byte(stripSelfStealStreamMarkers(string(restored)))
-		if string(restored) != string(blob) {
-			mode := os.FileMode(0644)
-			if fi, err := os.Stat(path); err == nil {
-				mode = fi.Mode().Perm()
-			}
-			plan.Changes = append(plan.Changes, nginxFileChange{
-				Path: path, Data: restored, Mode: mode,
-			})
-		}
-	}
-	// 备份清单里有、但现在扫不到的文件（被删/挪走）不动它。
-	if pathExists(nginxStreamConfFile()) {
-		plan.Changes = append(plan.Changes, nginxFileChange{
-			Path: nginxStreamConfFile(), Remove: true,
-		})
-	}
-	return plan, nil
+// prepareSelfStealSNI 是开启/更新偷自己伪装站时的分流计划：map 带伪装站
+// 规则，伪装站域名转 Reality 入站（建节点前预留好 RealityPort）。
+func prepareSelfStealSNI(st *selfStealState) (*selfStealSNIPlan, error) {
+	return prepareNginxSNI(st, true, true)
 }
 
-// clearSelfStealSNIBackups 分流成功撤掉后删备份文件。
-func clearSelfStealSNIBackups(backups []selfStealNginxBackup) {
-	for _, b := range backups {
-		if b.Backup != "" {
-			_ = os.Remove(b.Backup)
+// adoptSelfStealStreamState 状态丢了/老版本状态但分流或伪装站配置还在
+// 盘上时认回来，避免默认分流把伪装站规则冲掉。
+func adoptSelfStealStreamState(st *selfStealState) {
+	if !st.Enabled {
+		if domain, port := parseSelfStealSiteConf(); domain != "" {
+			st.Enabled = true
+			st.Domain = domain
+			if port > 0 {
+				st.NginxPort = port
+			}
 		}
 	}
+	if !st.StreamInstalled && selfStealStreamPresent() {
+		st.StreamInstalled = true
+		if st.Enabled && st.Domain != "" {
+			st.Mode = selfStealModeSNI
+		}
+		parseSelfStealStreamPorts(st)
+	}
+	if st.StreamInstalled && st.HTTPSPort == 0 {
+		parseSelfStealStreamPorts(st)
+	}
+}
+
+// parseSelfStealSiteConf 从盘上的 fanout-selfsteal.conf 读回域名与回环端口
+// （状态文件丢了时恢复启用状态用）。文件不存在或解析不到返回空。
+func parseSelfStealSiteConf() (string, int) {
+	lp := panelPaths()
+	blob, err := os.ReadFile(filepath.Join(lp.NginxConfDir, selfStealNginxConf))
+	if err != nil {
+		return "", 0
+	}
+	text := string(blob)
+	domain := ""
+	if m := regexp.MustCompile(`(?m)^\s*server_name\s+([^;\s]+)[^;]*;`).FindStringSubmatch(text); m != nil {
+		domain = strings.TrimSpace(m[1])
+	}
+	if domain == "_" {
+		domain = ""
+	}
+	port := 0
+	if m := regexp.MustCompile(`listen\s+127\.0\.0\.1:(\d+)\s+ssl`).FindStringSubmatch(text); m != nil {
+		port, _ = strconv.Atoi(m[1])
+	}
+	return domain, port
+}
+
+// selfSteal443BusyForDefault 443 是否被别的程序或直连偷自己节点占着；
+// 默认 SNI 分流不能硬抢 443。
+func selfSteal443BusyForDefault() error {
+	for _, n := range scanSelfStealNodes() {
+		if n.Port == 443 && n.Listen != "127.0.0.1" && n.Listen != "::1" {
+			return fmt.Errorf("443 正被直连偷自己节点 %s 占用，暂不开启默认 SNI 分流", n.File)
+		}
+	}
+	procs := ss443Processes()
+	for p := range procs {
+		if p != "" && p != "nginx" {
+			return fmt.Errorf("443 已被 %s 占用，暂不开启默认 SNI 分流", p)
+		}
+	}
+	if len(procs) == 0 && portInUse(443, "tcp") {
+		return fmt.Errorf("443 已被其他程序占用，暂不开启默认 SNI 分流")
+	}
+	return nil
+}
+
+// ensureDefaultNginxSNI 只要本机装了 nginx 就默认开启 443 SNI 分流：
+// 原有监听 443 的 https 站点统一挪到回环 127.0.0.1:<HTTPSPort>（带
+// proxy_protocol），stream 在 443 按 SNI 分流，默认转给原有站点。
+// 没有开启伪装站/没有偷自己 443 节点时 map 只有 default 一条；以后开
+// 伪装站或建 Reality 节点时再把伪装站规则加进同一个 map，各站点无需再动。
+// 失败返回原因（自动触发的调用方按场景忽略并保留现状），不动任何文件。
+func ensureDefaultNginxSNI() error {
+	if !nginxInstalled() {
+		return nil
+	}
+	selfStealMu.Lock()
+	defer selfStealMu.Unlock()
+	return ensureDefaultNginxSNILocked()
+}
+
+func ensureDefaultNginxSNILocked() error {
+	orig := loadSelfStealState()
+	st := orig
+	adoptSelfStealStreamState(&st)
+	if !st.StreamInstalled {
+		if err := selfSteal443BusyForDefault(); err != nil {
+			return err
+		}
+	}
+	withSelfSteal := st.Enabled && st.Domain != "" && st.NginxPort > 0
+	routeReality := withSelfSteal && selfStealRoutedNode(st) != nil
+	plan, err := prepareNginxSNI(&st, withSelfSteal, routeReality)
+	if err != nil {
+		return err
+	}
+	if len(plan.Changes) > 0 {
+		tx, err := applyNginxChanges(plan.Changes)
+		if err != nil {
+			return err
+		}
+		st.StreamInstalled = true
+		if withSelfSteal {
+			st.Mode = selfStealModeSNI
+		} else if !st.Enabled {
+			st.Mode = ""
+		}
+		st.SNIBackups = plan.Backups
+		if err := saveSelfStealState(st); err != nil {
+			_ = tx.rollback()
+			return err
+		}
+		return nil
+	}
+	st.StreamInstalled = true
+	if withSelfSteal {
+		st.Mode = selfStealModeSNI
+	} else if !st.Enabled {
+		st.Mode = ""
+	}
+	st.SNIBackups = plan.Backups
+	if !reflect.DeepEqual(orig, st) {
+		if err := saveSelfStealState(st); err != nil {
+			return err
+		}
+	}
+	return nil
 }

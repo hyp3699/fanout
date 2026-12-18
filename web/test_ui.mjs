@@ -4556,9 +4556,11 @@ async function run(name, want, fn){
   // SNI 说明文案已精简为标签（后端端口/透传细节不再展示），断言同步现状。
   assert(sniHTML.includes('SNI 分流') && !sniHTML.includes('127.0.0.1:18444'),
     'SNI 分流只标标签，不展示后端端口说明');
-  // 关闭伪装站要提示 SNI 节点会断连（v1.7.45）。
+  // 关闭伪装站要提示 SNI 节点会断连（v1.7.45），并说明默认 SNI 分流保留。
   assert(adminJs.includes('SNI 分流的偷自己节点（对外 443）会断连'),
     '关闭伪装站确认框提示 SNI 节点会断连');
+  assert(adminJs.includes('443 SNI 分流和原有站点保留不动'),
+    '关闭伪装站确认框说明 443 分流保留');
   ctx.renderSelfSteal({enabled: false, domain: '', service: '', nginx_port: 8443,
     cert_domains: [], services: [
       {id: 'speedtest', label: '测速站', installed: true, active: false},

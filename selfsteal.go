@@ -281,12 +281,8 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 	selfStealMu.Lock()
 	defer selfStealMu.Unlock()
 	st := loadSelfStealState()
-	if !st.StreamInstalled && selfStealStreamPresent() {
-		// 状态丢了但分流配置还在盘上：认回来，免得重复装/漏恢复。
-		st.StreamInstalled = true
-		st.Mode = selfStealModeSNI
-		parseSelfStealStreamPorts(&st)
-	}
+	// 状态丢了但分流配置还在盘上：认回来，免得重复装/漏恢复。
+	adoptSelfStealStreamState(&st)
 	// nginx 回环端口：关掉再开也优先沿用上次记下的端口，别让老节点/分流
 	// 对不上；8443 被别的占了就避让。
 	if !st.Enabled {
@@ -298,8 +294,9 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 		if err != nil {
 			return st, err
 		}
-		// 分流已在盘上时伪装站端口不能换，stream 的无 SNI 路由指着它。
-		if !st.StreamInstalled {
+		// 分流已在盘上且还有偷自己节点时端口不能换（节点握手 / stream
+		// 无 SNI 路由指着它）；默认分流刚开启、还没有任何偷自己节点时可自由选。
+		if !st.StreamInstalled || len(scanSelfStealNodes()) == 0 {
 			st.NginxPort = p
 		}
 	}
@@ -307,10 +304,9 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 		selfStealRoutedNode(st) != nil {
 		return st, fmt.Errorf("SNI 分流正指向 %s 的偷自己节点，换域名会把路由改掉；请先删掉那个节点再换域名", st.Domain)
 	}
-	// 直连模式同理：节点的 SNI 就是旧域名、握手指向这个伪装站，
-	// 换域名后证书/域名对不上，节点直接断连。
-	if !st.StreamInstalled && st.Enabled && st.Domain != "" && domain != st.Domain &&
-		len(scanSelfStealNodes()) > 0 {
+	// 其余偷自己节点（直连模式或非 443 节点）同理：节点 SNI 就是旧域名、
+	// 握手指向这个伪装站，换域名后证书/域名对不上，节点直接断连。
+	if st.Enabled && st.Domain != "" && domain != st.Domain && len(scanSelfStealNodes()) > 0 {
 		return st, fmt.Errorf("偷自己节点还在用 %s（SNI 与伪装站证书都是它），换域名会让节点断连；请先删掉这些节点或把它们切回普通 Reality 再换", st.Domain)
 	}
 	st.Domain = domain
@@ -453,8 +449,8 @@ func enableSelfStealForPort(domain, service string, desiredPort int) (selfStealS
 }
 
 // rollbackSelfStealCreate 建偷自己节点失败时把伪装站恢复到建节点前：
-// 原来没开就关掉（删站点/撤分流/停服务，网盘文件保留）；原来开着但被
-// 这次建节点切了域名/服务就切回去；原来开着且没变只撤这次新装的分流。
+// 原来没开就关掉（删站点/停服务，网盘文件保留；默认 SNI 分流保留）；
+// 原来开着但被这次建节点切了域名/服务就切回去。
 func rollbackSelfStealCreate(prior selfStealState) {
 	if !prior.Enabled {
 		_, _ = disableSelfSteal()
@@ -473,31 +469,33 @@ func rollbackSelfStealCreate(prior selfStealState) {
 	}
 }
 
-// disableSelfSteal 关伪装站：删 nginx 站点、停三服务；装了 SNI 分流的
-// 一并撤掉并恢复原有 443 站点。网盘文件与状态保留，重新开启直接恢复。
-// 注意：已建的偷自己 Reality 入站关站后伪装失效——界面上要提醒。
+// disableSelfSteal 关伪装站：删 fanout-selfsteal.conf、停三服务。
+// 443 SNI 分流保留继续运行（站点不再改回 listen 443），只把 stream map
+// 恢复成纯默认分流（default → 原有 https 站点回环端口）。网盘文件与状态
+// 保留，重新开启直接恢复。注意：已建的偷自己 Reality 入站关站后伪装
+// 失效——界面上要提醒。
 func disableSelfSteal() (selfStealState, error) {
 	selfStealMu.Lock()
 	defer selfStealMu.Unlock()
 	st := loadSelfStealState()
-	if !st.StreamInstalled && selfStealStreamPresent() {
-		st.StreamInstalled = true
-		st.Mode = selfStealModeSNI
-		parseSelfStealStreamPorts(&st)
-	}
+	adoptSelfStealStreamState(&st)
 	lp := panelPaths()
 	changes := []nginxFileChange{{
 		Path:   filepath.Join(lp.NginxConfDir, selfStealNginxConf),
 		Remove: true,
 	}}
-	var removePlan *selfStealSNIPlan
+	var plan *selfStealSNIPlan
 	if st.StreamInstalled {
-		plan, err := prepareSelfStealSNIRemove(&st)
+		// 保留 SNI 分流：只撤掉 map 里的伪装站/Reality 规则，恢复纯默认分流。
+		switchOff := st
+		switchOff.Enabled = false
+		p, err := prepareNginxSNI(&switchOff, false, false)
 		if err != nil {
 			return st, err
 		}
-		removePlan = plan
-		changes = append(changes, plan.Changes...)
+		plan = p
+		st.HTTPSPort = switchOff.HTTPSPort
+		changes = append(changes, p.Changes...)
 	}
 	tx, err := applyNginxChanges(changes)
 	if err != nil {
@@ -510,17 +508,15 @@ func disableSelfSteal() (selfStealState, error) {
 	if st.CR.Installed {
 		_ = selfStealUnitAction(selfStealCRUnit, "stop")
 	}
-	backups := st.SNIBackups
 	st.Enabled = false
 	st.Mode = ""
-	st.StreamInstalled = false
-	st.SNIBackups = nil
+	if plan != nil {
+		st.StreamInstalled = true
+		st.SNIBackups = plan.Backups
+	}
 	if err := saveSelfStealState(st); err != nil {
 		_ = tx.rollback()
 		return st, err
-	}
-	if removePlan != nil {
-		clearSelfStealSNIBackups(backups)
 	}
 	return st, nil
 }
@@ -641,41 +637,42 @@ func updateSelfSteal() (string, error) {
 	return strings.Join(parts, "；"), nil
 }
 
-// removeSelfStealStreamIfNoNodes 被 SNI 路由的 443 节点没了就撤分流、
-// 恢复原 443 站点（伪装站本身保持开启，直连的非 443 偷自己节点照旧用；
-// 之后建节点再按占用情况决定）。分流还指着活节点时什么都不做。
+// removeSelfStealStreamIfNoNodes 被 SNI 路由的 443 节点没了以后刷新分流：
+// 分流继续保留（不再撤回、站点不改回 443）。伪装站本身保持开启时，把
+// 伪装站域名与无 SNI 规则转给伪装站站点本身；没开伪装站就恢复纯默认分流。
 func removeSelfStealStreamIfNoNodes() error {
 	selfStealMu.Lock()
 	defer selfStealMu.Unlock()
 	st := loadSelfStealState()
-	if !st.StreamInstalled && selfStealStreamPresent() {
-		st.StreamInstalled = true
-		st.Mode = selfStealModeSNI
-		parseSelfStealStreamPorts(&st)
-	}
+	adoptSelfStealStreamState(&st)
 	if !st.StreamInstalled {
 		return nil
 	}
 	if selfStealRoutedNode(st) != nil {
 		return nil
 	}
-	plan, err := prepareSelfStealSNIRemove(&st)
+	withSelfSteal := st.Enabled && st.Domain != "" && st.NginxPort > 0
+	plan, err := prepareNginxSNI(&st, withSelfSteal, false)
 	if err != nil {
 		return err
 	}
+	if len(plan.Changes) == 0 {
+		return nil
+	}
 	tx, err := applyNginxChanges(plan.Changes)
 	if err != nil {
-		return fmt.Errorf("撤 SNI 分流失败（nginx 配置已回滚）: %w", err)
+		return fmt.Errorf("刷新 SNI 分流失败（nginx 配置已回滚）: %w", err)
 	}
-	backups := st.SNIBackups
-	st.StreamInstalled = false
-	st.Mode = ""
-	st.SNIBackups = nil
+	if withSelfSteal {
+		st.Mode = selfStealModeSNI
+	} else {
+		st.Mode = ""
+	}
+	st.SNIBackups = plan.Backups
 	if err := saveSelfStealState(st); err != nil {
 		_ = tx.rollback()
 		return err
 	}
-	clearSelfStealSNIBackups(backups)
 	return nil
 }
 
@@ -796,9 +793,9 @@ func checkSelfStealDNS(domain string) error {
 }
 
 // selfStealCleanupIfNoNodes 偷自己节点删除或切回普通 Reality 后调用。
-// 一个偷自己节点都没了：整个伪装站关掉（撤分流、删站点、停服务）。
-// 还有非 443 的偷自己节点，但被 SNI 路由的那个已经没了：只撤分流，
-// 不留指着空后端的死路由（伪装站是那些节点握手的落点，得留着）。
+// 一个偷自己节点都没了：整个伪装站关掉（删站点、停服务，分流保留为
+// 纯默认 map）。还有非 443 的偷自己节点、但被 SNI 路由的那个已经没了：
+// 刷新 map，把它转回伪装站站点（不留指着空后端的死路由）。
 func selfStealCleanupIfNoNodes() error {
 	if len(scanSelfStealNodes()) > 0 {
 		return removeSelfStealStreamIfNoNodes()

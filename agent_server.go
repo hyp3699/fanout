@@ -662,6 +662,11 @@ func agentStandalone(workDir string, o agentRunOpts) (http.Handler, func(), erro
 	registerCoreRoutes(mux, mgr)
 	registerUpdateRoutes(mux)
 	go func() {
+		if nginxInstalled() {
+			if err := ensureDefaultNginxSNI(); err != nil {
+				log.Printf("默认 SNI 443 分流未就绪: %v", err)
+			}
+		}
 		if nginxInstalled() && ensureSubIncludes() {
 			if err := nginxApply(); err != nil {
 				log.Printf("订阅 include 生效失败: %v", err)

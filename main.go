@@ -170,6 +170,13 @@ func main() {
 	// Manager 的 Nodes/Tunnels 都带锁，restoreState 里读节点列表也走锁，
 	// 所以网页在恢复期间照常能开、能列出已恢复的出口。
 	go func() {
+		// 只要本机装了 nginx 就默认开启 443 SNI 分流（站点挪回环后端，stream
+		// 在 443 按 SNI 分流）；失败只记日志，不挡后面的启动流程。
+		if nginxInstalled() {
+			if err := ensureDefaultNginxSNI(); err != nil {
+				log.Printf("默认 SNI 443 分流未就绪: %v", err)
+			}
+		}
 		// 订阅域名和面板/别的站点同域同端口时，补上订阅片段的 include（否则订阅 404）
 		if nginxInstalled() && ensureSubIncludes() {
 			if err := nginxApply(); err != nil {

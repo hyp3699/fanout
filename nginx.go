@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -276,6 +277,11 @@ func saveNginxSite(name, content string, userSite bool) error {
 	if strings.TrimSpace(content) == "" {
 		return fmt.Errorf("内容不能为空")
 	}
+	// 只要装了 nginx 就默认开启 443 SNI 分流；自动触发失败（比如缺 stream
+	// 模块又装不上）不挡保存，按原样写入即可。
+	if err := ensureDefaultNginxSNI(); err != nil {
+		log.Printf("默认 SNI 443 分流未就绪: %v", err)
+	}
 	// SNI 分流期间 443 是 nginx stream 的：手写站点的 443 listen 同样
 	// 挪到回环后端端口并带 proxy_protocol，否则 nginx -t 会直接报 443
 	// 被占用，站点存不下去。
@@ -372,6 +378,11 @@ type proxySpec struct {
 
 // buildProxyConf 生成一个反向代理 server 块。
 func buildProxyConf(spec proxySpec) (string, error) {
+	// 新建反代站点前也确保默认 SNI 443 分流就绪（443 是 stream 的，
+	// 反代站点的 443 得写回环后端端口并带 proxy_protocol）。
+	if err := ensureDefaultNginxSNI(); err != nil {
+		log.Printf("默认 SNI 443 分流未就绪: %v", err)
+	}
 	domain := strings.TrimSpace(spec.Domain)
 	isIP := net.ParseIP(domain) != nil
 	if !isIP && !validDomain(strings.TrimPrefix(domain, "*.")) {

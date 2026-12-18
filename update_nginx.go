@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -555,6 +556,11 @@ func applyNginxUpdateInner(j *updateJob) error {
 	// 只比上游版本（nginx -v 没有发行后缀，见 nginxVersionLess）。
 	if nginxVersionLess(newVer, latest) {
 		return fmt.Errorf("升级后版本仍是 %s，不是目标 %s", newVer, latest)
+	}
+	// 安装/升级完 nginx 后确保默认 443 SNI 分流就绪（缺 stream 模块
+	// 会被自动装上；失败只记日志，升级本身已经成功）。
+	if err := ensureDefaultNginxSNI(); err != nil {
+		log.Printf("nginx 更新后默认 SNI 443 分流未就绪: %v", err)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -176,6 +177,12 @@ func handleNginxService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := nginxService(body.Action)
+	if err == nil && body.Action != "stop" && body.Action != "disable" {
+		// 启动/重载/重启 nginx 后确保默认 443 SNI 分流就绪。
+		if e := ensureDefaultNginxSNI(); e != nil {
+			log.Printf("nginx 服务 %s 后默认 SNI 443 分流未就绪: %v", body.Action, e)
+		}
+	}
 	recordOp("nginx 服务", body.Action, err)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))

@@ -42,7 +42,7 @@ func sniLoopbackNodeJSON(port int, domain string) string {
 // stream 配置：443 上游带 PROXY protocol 头，Reality 与伪装站各走一个
 // 剥头中转端口（它们收不了 PROXY 头）。
 func TestV1745StreamProxyBridge(t *testing.T) {
-	st := selfStealState{Domain: "drive.example.com", NginxPort: 8443,
+	st := selfStealState{Enabled: true, Domain: "drive.example.com", NginxPort: 8443,
 		RealityPort: 18443, HTTPSPort: 18444, StripNginxPort: 18448, StripRealityPort: 18449}
 	conf := buildSelfStealStreamConf(st, true, nil)
 	for _, want := range []string{
@@ -59,11 +59,22 @@ func TestV1745StreamProxyBridge(t *testing.T) {
 			t.Fatalf("stream 配置缺 %q：\n%s", want, conf)
 		}
 	}
-	// 没有中转端口（状态异常）时退回不带 PROXY 的老形态，别把 Reality 弄挂。
-	plain := buildSelfStealStreamConf(selfStealState{Domain: "d.example.com",
+	// 默认分流始终带 PROXY protocol（原有 https 站点 listen 了 proxy_protocol）；
+	// 没有剥头中转端口时伪装站域名直接指 Reality 端口、不写中转 server。
+	plain := buildSelfStealStreamConf(selfStealState{Enabled: true, Domain: "d.example.com",
 		NginxPort: 8443, RealityPort: 18443, HTTPSPort: 18444}, true, nil)
-	if strings.Contains(plain, "proxy_protocol") {
-		t.Fatalf("没有中转端口时不能带 proxy_protocol：\n%s", plain)
+	if !strings.Contains(plain, "proxy_protocol on;") ||
+		!strings.Contains(plain, `~*^d\.example\.com\.?$ 127.0.0.1:18443;`) {
+		t.Fatalf("无中转端口时应直接指后端且仍带 PROXY protocol：\n%s", plain)
+	}
+	if strings.Contains(plain, "listen 127.0.0.1:18448") {
+		t.Fatalf("无中转端口时不应写中转 server：\n%s", plain)
+	}
+	// 默认分流（没有伪装站）map 只有 default，不带任何伪装站规则。
+	def := buildNginxStreamConf(selfStealState{HTTPSPort: 18444}, false, false, true, nil)
+	if !strings.Contains(def, "default 127.0.0.1:18444;") || strings.Contains(def, `""`) ||
+		strings.Contains(def, "~*^") || strings.Contains(def, "listen 127.0.0.1:") {
+		t.Fatalf("默认分流映射不对：\n%s", def)
 	}
 
 	// 端口读回：中转端口也要认回来（状态丢了靠它撤分流）。
@@ -115,16 +126,30 @@ func TestV1745EnableSNIPassesRealIP(t *testing.T) {
 		t.Fatalf("伪装站不能要求 PROXY 头（Reality 握手是直连）：\n%s", conf)
 	}
 
+	beforeDisable := map[string]string{
+		"fanout-panel.conf": readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf")),
+		"singbox_sub.conf":  readFileString(t, lp.NginxSubConf),
+	}
 	if _, err := disableSelfSteal(); err != nil {
 		t.Fatalf("关偷自己失败: %v", err)
 	}
-	for name, want := range map[string]string{
-		"fanout-panel.conf": selfStealPanelSite,
-		"singbox_sub.conf":  selfStealSubSite,
-	} {
+	// 关伪装站不再撤分流：站点继续留在回环后端，map 恢复纯默认分流。
+	for name, want := range beforeDisable {
 		if got := readFileString(t, filepath.Join(lp.NginxConfDir, name)); got != want {
-			t.Fatalf("%s 应原样恢复：\n%s", name, got)
+			t.Fatalf("%s 关伪装站后应保留分流配置不变：\n%s", name, got)
 		}
+	}
+	st2 := loadSelfStealState()
+	if st2.Enabled || !st2.StreamInstalled || st2.Mode != "" {
+		t.Fatalf("关伪装站后应保留分流: %+v", st2)
+	}
+	if pathExists(filepath.Join(lp.NginxConfDir, selfStealNginxConf)) {
+		t.Fatal("伪装站 nginx 配置应删掉")
+	}
+	stream = readFileString(t, lp.NginxStreamConf)
+	if !strings.Contains(stream, "default 127.0.0.1:"+itoa(st2.HTTPSPort)+";") ||
+		strings.Contains(stream, "drive") || strings.Contains(stream, `""`) {
+		t.Fatalf("stream map 应恢复纯默认分流：\n%s", stream)
 	}
 }
 
@@ -242,17 +267,25 @@ func TestV1745PruneStreamKeepsSiteWithOtherNodes(t *testing.T) {
 		t.Fatalf("删 443 节点失败: %v", err)
 	}
 	st := loadSelfStealState()
-	if st.StreamInstalled || st.Mode != "" {
-		t.Fatalf("分流应撤掉（不留死路由）: %+v", st)
+	// 分流保留；被路由的 443 节点没了，map 里伪装站域名不再指死掉的 Reality 端口。
+	if !st.StreamInstalled || !st.Enabled {
+		t.Fatalf("分流应保留、伪装站仍开着（还有非 443 节点）: %+v", st)
 	}
-	if !st.Enabled {
-		t.Fatal("还有非 443 偷自己节点，伪装站不能关")
+	if !pathExists(lp.NginxStreamConf) {
+		t.Fatal("stream 文件应保留")
 	}
-	if pathExists(lp.NginxStreamConf) {
-		t.Fatal("stream 文件应删掉")
+	stream := readFileString(t, lp.NginxStreamConf)
+	if strings.Contains(stream, "127.0.0.1:"+itoa(st.RealityPort)+";") {
+		t.Fatalf("map 不应再指向已删的 Reality 端口 %d：\n%s", st.RealityPort, stream)
 	}
-	if got := readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf")); got != selfStealPanelSite {
-		t.Fatalf("面板站应恢复 443：\n%s", got)
+	if !strings.Contains(stream, "default 127.0.0.1:"+itoa(st.HTTPSPort)+";") ||
+		!strings.Contains(stream, "\"\" 127.0.0.1:"+itoa(st.StripNginxPort)+";") {
+		t.Fatalf("map 应保留伪装站规则并默认转回环站点：\n%s", stream)
+	}
+	panel := readFileString(t, filepath.Join(lp.NginxConfDir, "fanout-panel.conf"))
+	if !strings.Contains(panel, "listen 127.0.0.1:"+itoa(st.HTTPSPort)+" ssl http2 proxy_protocol;") ||
+		strings.Contains(panel, "listen 443 ssl") {
+		t.Fatalf("面板站应继续留在回环后端：\n%s", panel)
 	}
 	if !pathExists(filepath.Join(lp.ConfDir, nOther.File)) {
 		t.Fatal("非 443 偷自己节点应保留")
@@ -450,7 +483,7 @@ func TestV1745UpgradeOldSNIAddsProxyProtocol(t *testing.T) {
 	if strings.Contains(got, "listen 443") {
 		t.Fatalf("升级不该把站点挪回 443：\n%s", got)
 	}
-	// 分流期间文件被改过：撤分流走兜底，也要还原成对外 443。
+	// 分流期间文件被改过：关伪装站仍保留分流（不还原成 443），用户改动也留着。
 	if err := os.WriteFile(panelPath, []byte(got+"\n# user tweak\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -458,10 +491,15 @@ func TestV1745UpgradeOldSNIAddsProxyProtocol(t *testing.T) {
 		t.Fatalf("关偷自己失败: %v", err)
 	}
 	back := readFileString(t, panelPath)
-	if !strings.Contains(back, "listen 443 ssl http2;") ||
-		!strings.Contains(back, "listen [::]:443 ssl http2;") ||
-		strings.Contains(back, "proxy_protocol") || strings.Contains(back, "18444") ||
-		!strings.Contains(back, "# user tweak") {
-		t.Fatalf("兜底还原应回到对外 443：\n%s", back)
+	if !strings.Contains(back, "listen 127.0.0.1:18444 ssl http2 proxy_protocol;") ||
+		!strings.Contains(back, "real_ip_header proxy_protocol;") ||
+		!strings.Contains(back, "port_in_redirect off;") ||
+		strings.Contains(back, "listen 443 ssl") || !strings.Contains(back, "# user tweak") {
+		t.Fatalf("关伪装站后站点应继续留在回环后端：\n%s", back)
+	}
+	stream := readFileString(t, lp.NginxStreamConf)
+	if strings.Contains(stream, "drive") || strings.Contains(stream, `""`) ||
+		!strings.Contains(stream, "default 127.0.0.1:18444;") {
+		t.Fatalf("关伪装站后 stream 应恢复纯默认分流：\n%s", stream)
 	}
 }

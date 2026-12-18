@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -145,6 +146,11 @@ func writeSubSite(cert, prefix string, port int) error {
 	lp := panelPaths()
 	if err := os.MkdirAll(lp.NginxUserDir, 0755); err != nil {
 		return err
+	}
+	// 写订阅主站前确保默认 443 SNI 分流就绪：分流已开时订阅站写回环
+	// 后端端口（带 proxy_protocol），对外仍经 443 按 SNI 进来。
+	if err := ensureDefaultNginxSNI(); err != nil {
+		log.Printf("默认 SNI 443 分流未就绪: %v", err)
 	}
 	serverName := host
 	if strings.Contains(host, ":") {

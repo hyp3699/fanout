@@ -17,7 +17,7 @@ import (
 // 无 SNI（按 IP 扫 443）必须转伪装站：map 里空串写 ""，~^$ nginx 匹配不到空值。
 func TestSelfStealStreamEmptySNIKey(t *testing.T) {
 	conf := buildSelfStealStreamConf(selfStealState{
-		Domain: "drive.example.com", NginxPort: 8443, RealityPort: 18443, HTTPSPort: 18444,
+		Enabled: true, Domain: "drive.example.com", NginxPort: 8443, RealityPort: 18443, HTTPSPort: 18444,
 	}, true, nil)
 	if !strings.Contains(conf, "\"\" 127.0.0.1:8443;") || strings.Contains(conf, "~^$") {
 		t.Fatalf("无 SNI 应用 \"\" 键:\n%s", conf)
