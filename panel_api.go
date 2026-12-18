@@ -405,12 +405,17 @@ func handleCFCreds(w http.ResponseWriter, r *http.Request) {
 // ---- Cloudflare ----
 
 // handleCFZonesOnce 用一次性凭证列出域名（填表用），凭证不保存。
+// v1.7.59：同一凭证 3 分钟内走列表缓存（CF 管理 DNS 页切回 / 重开秒开），
+// 点刷新带 refresh 强制重查。
 func handleCFZonesOnce(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
 		return
 	}
-	var body cfOnce
+	var body struct {
+		cfOnce
+		Refresh bool `json:"refresh"`
+	}
 	if !c.decode(&body) {
 		return
 	}
@@ -424,18 +429,31 @@ func handleCFZonesOnce(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var zones any
-	err := withCFOnce(body, func(cr *cfCreds) error {
+	var zones []cfZone
+	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		if !body.Refresh {
+			if cached, ok := cfZonesCacheGet(cr); ok {
+				zones = cached
+				return nil
+			}
+		}
 		if e := cfVerify(cr); e != nil {
 			return e
 		}
 		z, e := cfZones(cr)
+		if e != nil {
+			return e
+		}
 		zones = z
-		return e
+		cfZonesCacheStore(cr, z)
+		return nil
 	})
 	if err != nil {
 		c.fail(http.StatusOK, "凭证不可用：%s", err.Error())
 		return
+	}
+	if zones == nil {
+		zones = []cfZone{}
 	}
 	c.ok(map[string]any{"zones": zones})
 }

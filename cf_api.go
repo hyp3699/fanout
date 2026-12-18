@@ -330,9 +330,15 @@ func cfUpsertDNS(cr *cfCreds, zoneID, domain, ip string, proxied bool) error {
 	payload := map[string]any{"type": typ, "name": domain, "content": clean, "proxied": proxied, "ttl": 1}
 	if recordID != "" {
 		_, err = cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
+		if err == nil {
+			cfInvalidateDNSCache(cr)
+		}
 		return err
 	}
 	_, err = cfCall(cr, "POST", "/zones/"+zoneID+"/dns_records", payload)
+	if err == nil {
+		cfInvalidateDNSCache(cr)
+	}
 	return err
 }
 
@@ -532,6 +538,7 @@ func cfCreateDNSRecord(cr *cfCreds, zoneID string, in cfDNSRecordInput) (map[str
 	if err != nil {
 		return nil, err
 	}
+	cfInvalidateDNSCache(cr)
 	return obj(m["result"]), nil
 }
 
@@ -542,12 +549,18 @@ func cfUpdateDNSRecord(cr *cfCreds, zoneID, recordID string, in cfDNSRecordInput
 		return err
 	}
 	_, err = cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+recordID, payload)
+	if err == nil {
+		cfInvalidateDNSCache(cr)
+	}
 	return err
 }
 
 // cfDeleteDNSRecord 按记录 ID 删一条 DNS 记录。
 func cfDeleteDNSRecord(cr *cfCreds, zoneID, recordID string) error {
 	_, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+recordID, nil)
+	if err == nil {
+		cfInvalidateDNSCache(cr)
+	}
 	return err
 }
 
@@ -584,13 +597,19 @@ func cfDeleteDNS(cr *cfCreds, zoneID, domain string) error {
 		return err
 	}
 	var firstErr error
+	deleted := false
 	for _, r := range recs {
 		switch r.Type {
 		case "A", "AAAA", "CNAME":
 			if _, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+r.ID, nil); err != nil && firstErr == nil {
 				firstErr = err
+			} else {
+				deleted = true
 			}
 		}
+	}
+	if deleted {
+		cfInvalidateDNSCache(cr)
 	}
 	return firstErr
 }
@@ -608,6 +627,7 @@ func cfDeleteOwnDNS(cr *cfCreds, zoneID, domain string) ([]string, error) {
 	hostIP := hostPublicIP()
 	var skipped []string
 	var firstErr error
+	deleted := false
 	for _, r := range recs {
 		own := false
 		switch r.Type {
@@ -622,7 +642,12 @@ func cfDeleteOwnDNS(cr *cfCreds, zoneID, domain string) ([]string, error) {
 		}
 		if _, err := cfCall(cr, "DELETE", "/zones/"+zoneID+"/dns_records/"+r.ID, nil); err != nil && firstErr == nil {
 			firstErr = err
+		} else {
+			deleted = true
 		}
+	}
+	if deleted {
+		cfInvalidateDNSCache(cr)
 	}
 	return skipped, firstErr
 }
@@ -945,11 +970,17 @@ func cfUpsertCNAME(cr *cfCreds, zoneID, hostname, content string) error {
 	for _, r := range recs {
 		if r.Type == "CNAME" {
 			_, err := cfCall(cr, "PUT", "/zones/"+zoneID+"/dns_records/"+r.ID, payload)
+			if err == nil {
+				cfInvalidateDNSCache(cr)
+			}
 			return err
 		}
 		return fmt.Errorf("%s 已有 %s 记录，无法改成 Tunnel CNAME", hostname, r.Type)
 	}
 	_, err = cfCall(cr, "POST", "/zones/"+zoneID+"/dns_records", payload)
+	if err == nil {
+		cfInvalidateDNSCache(cr)
+	}
 	return err
 }
 

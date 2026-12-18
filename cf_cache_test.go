@@ -326,3 +326,121 @@ func TestCFIsRateLimitErr(t *testing.T) {
 		t.Errorf("普通错误不该判为限流")
 	}
 }
+
+// v1.7.59：隧道 / DNS / 回源三处列表缓存统一 3 分钟。
+func TestCFListCacheTTLIs3Minutes(t *testing.T) {
+	if cfListCacheTTL != 3*time.Minute {
+		t.Fatalf("CF 列表缓存 TTL 应为 3 分钟，实际 %v", cfListCacheTTL)
+	}
+}
+
+// v1.7.59：/api/cf/zones 列表缓存 3 分钟、refresh 强制重查（DNS 管理域名列表用）。
+func TestCFZonesCacheAndRefresh(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	countZones := func() int {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		n := 0
+		for _, r := range mock.requests {
+			if strings.HasPrefix(r, "GET /zones?") {
+				n++
+			}
+		}
+		return n
+	}
+	callZones := func(extra map[string]any) map[string]any {
+		t.Helper()
+		body := map[string]any{"cred_id": credID}
+		for k, v := range extra {
+			body[k] = v
+		}
+		blob, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/cf/zones", strings.NewReader(string(blob)))
+		rr := httptest.NewRecorder()
+		handleCFZonesOnce(rr, req)
+		var out map[string]any
+		_ = json.NewDecoder(rr.Body).Decode(&out)
+		return out
+	}
+	out := callZones(nil)
+	if out["error"] != nil {
+		t.Fatalf("列域名应成功，实际 %v", out["error"])
+	}
+	if zs, _ := out["zones"].([]any); len(zs) != 2 {
+		t.Fatalf("应列出 2 个域名，实际 %v", out["zones"])
+	}
+	before := countZones()
+	out = callZones(nil)
+	if out["error"] != nil {
+		t.Fatalf("缓存命中应照常成功，实际 %v", out["error"])
+	}
+	if countZones() != before {
+		t.Errorf("3 分钟缓存命中不该重查 zones：%d → %d", before, countZones())
+	}
+	out = callZones(map[string]any{"refresh": true})
+	if out["error"] != nil {
+		t.Fatalf("refresh 应成功，实际 %v", out["error"])
+	}
+	// refresh 会重新验证凭证（GET /zones?per_page=1）+ 拉域名列表（per_page=50），共 2 次。
+	if countZones() != before+2 {
+		t.Errorf("refresh 应强制重查 zones：%d → %d", before, countZones())
+	}
+}
+
+// v1.7.59：DNS 解析记录列表缓存 3 分钟、refresh 强制重查、写后失效。
+func TestCFManageDNSListCache(t *testing.T) {
+	mock, _ := setupCF(t)
+	credID := setupManageCred(t)
+	mock.mu.Lock()
+	mock.dns = []map[string]any{
+		{"id": "r1", "type": "A", "name": "www.example.com", "content": "203.0.113.9"},
+	}
+	mock.mu.Unlock()
+	countDNS := func() int {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		n := 0
+		for _, r := range mock.requests {
+			if strings.Contains(r, "/dns_records") {
+				n++
+			}
+		}
+		return n
+	}
+	// 先读一次域名列表，后续 DNS 列表走缓存的 zones（不再重查 zones）。
+	blob, _ := json.Marshal(map[string]any{"cred_id": credID})
+	zreq := httptest.NewRequest(http.MethodPost, "/api/cf/zones", strings.NewReader(string(blob)))
+	handleCFZonesOnce(httptest.NewRecorder(), zreq)
+
+	out := callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com"})
+	if out["error"] != nil {
+		t.Fatalf("列 DNS 应成功，实际 %v", out["error"])
+	}
+	if recs, _ := out["records"].([]any); len(recs) != 1 {
+		t.Fatalf("应列出 1 条记录，实际 %v", out["records"])
+	}
+	before := countDNS()
+	callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com"})
+	if countDNS() != before {
+		t.Errorf("DNS 列表缓存命中不该重查：%d → %d", before, countDNS())
+	}
+	callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com", "refresh": true})
+	if countDNS() == before {
+		t.Errorf("refresh 应强制重查 DNS 列表")
+	}
+	// 新建一条解析后缓存失效，下次打开重查。
+	out = callCFManage(t, handleCFManageDNSAdd, map[string]any{
+		"cred_id": credID, "zone": "example.com", "record_type": "A", "record_name": "new", "content": "198.51.100.7"})
+	if out["error"] != nil {
+		t.Fatalf("添加 DNS 应成功，实际 %v", out["error"])
+	}
+	before = countDNS()
+	out = callCFManage(t, handleCFManageDNSList, map[string]any{"cred_id": credID, "zone": "example.com"})
+	if countDNS() == before {
+		t.Errorf("写 DNS 后缓存应失效并重查")
+	}
+	if recs, _ := out["records"].([]any); len(recs) != 2 {
+		t.Errorf("写后应看到 2 条记录，实际 %v", out["records"])
+	}
+}

@@ -547,7 +547,7 @@ const indexTemplate = `<!DOCTYPE html>
 </div>
 
 
-<div class="modal" id="nodecreate">
+<div class="modal nodecreate" id="nodecreate">
   <div class="sheet">
     <div class="head">
       <h2>添加入站</h2>
@@ -556,62 +556,106 @@ const indexTemplate = `<!DOCTYPE html>
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
-    <div class="body">
-      <div class="sec" id="ncSrvWrap" hidden><h3>VPS</h3><div class="srvpick" id="ncSrvList"></div></div>
+    <div class="body nbody">
+      <div class="fgrp nccard" id="ncSrvWrap" hidden><h3>目标 VPS</h3><div class="srvpick" id="ncSrvList"></div></div>
       <div class="srvres" id="ncResult" hidden></div>
-      <div class="sec" id="ncProtoSec"><h3>协议</h3>
-      <div class="fgrp"><label class="field"><span>协议</span><select id="ncProto"></select></label></div>
-      <div class="fgrp" id="ncEncWrap" hidden><label class="chk"><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div></div>
-      <div class="sec" id="ncTransportSec"><h3>传输</h3>
-      <div class="fgrp"><label class="field"><span>传输</span><select id="ncTransport"></select></label></div></div>
-      <div class="sec" id="ncSecuritySec"><h3><span id="ncSecurityTitle">安全</span></h3>
-      <div class="fgrp"><label class="field"><span id="ncSecurityLabel">安全</span><select id="ncSecurity"></select></label></div></div>
-      <div class="fgrp"><label class="field"><span>端口（留空自动挑一个空闲端口）</span>
-        <input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label></div>
-      <div id="ncSNIWrap"><div class="fgrp" id="ncSNIFields"><label class="field"><span>Reality 伪装域名</span><select id="ncSNI"></select></label>
-      <label class="field"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label></div>
-      <div class="fgrp"><label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己</label>
-      <div id="ncSelfStealWrap" style="margin-top:8px" hidden>
-        <label class="field"><span>自己域名</span><select id="ncSSDomain"></select></label>
-        <label class="field"><span>伪装站</span><select id="ncSSService">
-          <option value="speedtest">测速站</option>
-          <option value="filebrowser">File Browser 网盘</option>
-          <option value="cloudreve">Cloudreve 云盘</option>
-        </select></label>
-      </div></div></div>
-      <div class="fgrp" id="ncHSWrap" hidden><label class="field"><span>ShadowTLS 握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label></div>
-      <div class="fgrp" id="ncTLSWrap">
+
+      <div class="fgrp nccard" id="ncProtoSec">
+        <h3>基本设置</h3>
+        <label class="field"><span>协议</span><select id="ncProto"></select></label>
+        <div class="ncgrid">
+          <div id="ncTransportSec"><label class="field"><span>传输</span><select id="ncTransport"></select></label></div>
+          <div id="ncSecuritySec"><label class="field"><span id="ncSecurityTitle">安全</span><span id="ncSecurityLabel" hidden></span><select id="ncSecurity"></select></label></div>
+        </div>
+        <div class="nccheck" id="ncEncWrap" hidden><label class="chk"><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
+        <label class="field nclast"><span>端口（留空自动挑一个空闲端口）</span><input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
+      </div>
+
+      <div class="fgrp nccard" id="ncSNIWrap">
+        <h3>Reality 伪装</h3>
+        <div id="ncSNIFields">
+          <label class="field"><span>伪装域名</span><select id="ncSNI"></select></label>
+          <label class="field nclast"><span>自定义域名（填了就用它）</span><input id="ncSNICustom" type="text" spellcheck="false" autocapitalize="off" placeholder="www.example.com"></label>
+        </div>
+        <div class="ncsub" id="ncSelfStealBox">
+          <label class="chk"><input type="checkbox" id="ncSelfSteal"> 偷自己（用自己域名伪装）</label>
+          <div id="ncSelfStealWrap" style="margin-top:10px" hidden>
+            <label class="field"><span>自己域名</span><select id="ncSSDomain"></select></label>
+            <label class="field nclast"><span>伪装站</span><select id="ncSSService">
+              <option value="speedtest">测速站</option>
+              <option value="filebrowser">File Browser 网盘</option>
+              <option value="cloudreve">Cloudreve 云盘</option>
+            </select></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="fgrp nccard" id="ncHSWrap" hidden>
+        <h3>ShadowTLS</h3>
+        <label class="field nclast"><span>握手域名</span><input id="ncHandshake" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
+      </div>
+
+      <div class="fgrp nccard" id="ncTLSWrap">
+        <h3>证书</h3>
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
-        <label class="field" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
+        <label class="field nclast" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
       </div>
-      <div class="sec" id="ncHy2Wrap" hidden><h3>Hysteria2</h3>
-        <div class="fgrp"><label class="chk"><input type="checkbox" id="ncHop"> 端口跳跃</label>
-        <div class="row2" id="ncHopRange" hidden><label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
-        <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label></div></div>
-        <div class="fgrp"><label class="field"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label></div>
-        <div id="ncMasqBox"></div>
-        <div class="fgrp"><label class="field"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label></div>
-        <div class="fgrp"><div class="row2"><label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
-        <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label></div></div>
-        <div class="fgrp"><label class="chk"><input type="checkbox" id="ncIgnoreClientBW"> 忽略客户端带宽（ignore_client_bandwidth）</label></div>
+
+      <div id="ncHy2Wrap" hidden>
+        <div class="fgrp nccard">
+          <h3>Hysteria2 · 传输</h3>
+          <div class="ncsub">
+            <label class="chk"><input type="checkbox" id="ncHop"> 端口跳跃</label>
+            <div class="ncgrid" id="ncHopRange" style="margin-top:9px" hidden>
+              <label class="field"><span>起始端口</span><input id="ncHopMin" type="text" inputmode="numeric" placeholder="20000"></label>
+              <label class="field"><span>结束端口</span><input id="ncHopMax" type="text" inputmode="numeric" placeholder="20100"></label>
+            </div>
+          </div>
+          <div class="ncsub">
+            <label class="field nclast"><span>混淆</span><select id="ncObfs"><option value="">不开</option><option value="salamander">Salamander</option><option value="gecko">Gecko</option></select></label>
+          </div>
+          <div id="ncMasqBox"></div>
+        </div>
+        <div class="fgrp nccard">
+          <h3>Hysteria2 · 性能</h3>
+          <div class="ncsub">
+            <label class="field nclast"><span>bbr_profile</span><select id="ncBBRProfile"><option value="standard">standard</option><option value="aggressive">aggressive</option><option value="conservative">conservative</option></select></label>
+          </div>
+          <div class="ncsub">
+            <div class="ncgrid">
+              <label class="field"><span>上行带宽 Mbps（留空不限）</span><input id="ncUpMbps" type="text" inputmode="numeric" placeholder="不限"></label>
+              <label class="field"><span>下行带宽 Mbps（留空不限）</span><input id="ncDownMbps" type="text" inputmode="numeric" placeholder="不限"></label>
+            </div>
+            <label class="chk" style="margin-top:10px"><input type="checkbox" id="ncIgnoreClientBW"> 忽略客户端带宽（ignore_client_bandwidth）</label>
+          </div>
+        </div>
       </div>
-      <div class="sec" id="ncTuicWrap" hidden><h3>TUIC</h3>
-        <div class="fgrp"><label class="field"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label></div>
+
+      <div class="fgrp nccard" id="ncTuicWrap" hidden>
+        <h3>TUIC</h3>
+        <label class="field nclast"><span>拥塞控制</span><select id="ncCongestion"><option value="bbr">bbr</option><option value="cubic">cubic</option><option value="new_reno">new_reno</option></select></label>
       </div>
-      <div class="sec" id="ncFlowWrap" hidden><h3>VLESS</h3>
-        <div class="fgrp"><label class="field"><span>流控</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label></div>
+
+      <div class="fgrp nccard" id="ncFlowWrap" hidden>
+        <h3>VLESS 流控</h3>
+        <label class="field nclast"><span>流控</span><select id="ncFlow"><option value="">无</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></select></label>
       </div>
-      <div class="sec" id="ncFallbackWrap" hidden><h3>Trojan fallback（可选）</h3>
-        <div class="fgrp"><div class="row2"><label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
-        <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label></div></div>
+
+      <div class="fgrp nccard" id="ncFallbackWrap" hidden>
+        <h3>Trojan fallback <span class="dim">可选</span></h3>
+        <div class="ncgrid">
+          <label class="field"><span>fallback 地址</span><input id="ncFallbackServer" type="text" spellcheck="false" autocapitalize="off" placeholder="127.0.0.1"></label>
+          <label class="field"><span>fallback 端口</span><input id="ncFallbackPort" type="text" inputmode="numeric" placeholder="80"></label>
+        </div>
       </div>
-      <div class="sec" id="ncWGWrap" hidden><h3>WireGuard</h3>
-        <div class="fgrp"><label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
-        <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div></div>
+
+      <div class="fgrp nccard" id="ncWGWrap" hidden>
+        <h3>WireGuard</h3>
+        <label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
+        <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div>
       </div>
     </div>
     <div class="foot">
-      <span class="spacer"></span>
       <button id="ncCancel">取消</button>
       <button class="primary" id="ncGo">添加</button>
     </div>
@@ -898,7 +942,7 @@ const indexTemplate = `<!DOCTYPE html>
   </div>
 </div>
 
-<div class="modal" id="cfmanage">
+<div class="modal cfmanage" id="cfmanage">
   <div class="sheet">
     <div class="head">
       <h2>Cloudflare</h2>
@@ -918,8 +962,9 @@ const indexTemplate = `<!DOCTYPE html>
 <!-- v1.5.35：CF 管理的子弹窗（都在 #cfmanage 之上再弹一层，openModal 会把后开的挪到 body 最后叠在上面）。
      添加隧道 / 域名管理 / 新增或修改解析 / 新建回源规则原来是页面内嵌表单，现全部改成深色弹窗。
      v1.5.36：隧道的“管理”也改成弹窗（#cfmtundetail 管路由与删隧道，#cfmtunroute 填添加路由表单），
-     原来是隧道行下面直接展开详情。 -->
-<div class="modal" id="cfmtunnew">
+     原来是隧道行下面直接展开详情。
+     v1.7.59：CF 子弹窗统一 .cfmodal 卡片式表单、底栏两键等宽对称。 -->
+<div class="modal cfmodal" id="cfmtunnew">
   <div class="sheet">
     <div class="head">
       <h2>添加隧道</h2>
@@ -929,17 +974,18 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <label class="field"><span>新隧道名</span><input id="cfmTunNewName" type="text" placeholder="my-tunnel" autocapitalize="off" spellcheck="false"></label>
+      <div class="cfcard"><h3>隧道名</h3>
+        <label class="field"><span>新隧道名</span><input id="cfmTunNewName" type="text" placeholder="my-tunnel" autocapitalize="off" spellcheck="false"></label>
+      </div>
     </div>
     <div class="foot">
-      <span class="spacer"></span>
       <button data-close="cfmtunnew">取消</button>
       <button class="primary" id="cfmTunNewSubmit">添加隧道</button>
     </div>
   </div>
 </div>
 
-<div class="modal" id="cfmtundetail">
+<div class="modal cfmodal" id="cfmtundetail">
   <div class="sheet">
     <div class="head">
       <h2 id="cfmTunDetailTitle">隧道</h2>
@@ -950,13 +996,12 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body" id="cfmTunDetailBody"></div>
     <div class="foot">
-      <span class="spacer"></span>
       <button data-close="cfmtundetail">关闭</button>
     </div>
   </div>
 </div>
 
-<div class="modal" id="cfmtunroute">
+<div class="modal cfmodal" id="cfmtunroute">
   <div class="sheet">
     <div class="head">
       <h2>添加路由</h2>
@@ -966,25 +1011,30 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div id="cfmRouteDomainPick">
-      <div class="row2"><label class="field"><span>域名</span><select id="cfmRouteZone"></select></label>
-      <label class="field"><span>主机前缀（留空用根域名）</span><input id="cfmRouteSub" type="text" placeholder="node" autocapitalize="off" spellcheck="false"></label></div></div>
-      <div id="cfmRouteDomainManual" hidden>
-      <label class="field"><span>完整域名</span><input id="cfmRouteHost" type="text" placeholder="node.example.com" autocapitalize="off" spellcheck="false"></label></div>
-      <div class="rowbtn"><button id="cfmRouteManual">手动输入完整域名</button></div>
-      <div class="row2"><label class="field"><span>路径（留空用 /）</span><input id="cfmRoutePath" type="text" placeholder="/" autocapitalize="off" spellcheck="false"></label>
-      <label class="field"><span>回源端口</span><input id="cfmRoutePort" type="number" inputmode="numeric" placeholder="8080"></label></div>
-      <div class="row2"><label class="field"><span>回源协议</span><select id="cfmRouteHTTPS"><option value="http">http</option><option value="https">https（入站自带 TLS）</option></select></label><span></span></div>
+      <div class="cfcard"><h3>域名</h3>
+        <div id="cfmRouteDomainPick">
+          <div class="row2"><label class="field"><span>域名</span><select id="cfmRouteZone"></select></label>
+          <label class="field"><span>主机前缀（留空用根域名）</span><input id="cfmRouteSub" type="text" placeholder="node" autocapitalize="off" spellcheck="false"></label></div>
+        </div>
+        <div id="cfmRouteDomainManual" hidden>
+          <label class="field"><span>完整域名</span><input id="cfmRouteHost" type="text" placeholder="node.example.com" autocapitalize="off" spellcheck="false"></label>
+        </div>
+        <div class="rowbtn cfmanbtn"><button id="cfmRouteManual">手动输入完整域名</button></div>
+      </div>
+      <div class="cfcard"><h3>回源</h3>
+        <div class="row2"><label class="field"><span>路径（留空用 /）</span><input id="cfmRoutePath" type="text" placeholder="/" autocapitalize="off" spellcheck="false"></label>
+        <label class="field"><span>回源端口</span><input id="cfmRoutePort" type="number" inputmode="numeric" placeholder="8080"></label></div>
+        <div class="row2"><label class="field"><span>回源协议</span><select id="cfmRouteHTTPS"><option value="http">http</option><option value="https">https（入站自带 TLS）</option></select></label></div>
+      </div>
     </div>
     <div class="foot">
-      <span class="spacer"></span>
       <button data-close="cfmtunroute">取消</button>
       <button class="primary" id="cfmRouteAddSubmit">添加路由</button>
     </div>
   </div>
 </div>
 
-<div class="modal" id="cfmdnsdetail">
+<div class="modal cfmodal" id="cfmdnsdetail">
   <div class="sheet">
     <div class="head">
       <h2 id="cfmDNSDetailTitle">域名</h2>
@@ -995,13 +1045,12 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body" id="cfmDNSDetailBody"></div>
     <div class="foot">
-      <span class="spacer"></span>
       <button data-close="cfmdnsdetail">关闭</button>
     </div>
   </div>
 </div>
 
-<div class="modal" id="cfmdnsform">
+<div class="modal cfmodal" id="cfmdnsform">
   <div class="sheet">
     <div class="head">
       <h2 id="cfmDNSFormTitle">新增解析</h2>
@@ -1011,21 +1060,24 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div class="row2"><label class="field"><span>类型</span><select id="cfmDNSRecType"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>NS</option><option>SRV</option><option>CAA</option></select></label>
-      <label class="field" id="cfmDNSRecNameWrap"><span>主机记录（留空用根域名）</span><input id="cfmDNSRecName" type="text" placeholder="www" autocapitalize="off" spellcheck="false"></label></div>
-      <div id="cfmDNSRecFields"></div>
-      <div class="row2"><label class="field"><span>TTL</span><select id="cfmDNSRecTTL"><option value="1">自动</option><option value="60">1 分钟</option><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="900">15 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option><option value="7200">2 小时</option><option value="14400">4 小时</option><option value="86400">1 天</option></select></label>
-      <label class="field" id="cfmDNSProxiedWrap"><span>小黄云</span><select id="cfmDNSRecProxied"><option value="0">关闭</option><option value="1">开启</option></select></label></div>
+      <div class="cfcard"><h3>记录</h3>
+        <div class="row2"><label class="field"><span>类型</span><select id="cfmDNSRecType"><option>A</option><option>AAAA</option><option>CNAME</option><option>TXT</option><option>MX</option><option>NS</option><option>SRV</option><option>CAA</option></select></label>
+        <label class="field" id="cfmDNSRecNameWrap"><span>主机记录（留空用根域名）</span><input id="cfmDNSRecName" type="text" placeholder="www" autocapitalize="off" spellcheck="false"></label></div>
+        <div id="cfmDNSRecFields"></div>
+      </div>
+      <div class="cfcard"><h3>选项</h3>
+        <div class="row2"><label class="field"><span>TTL</span><select id="cfmDNSRecTTL"><option value="1">自动</option><option value="60">1 分钟</option><option value="120">2 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="900">15 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option><option value="7200">2 小时</option><option value="14400">4 小时</option><option value="86400">1 天</option></select></label>
+        <label class="field" id="cfmDNSProxiedWrap"><span>小黄云</span><select id="cfmDNSRecProxied"><option value="0">关闭</option><option value="1">开启</option></select></label></div>
+      </div>
     </div>
     <div class="foot">
-      <span class="spacer"></span>
       <button id="cfmDNSRecCancel">取消</button>
       <button class="primary" id="cfmDNSRecSubmit">新增解析</button>
     </div>
   </div>
 </div>
 
-<div class="modal" id="cfmornew">
+<div class="modal cfmodal" id="cfmornew">
   <div class="sheet">
     <div class="head">
       <h2>新建回源规则</h2>
@@ -1035,13 +1087,16 @@ const indexTemplate = `<!DOCTYPE html>
       </button>
     </div>
     <div class="body">
-      <div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmORZone"><option value="">加载中…</option></select></label>
-      <label class="field"><span>域名前缀</span><input id="cfmORPrefix" type="text" placeholder="cdn" autocapitalize="off" spellcheck="false"></label></div>
-      <div class="row2"><label class="field"><span>回源端口</span><input id="cfmORPort" type="number" inputmode="numeric" placeholder="8080"></label>
-      <label class="field"><span>SSL 模式 <span class="dim" id="cfmORSSLNow"></span></span><select id="cfmORSSL"><option value="keep">保持当前</option><option value="full">完全（Full）</option><option value="flexible">灵活（Flexible）</option></select></label></div>
+      <div class="cfcard"><h3>域名</h3>
+        <div class="row2"><label class="field"><span>Cloudflare 域名</span><select id="cfmORZone"><option value="">加载中…</option></select></label>
+        <label class="field"><span>域名前缀</span><input id="cfmORPrefix" type="text" placeholder="cdn" autocapitalize="off" spellcheck="false"></label></div>
+      </div>
+      <div class="cfcard"><h3>回源</h3>
+        <div class="row2"><label class="field"><span>回源端口</span><input id="cfmORPort" type="number" inputmode="numeric" placeholder="8080"></label>
+        <label class="field"><span>SSL 模式 <span class="dim" id="cfmORSSLNow"></span></span><select id="cfmORSSL"><option value="keep">保持当前</option><option value="full">完全（Full）</option><option value="flexible">灵活（Flexible）</option></select></label></div>
+      </div>
     </div>
     <div class="foot">
-      <span class="spacer"></span>
       <button data-close="cfmornew">取消</button>
       <button class="primary" id="cfmORAdd">新建规则</button>
     </div>

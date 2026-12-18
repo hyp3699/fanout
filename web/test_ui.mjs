@@ -249,10 +249,19 @@ assert(/<div class="fgrp"><label class="chk"><input[^>]*id="nMasqOn"/.test(hy2Pa
   && hy2ParamsSheet.indexOf('nBBRProfile') > hy2ParamsSheet.indexOf('nMasqHeaders'), '伪装开关与子字段同组，bbr 另起一组');
 assert(fgrpCount(tuicSheet) >= 1 && fgrpCount(flowSheet) >= 1 && fgrpCount(trojanSheet) >= 1, 'TUIC/flow/Trojan 管理区有功能分组');
 const createSrc = fs.readFileSync('web.go', 'utf8');
-assert(fgrpCount(createSrc) >= 18, '添加入站表单全部协议参数区分组（协议/传输/安全/端口/SNI/证书/HY2/TUIC/flow/fallback/WG）');
+const nodeCreateBlock = createSrc.slice(createSrc.indexOf('id="nodecreate"'), createSrc.indexOf('id="nodesheet"'));
+assert((nodeCreateBlock.match(/class="fgrp nccard"/g) || []).length >= 11, 'v1.7.59：添加入站表单升级为圆角暗底卡片式分组（11 张卡：VPS/基本/SNI/ShadowTLS/证书/HY2x2/TUIC/flow/fallback/WG）');
+for (const t of ['基本设置', 'Reality 伪装', '证书', 'Hysteria2 · 传输', 'Hysteria2 · 性能', 'TUIC', 'VLESS 流控', 'Trojan fallback', 'WireGuard'])
+  assert(nodeCreateBlock.includes(t), '添加入站卡片有分组小标题：' + t);
 for (const id of ['ncProto', 'ncTransport', 'ncSecurity', 'ncPort', 'ncSNI', 'ncSelfSteal', 'ncHandshake', 'ncDomain', 'ncHop', 'ncObfs', 'ncBBRProfile', 'ncCongestion', 'ncFlow', 'ncFallbackServer', 'ncMTU'])
   assert(createSrc.includes('id="' + id + '"'), '添加入站分组后字段还在：' + id);
-assert(fs.readFileSync('web/admin.css', 'utf8').includes('.fgrp{border-top:1px solid var(--line)'), '功能组之间有细分隔线样式');
+const adminCssV1758 = fs.readFileSync('web/admin.css', 'utf8');
+assert(adminCssV1758.includes('.fgrp{border-top:1px solid var(--line)'), '节点管理等其他面板仍保留功能组细分隔线样式');
+assert(adminCssV1758.includes('#nodecreate .fgrp{margin:0;border:1px solid var(--line);border-radius:10px;background:#12161d;padding:12px}'), '添加节点卡片为圆角暗底分组');
+assert(adminCssV1758.includes('#nodecreate .fgrp>h3::before'), '添加节点卡片小标题带强调条');
+assert(adminCssV1758.includes('#nodecreate .ncgrid{display:grid'), '添加节点短字段两列自适应排布');
+assert(adminCssV1758.includes('#nodecreate .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'), '添加节点底栏两键等宽对称');
+assert(adminCssV1758.includes(':not(#nodecreate)'), '添加节点底栏不吃手机上移/左偏规则');
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
 const wsNode = {
@@ -1486,6 +1495,12 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
 assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 9, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox、出口导出 ovpnbox、用户详情 submgr 与修改订阅域名弹窗 subsitebox');
 {
+  const m = adminCss.slice(adminCss.indexOf('.modal:not(#confirmbox)'));
+  const sel = m.slice(0, m.indexOf('.sheet .foot'));
+  for (const id of ['qrbox', 'ovpnbox', 'certrenew', 'cfmtunnew', 'cfmtundetail', 'cfmtunroute', 'cfmdnsdetail', 'cfmdnsform', 'cfmornew', 'submgr', 'subsitebox'])
+    assert(sel.includes(':not(#' + id + ')'), 'v1.7.59：手机底栏左偏/下留白规则豁免居中小弹窗：' + id);
+}
+{
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
   assert(s.slice(0, s.indexOf('}')).includes('height:auto'), 'CF 表单类子弹窗高度由内容定，不再铺满');
 }
@@ -1893,6 +1908,18 @@ for (const t of ['查看隧道', '添加隧道路由', '添加 DNS 解析', '删
 }
 assert(cfmHTML.includes('id="cfmCred"'), 'CF 管理弹窗顶部有凭证选择器');
 assert(cfmHTML.includes('主站') && cfmHTML.includes('备用'), '凭证选择器列出已保存的命名凭证');
+assert(cfmHTML.includes('cfnav') && cfmHTML.includes('cfcred'), 'v1.7.59：CF 顶层用凭证卡 + 三栏导航卡片');
+{
+  const cfCss = fs.readFileSync('web/admin.css', 'utf8');
+  assert(cfCss.includes('.cfnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))'), 'CF 三个管理入口等宽网格');
+  assert(cfCss.includes('.cfitem{border:1px solid var(--line);border-radius:10px'), 'CF 列表行用圆角卡片');
+  assert(cfCss.includes('.cfkv{display:grid;grid-template-columns:auto minmax(0,1fr)'), 'CF 信息键值对对齐并自动换行');
+  assert(cfCss.includes('.cfmodal .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'), 'CF 子弹窗底栏两键等宽对称');
+  const cfGo = fs.readFileSync('web.go', 'utf8');
+  for (const id of ['cfmtunnew', 'cfmtundetail', 'cfmtunroute', 'cfmdnsdetail', 'cfmdnsform', 'cfmornew'])
+    assert(cfGo.includes('<div class="modal cfmodal" id="' + id + '"'), 'CF 子弹窗统一 .cfmodal：' + id);
+  assert(cfGo.includes('<div class="cfcard"><h3>记录</h3>') && cfGo.includes('<div class="cfcard"><h3>回源</h3>'), 'CF 子弹窗表单用卡片分组');
+}
 // 无已保存凭证时只提示先去设置凭证，不摆三个按钮。
 ctx.infraState.cfCreds = { creds: [] };
 cfmHTML = ctx.cfManageBoxHTML();
@@ -2007,6 +2034,22 @@ await flush(20);
 assert(el('#cfmPage').innerHTML.includes('DNS 管理'), 'DNS 管理页');
 assert(el('#cfmDNSZoneList').innerHTML.includes('example.com'), 'DNS 管理列出域名 example.com');
 assert(el('#cfmDNSZoneList').innerHTML.includes('other.org'), 'DNS 管理列出域名 other.org');
+// v1.7.59：DNS 列表日常加载不带 refresh（吃 3 分钟缓存），只有点刷新才带 refresh。
+{
+  const realFetchCF58 = ctx.fetch;
+  let lastZoneBody = null;
+  ctx.fetch = async (url, opts) => {
+    if (url === 'api/cf/zones' && opts && opts.body) lastZoneBody = JSON.parse(opts.body);
+    return realFetchCF58(url, opts);
+  };
+  await ctx.cfmLoadDNSZones();
+  await flush(20);
+  assert(lastZoneBody && lastZoneBody.refresh === undefined, 'DNS 域名列表日常加载不带 refresh，走 3 分钟缓存');
+  await ctx.cfmLoadDNSZones(true);
+  await flush(20);
+  assert(lastZoneBody && lastZoneBody.refresh === true, '点刷新 DNS 域名列表带 refresh 强制重查');
+  ctx.fetch = realFetchCF58;
+}
 // 点进一个域名：解析记录列表 + SSL 设置 + 新增解析表单（8 种类型）。
 responses['api/cf/manage/dns-list'] = { records: [
   { id: 'r1', type: 'A', name: 'www.example.com', content: '203.0.113.9', proxied: true, ttl: 1 },
@@ -2030,6 +2073,22 @@ assert(el('#cfmDNSRecList').innerHTML.includes('关小黄云'), '已开小黄云
 assert(el('#cfmDNSRecList').innerHTML.includes('修改'), '每条记录有修改按钮');
 assert(el('#cfmDNSRecList').innerHTML.includes('删除'), '每条记录有删除按钮');
 assert(el('#cfmDNSDetailBody').innerHTML.includes('新增解析'), '域名窗口有新增解析按钮');
+assert(el('#cfmDNSDetailBody').innerHTML.includes('cfmDNSRecRefresh'), '域名窗口有解析记录刷新按钮');
+{
+  const realFetchCF58b = ctx.fetch;
+  let lastDnsBody = null;
+  ctx.fetch = async (url, opts) => {
+    if (url === 'api/cf/manage/dns-list' && opts && opts.body) lastDnsBody = JSON.parse(opts.body);
+    return realFetchCF58b(url, opts);
+  };
+  await ctx.cfmLoadDNSRecords();
+  await flush(20);
+  assert(lastDnsBody && lastDnsBody.refresh === undefined, 'DNS 解析记录日常加载不带 refresh，走 3 分钟缓存');
+  await ctx.cfmLoadDNSRecords(true);
+  await flush(20);
+  assert(lastDnsBody && lastDnsBody.refresh === true, '刷新解析记录带 refresh 强制重查');
+  ctx.fetch = realFetchCF58b;
+}
 // 新增/修改解析的 8 种类型在 #cfmdnsform 弹窗的静态表单里（web.go）。
 {
   const formGo = webGo.slice(webGo.indexOf('id="cfmdnsform"'));
@@ -2172,6 +2231,32 @@ assert(el('#cfmORDelList').innerHTML.includes('cdn.example.com'), '回退后按�
   assert(freshR && !freshR.error, '切凭证后新发的请求照常返回');
   ctx.fetch = realFetchV1537;
   await flush(20);
+}
+// v1.7.59：切 CF 子标签页 / 重开弹窗不带 refresh，只有刷新按钮才强制重查。
+{
+  const realFetchCF58c = ctx.fetch;
+  const sentCF58 = {};
+  ctx.fetch = async (url, opts) => {
+    if (opts && opts.body) { try { sentCF58[url] = JSON.parse(opts.body); } catch (e) {} }
+    return realFetchCF58c(url, opts);
+  };
+  responses['api/cf/creds'] = { creds: [{ id: 'c1', name: '主站', kind: 'token', hint: '****56' }] };
+  responses['api/cf/zones'] = { zones: ['example.com'] };
+  responses['api/cf/manage/tunnels'] = { tunnels: [] };
+  responses['api/cf/manage/origin-list-all'] = { rules: [] };
+  await ctx.openCFManage();
+  await flush(20);
+  el('#cfmCred').value = 'c1';
+  el('#cfmNavTun').onclick();
+  await flush(20);
+  assert(sentCF58['api/cf/manage/tunnels'] && sentCF58['api/cf/manage/tunnels'].refresh === undefined, '切到隧道页不带 refresh，吃 3 分钟缓存');
+  el('#cfmNavDNS').onclick();
+  await flush(20);
+  assert(sentCF58['api/cf/zones'] && sentCF58['api/cf/zones'].refresh === undefined, '切到 DNS 页不带 refresh，吃 3 分钟缓存');
+  el('#cfmNavOR').onclick();
+  await flush(20);
+  assert(sentCF58['api/cf/manage/origin-list-all'] && sentCF58['api/cf/manage/origin-list-all'].refresh === undefined, '切到回源页不带 refresh，吃 3 分钟缓存');
+  ctx.fetch = realFetchCF58c;
 }
 // 无已保存凭证时打开弹窗：只提示先去设置凭证。
 responses['api/cf/creds'] = { creds: [] };

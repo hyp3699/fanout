@@ -502,8 +502,111 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
    弹窗整体固定不随页面滑动，只有中间内容区滚动；底部按钮栏整体上移约 20%，更好点 */
 @media (max-width:640px){
   .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
-  /* 居中小弹窗（确认/更新/解锁/输入/文本框/二维码/出口导出/续期/CF 子弹窗）
-     不吃底栏上移样式，否则底部多一截空白、按钮左偏。 */
-  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew):not(#submgr):not(#subsitebox) .sheet .foot{
+  /* 居中小弹窗（确认/更新/解锁/输入/文本框/二维码/出口导出/续期/CF 子弹窗/用户详情/修改订阅域名）
+     和添加节点（#nodecreate，底部两键等宽对称）不吃底栏上移/左偏样式，否则底部多一截空白、按钮偏左。 */
+  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew):not(#submgr):not(#subsitebox):not(#nodecreate) .sheet .foot{
     position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }
+
+/* v1.7.59 Cloudflare 管理（#cfmanage 及 #cfmtunnew/#cfmtundetail/#cfmtunroute/#cfmdnsdetail/#cfmdnsform/#cfmornew）
+   手机优先：卡片分组、键值对齐、长域名/ID 自动换行、底部两键等宽对称。 */
+@media (min-width:641px){ #cfmanage .sheet{width:min(760px,calc(100vw - 40px))} }
+#cfmanage .sheet .body{padding:12px;display:flex;flex-direction:column;gap:12px}
+#cfmbody>*{flex:0 0 auto}
+.cfcred{border:1px solid var(--line);border-radius:10px;background:#12161d;padding:11px 12px;min-width:0}
+.cfcred>h3{font-size:11px;font-weight:600;color:var(--dim);margin:0 0 8px;letter-spacing:.4px}
+.cfcred .field{margin:0}
+.cfempty{border:1px dashed var(--line);border-radius:10px;padding:16px 12px;text-align:center;color:var(--dim);font-size:12px;line-height:1.6}
+.cfempty b{display:block;color:var(--text);font-size:13px;margin-bottom:4px}
+.cfnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
+.cfnav button{flex-direction:column;gap:3px;min-width:0;min-height:56px;padding:9px 6px;justify-content:center;
+  border-radius:10px;white-space:normal;line-height:1.25;background:#16212d;border:1px solid rgba(74,158,218,.35);color:var(--text)}
+.cfnav button b{font-size:12px;font-weight:600;color:#8cc6ee}
+.cfnav button small{font-size:10px;font-weight:400;opacity:.72}
+.cfsec-head{display:flex;align-items:center;gap:8px;margin:2px 0 8px;min-width:0}
+.cfsec-head h3{font-size:12px;font-weight:600;margin:0;color:var(--text)}
+.cfhint{margin-left:auto;font-size:10px;color:var(--dim);white-space:nowrap}
+.cftoolbar{display:flex;gap:8px;margin-bottom:10px;min-width:0}
+.cftoolbar>button{flex:1 1 0;min-width:0;min-height:36px;justify-content:center;padding:6px 8px;
+  border-radius:8px;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.cftoolbar>button:first-child{flex:0 0 auto;padding:6px 12px}
+.cftoolbar>button:only-child{flex:1 1 auto}
+.cf-list{gap:8px}
+.cf-list>.hintline{margin-top:0}
+.cf-list>.errline{padding:8px 10px;border:1px solid rgba(194,84,80,.35);border-radius:8px;
+  background:rgba(194,84,80,.08);white-space:normal;overflow-wrap:anywhere;line-height:1.55}
+.cfitem{border:1px solid var(--line);border-radius:10px;background:#12161d;padding:10px 12px;min-width:0}
+.cfitem.off{opacity:.62}
+.cfitem-inline{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.cfitem-inline .cfitem-title{flex:1;min-width:0}
+.cfitem-inline button{flex:none;min-width:76px;min-height:34px;justify-content:center;border-radius:8px}
+.cfitem-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.cfitem-title{font-weight:600;font-size:13px;min-width:0;overflow-wrap:anywhere;line-height:1.45}
+.cfitem-head .grow{flex:1;min-width:0}
+.cfid{font-size:10px;color:var(--dim);margin-top:4px;overflow-wrap:anywhere;line-height:1.5}
+.cfitem-body{margin-top:7px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.cfkv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;font-size:11px;line-height:1.55;align-items:start;min-width:0}
+.cfkv>span{color:var(--dim);white-space:nowrap}
+.cfkv>b{font-weight:500;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.cfkv-bad>b{color:var(--bad)}
+.cfval{font-size:12px;line-height:1.55;margin-top:6px;overflow-wrap:anywhere;word-break:break-word;color:var(--text)}
+.cfbadges{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.cfbadges .badge{white-space:normal}
+.cfitem .badge{white-space:normal}
+.cfitem-acts{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px;margin-top:10px}
+.cfitem-acts button{min-width:0;min-height:36px;justify-content:center;padding:6px 8px;border-radius:8px;
+  font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfitem-acts.solo{grid-template-columns:minmax(92px,auto);justify-content:end}
+.cfitem-acts .danger{color:#e58e8a;border-color:rgba(194,84,80,.35)}
+.cfactions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.cfactions button{min-height:40px;justify-content:center;border-radius:8px;font-size:13px}
+.cfactions .danger{color:#e58e8a;border-color:rgba(194,84,80,.35)}
+.cfcard{border:1px solid var(--line);border-radius:10px;background:#12161d;padding:11px 12px;margin-bottom:10px;min-width:0}
+.cfcard>h3{font-size:12px;margin:0 0 9px;color:var(--text);display:flex;align-items:center;gap:7px}
+.cfcard .field{margin-bottom:10px}
+.cfcard .field:last-child{margin-bottom:0}
+.cfsslrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;margin-top:9px}
+.cfsslrow .field{margin:0}
+.cfsslrow button{min-height:36px;justify-content:center;padding:6px 12px;border-radius:8px;white-space:nowrap}
+.cfmanbtn{margin-bottom:10px}
+.cfmanbtn button{min-height:34px;flex:1;justify-content:center;border-radius:8px;font-size:12px}
+.cfmodal .sheet .body>.cfcard:last-child{margin-bottom:0}
+.cfmodal .row2{gap:10px;margin-bottom:10px}
+.cfmodal .row2 .field{margin-bottom:0}
+.cfmodal .row2:last-child{margin-bottom:0}
+.cfmodal .sheet .body{padding:12px}
+.cfmodal .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.cfmodal .sheet .foot>button{width:100%;min-height:40px;justify-content:center;border-radius:8px;font-size:13px}
+.cfmodal .sheet .foot>button:only-child{grid-column:1 / -1;justify-self:center;width:min(180px,100%)}
+@media (max-width:360px){
+  .cfnav button b{font-size:11px}
+  .cfnav button small{font-size:9px}
+  .cfsslrow{grid-template-columns:1fr}
+  .cfsslrow button{width:100%}
+}
+
+/* v1.7.59 添加节点（#nodecreate）：散乱分隔线升级为圆角暗底卡片分组 + 小标题 */
+#nodecreate .sheet .body{padding:12px;display:flex;flex-direction:column;gap:10px}
+#nodecreate .sheet .body>*{flex:0 0 auto}
+#nodecreate #ncHy2Wrap{display:flex;flex-direction:column;gap:10px}
+#nodecreate .fgrp{margin:0;border:1px solid var(--line);border-radius:10px;background:#12161d;padding:12px}
+#nodecreate .fgrp>h3{font-size:12px;font-weight:600;color:var(--text);margin:0 0 10px;
+  display:flex;align-items:center;gap:7px;line-height:1.4}
+#nodecreate .fgrp>h3::before{content:"";width:3px;height:12px;border-radius:2px;background:var(--accent);flex:none}
+#nodecreate .fgrp>h3 .dim{font-weight:400;font-size:11px}
+#nodecreate .fgrp .fgrp{background:#0e1116;border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0 0}
+#nodecreate .field{margin-bottom:10px}
+#nodecreate .field>span{font-size:11px;margin-bottom:5px}
+#nodecreate .field:last-child,#nodecreate .nclast{margin-bottom:0}
+#nodecreate .ncgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px;align-items:start;min-width:0}
+#nodecreate .ncgrid>.field,#nodecreate .ncgrid>div>.field,#nodecreate .ncgrid>div{margin-bottom:0;min-width:0}
+#nodecreate .nccheck{margin:2px 0 10px}
+#nodecreate .ncsub{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+#nodecreate .ncsub:first-child{margin-top:0;padding-top:0;border-top:0}
+#nodecreate .chk{font-size:12px;line-height:1.5}
+#nodecreate .hintline{margin-top:8px;line-height:1.6}
+#nodecreate .srvres{margin:0}
+#nodecreate .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+  padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
+#nodecreate .sheet .foot>.spacer{display:none}
+#nodecreate .sheet .foot>button{width:100%;min-height:42px;justify-content:center;border-radius:8px;font-size:13px}

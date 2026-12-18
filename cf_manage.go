@@ -123,7 +123,7 @@ func (b *cfManageBody) decodeZone(c *apiCtx, cr *cfCreds) (cfZone, bool) {
 		c.fail(http.StatusOK, "先选域名")
 		return cfZone{}, false
 	}
-	z, err := cfFindZone(cr, zone)
+	z, err := cfFindZoneCached(cr, zone)
 	if err != nil {
 		c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 		return cfZone{}, false
@@ -187,7 +187,7 @@ func handleCFManageTunnels(w http.ResponseWriter, r *http.Request) {
 			}
 			out[i] = v
 		})
-		// 有隧道 ingress 读失败时不缓存，免得 60 秒内一直看不到它的域名。
+		// 有隧道 ingress 读失败时不缓存，免得缓存期内一直看不到它的域名。
 		clean := true
 		for _, e := range ingressErrs {
 			if e != nil {
@@ -527,6 +527,8 @@ func handleCFManageTunnelDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCFManageDNSList 列出一个 Zone 的 DNS 记录（删除 DNS 用）。
+// v1.7.59：列表缓存 3 分钟（同凭证同域名），点刷新带 refresh 强制重查；
+// DNS 增删改成功后立即清缓存。
 func handleCFManageDNSList(w http.ResponseWriter, r *http.Request) {
 	c := newAPICtx(w, r)
 	if !c.needMethod(http.MethodPost) {
@@ -536,8 +538,15 @@ func handleCFManageDNSList(w http.ResponseWriter, r *http.Request) {
 	if !c.decode(&body) {
 		return
 	}
+	zoneName := strings.ToLower(strings.TrimSpace(body.Zone))
 	var recs []map[string]any
 	err := withCFOnce(body.cfOnce, func(cr *cfCreds) error {
+		if !body.Refresh {
+			if cached, ok := cfDNSRecordsCacheGet(cr, zoneName); ok {
+				recs = cached
+				return nil
+			}
+		}
 		zone, ok := body.decodeZone(c, cr)
 		if !ok {
 			return errZoneResolve
@@ -553,6 +562,7 @@ func handleCFManageDNSList(w http.ResponseWriter, r *http.Request) {
 				"ttl": rec.TTL, "priority": rec.Priority, "data": rec.Data,
 			})
 		}
+		cfDNSRecordsCacheStore(cr, zoneName, recs)
 		return nil
 	})
 	if err != nil {
@@ -908,7 +918,7 @@ func handleCFManageOriginListAll(w http.ResponseWriter, r *http.Request) {
 			}
 			views = append(views, perZone[i]...)
 		}
-		// 有域名查失败时不缓存，免得 60 秒内一直缺那个域名的规则。
+		// 有域名查失败时不缓存，免得缓存期内一直缺那个域名的规则。
 		if len(zoneErrs) == 0 {
 			cached := views
 			if cached == nil {
