@@ -256,6 +256,16 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 	if err := ensureSubService(); err != nil {
 		return nil, err
 	}
+	// 先自愈存量坏片段（-json 端口 0 等）并预检 nginx：现有配置
+	// 本身过不了 nginx -t 时在动入站凭据之前就中止，不留半成品
+	// 用户（2026-12-18：报错但用户添加成功、订阅 502）。
+	_, _ = repairSubJSONProxyPorts()
+	healSubSiteHTTP2()
+	if nginxInstalled() {
+		if err := nginxTest(); err != nil {
+			return nil, fmt.Errorf("nginx 现有配置未通过校验，未添加用户: %w", err)
+		}
+	}
 	uuid := strings.TrimSpace(req.UUID)
 	if uuid == "" {
 		uuid = newUUID()
@@ -305,6 +315,32 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 		targets = append(targets, target{file: innerSSFile(inner), doc: innerDoc, kind: "shadowtls-inner"})
 	}
 
+	// 回滚快照：后面任一步失败（写片段、nginx 生效等）把入站凭据、
+	// WG peer、用户目录、nginx 片段一起撤掉，不留半成品。
+	snapshot := make([]map[string]any, len(targets))
+	for i, t := range targets {
+		snapshot[i] = cloneMap(t.doc)
+	}
+	var wgAdded []string
+	mutated := false
+	rollback := func() {
+		if !mutated {
+			return
+		}
+		for i, t := range targets {
+			if snapshot[i] != nil {
+				_ = saveNodeDoc(t.file, snapshot[i])
+			}
+		}
+		for _, tag := range wgAdded {
+			_, _ = removeWGPeer(tag, name)
+		}
+		_ = os.RemoveAll(filepath.Join(lp.URLDir, name))
+		_ = os.Remove(filepath.Join(lp.NginxUserDir, name+".conf"))
+		_ = applySingboxReload()
+		_ = nginxApply()
+	}
+
 	// 与脚本一样：先按第一个用户做模板复制，没有模板就按协议拼
 	// v1.5.23：先在副本上试加一遍——任一入站加不了人（比如 Snell 没有
 	// users 数组），整体拒绝，一个都不写；否则循环里逐个保存、Snell
@@ -350,7 +386,12 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 				if !reused {
 					_, _ = removeWGPeer(n.Tag, name)
 				}
+				rollback()
 				return nil, fmt.Errorf("%s: %w", t.file, err)
+			}
+			mutated = true
+			if !reused {
+				wgAdded = append(wgAdded, n.Tag)
 			}
 			created++
 			continue
@@ -363,8 +404,10 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 			return nil, fmt.Errorf("%s: %w", t.file, err)
 		}
 		if err := saveNodeDoc(t.file, t.doc); err != nil {
+			rollback()
 			return nil, fmt.Errorf("%s: %w", t.file, err)
 		}
+		mutated = true
 		created++
 	}
 	if created == 0 {
@@ -375,9 +418,11 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 	// 链接：把每个入站自己的链接复制一份并换上这个用户的凭据
 	userDir := filepath.Join(lp.URLDir, name)
 	if err := os.MkdirAll(userDir, 0755); err != nil {
+		rollback()
 		return nil, err
 	}
 	if err := writeFileAtomic(filepath.Join(userDir, name+"-uuid"), []byte(name+"\n"+uuid+"\n"), 0644); err != nil {
+		rollback()
 		return nil, err
 	}
 	// 每个入站的链接复制一份，换上这个用户自己的凭据。
@@ -400,6 +445,7 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 		}
 	}
 	if err := writeFileAtomic(filepath.Join(userDir, name), []byte(strings.Join(newLinks, "\n")+"\n"), 0644); err != nil {
+		rollback()
 		return nil, err
 	}
 
@@ -411,9 +457,11 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 		return nil, fmt.Errorf("订阅路径格式无效")
 	}
 	if err := writeFileAtomic(filepath.Join(userDir, name+"-path"), []byte(subPath), 0644); err != nil {
+		rollback()
 		return nil, err
 	}
 	if err := writeNginxUserConf(name, subPath); err != nil {
+		rollback()
 		return nil, err
 	}
 	writeSubscriberFile(name, newLinks)
@@ -421,7 +469,8 @@ func addSubscriber(req subAddRequest) (*subscriber, error) {
 
 	_ = applySingboxReload()
 	if err := nginxApply(); err != nil {
-		return nil, fmt.Errorf("用户已创建，但 nginx 生效失败: %w", err)
+		rollback()
+		return nil, fmt.Errorf("nginx 生效失败，用户未添加: %w", err)
 	}
 	return subscriberDetail(name)
 }
@@ -627,6 +676,12 @@ func generateSubPath() string {
 // 面板端口变了要跟着改，见 repointSubJSONProxies（改端口时调）。
 func writeNginxUserConf(name, subPath string) error {
 	lp := panelPaths()
+	// 端口取不到直接中止：写 127.0.0.1:0 进去会让整份 nginx 配置
+	// test failed，之后所有用户添加/订阅一起坏（2026-12-18 截图）。
+	port, err := panelWebPort()
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(lp.NginxUserDir, 0755); err != nil {
 		return err
 	}
@@ -663,7 +718,7 @@ proxy_set_header X-Fanout-Sub-Token %s;
 %sproxy_no_cache 1;
 proxy_cache_bypass 1;
 }
-`, subPath, lp.SubServiceURL, name, tok, subPath, getWebSettings().Port, name, tok, proxyHdr)
+`, subPath, lp.SubServiceURL, name, tok, subPath, port, name, tok, proxyHdr)
 	path := filepath.Join(lp.NginxUserDir, name+".conf")
 	return writeVerified(path, []byte(conf), 0644, nginxTest)
 }
@@ -712,6 +767,9 @@ var reSubJSONProxy = regexp.MustCompile(`proxy_pass http://127\.0\.0\.1:[0-9]+/s
 // repointSubJSONProxies 改面板端口后，把全部用户片段里 JSON 订阅的反代
 // 目标指到新端口并重载 nginx（没配 -json location 的不动）。
 func repointSubJSONProxies(port int) error {
+	if err := validatePort(port); err != nil {
+		return err
+	}
 	lp := panelPaths()
 	entries, err := os.ReadDir(lp.NginxUserDir)
 	if err != nil {
@@ -740,6 +798,53 @@ func repointSubJSONProxies(port int) error {
 		return nil
 	}
 	return nginxApply()
+}
+
+// reSubJSONProxyPort 抓用户片段里 JSON 订阅反代目标的端口。
+var reSubJSONProxyPort = regexp.MustCompile(`proxy_pass http://127\.0\.0\.1:([0-9]+)/sub-json/`)
+
+// repairSubJSONProxyPorts 自愈存量坏片段：-json 反代端口与面板端口
+// 对不上（含写成 0 的，见 panelWebPort 注释）就批量改回面板端口，
+// 改完统一 nginxApply。逐文件 writeVerified 在还有别的坏文件时
+// nginx -t 照样失败、改好的也会被回滚，所以这里先全改完再校验。
+// 返回是否改过。面板启动迁移与添加用户前都调：坏文件不修，
+// 之后每次写用户配置都会被它拖到 nginx -t 失败。
+func repairSubJSONProxyPorts() (bool, error) {
+	port, err := panelWebPort()
+	if err != nil {
+		return false, err
+	}
+	lp := panelPaths()
+	entries, err := os.ReadDir(lp.NginxUserDir)
+	if err != nil {
+		return false, nil
+	}
+	changed := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		path := filepath.Join(lp.NginxUserDir, e.Name())
+		blob, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		next := reSubJSONProxy.ReplaceAll(blob, []byte(fmt.Sprintf("proxy_pass http://127.0.0.1:%d/sub-json/", port)))
+		if bytes.Equal(next, blob) {
+			continue
+		}
+		if err := writeFileAtomic(path, next, 0644); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := nginxApply(); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // ensureSubJSONLocation 给老用户的 nginx 片段补 -json 订阅 location
@@ -774,6 +879,12 @@ func subSnippetCurrent(conf string) bool {
 	if !strings.Contains(conf, "X-Fanout-Sub-Token") {
 		return false
 	}
+	// -json 反代端口写坏（0 或旧端口）的片段不算当前，要重写自愈。
+	if m := reSubJSONProxyPort.FindStringSubmatch(conf); m != nil {
+		if port, err := panelWebPort(); err == nil && m[1] != fmt.Sprint(port) {
+			return false
+		}
+	}
 	key := currentProxyKey()
 	if key == "" || !strings.Contains(conf, "/sub-json/") {
 		return true
@@ -786,6 +897,10 @@ func subSnippetCurrent(conf string) bool {
 // 因为 plain 订阅同样走 sub_service.py，同样要验令牌。
 // 每个用户只在片段缺头时重写一次。
 func ensureSubTokenHeaders() {
+	// 先自愈存量坏片段（-json 端口 0/旧端口、订阅主站 http2 旧写法），
+	// 否则下面的逐文件重写会被坏文件拖到 nginx -t 失败。
+	_, _ = repairSubJSONProxyPorts()
+	healSubSiteHTTP2()
 	lp := panelPaths()
 	entries, err := os.ReadDir(lp.NginxUserDir)
 	if err != nil {

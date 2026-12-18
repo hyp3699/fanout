@@ -129,6 +129,8 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	fake := &fakeExec{out: map[string]string{}}
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable
 	oldDNS, oldModDirs, oldOsr := selfStealDNSCheck, nginxStdModuleDirs, osReleasePath
+	oldWebSettings := webSettingsCur
+	webSettingsCur.Port = 8899
 	oldVerify := selfStealVerifySite
 	oldCDNFetch := cdnFetch
 	// 单测默认不真拉 CDN 数据源；同步本身的测试单独替换成固定样本。
@@ -149,6 +151,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	setPublicIPOverride("203.0.113.9")
 	nodeRemarkEmoji = "🌐"
 	t.Cleanup(func() {
+		webSettingsCur = oldWebSettings
 		layoutOverride = oldLayout
 		selfStealDNSCheck = oldDNS
 		selfStealVerifySite = oldVerify

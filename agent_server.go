@@ -643,6 +643,12 @@ func agentStandalone(workDir string, o agentRunOpts) (http.Handler, func(), erro
 	}
 	configureSingBox(o.sbBin, o.sbConf, o.sbService)
 	configurePanel(workDir)
+	// 独立模式不走 initPanelCore，Web 设置没加载时 getWebSettings().Port
+	// 恒为 0，写用户 nginx 片段会把 -json 反代写成 127.0.0.1:0，
+	// 整份 nginx 配置失效。这里补加载（端口取 settings.json/默认 8899）。
+	if _, err := loadWebSettings(workDir, 8899, false); err != nil {
+		log.Printf("加载 Web 设置失败: %v", err)
+	}
 	if p, err := openPanel(); err != nil {
 		log.Printf("sing-box 后端暂不可用: %v", err)
 	} else {

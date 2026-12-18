@@ -100,6 +100,33 @@ func getWebSettings() WebSettings {
 	return webSettingsCur
 }
 
+// panelWebPort 返回面板 Web 端口（nginx -json 订阅反代目标）。
+// 内存里没加载过设置时（子机独立模式没走 initPanelCore，
+// getWebSettings().Port 恒为 0，曾把 127.0.0.1:0 写进用户 nginx
+// 片段，整份 nginx 配置 test failed、订阅 502）回退读盘上的
+// settings.json；还是取不到就报错，调用方中止，绝不写坏配置。
+func panelWebPort() (int, error) {
+	if port := getWebSettings().Port; validatePort(port) == nil {
+		return port, nil
+	}
+	paths := []string{}
+	if webSettingsPath != "" {
+		paths = append(paths, webSettingsPath)
+	}
+	paths = append(paths, webSettingsFilePath(panelPaths().FanoutDir))
+	for _, path := range paths {
+		blob, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var ws WebSettings
+		if json.Unmarshal(blob, &ws) == nil && validatePort(ws.Port) == nil {
+			return ws.Port, nil
+		}
+	}
+	return 0, fmt.Errorf("面板 Web 端口取不到（设置未加载且 settings.json 无有效端口），已中止写入 nginx 配置")
+}
+
 func saveWebSettings() error {
 	webSettingsMu.RLock()
 	blob, err := json.MarshalIndent(webSettingsCur, "", "  ")

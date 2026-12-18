@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -148,8 +149,14 @@ func writeSubSite(cert, prefix string, port int) error {
 	if strings.Contains(host, ":") {
 		serverName = "[" + host + "]"
 	}
-	listen4 := fmt.Sprintf("listen %d ssl http2;", port)
-	listen6 := fmt.Sprintf("listen [::]:%d ssl http2;", port)
+	// http2 写法按 nginx 版本：≥1.25.1 用独立「http2 on;」，
+	// 老版本不认该指令、继续 listen … http2（新版只多弃用警告）。
+	listenH2, h2Line := " http2", ""
+	if selfStealNginxHTTP2On() {
+		listenH2, h2Line = "", "    http2 on;\n"
+	}
+	listen4 := fmt.Sprintf("listen %d ssl%s;", port, listenH2)
+	listen6 := fmt.Sprintf("listen [::]:%d ssl%s;", port, listenH2)
 	sniLines := ""
 	if port == 443 {
 		// SNI 分流期间 443 是 stream 的，订阅站写回环后端端口，
@@ -157,15 +164,15 @@ func writeSubSite(cert, prefix string, port int) error {
 		if st := loadSelfStealState(); st.StreamInstalled && st.HTTPSPort > 0 {
 			// stream 会给回环上游带 PROXY 头：listen 要声明 proxy_protocol，
 			// 再把真实客户端 IP 从 PROXY 头取回来（日志/限流才不会恒为回环）。
-			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl http2 proxy_protocol;", st.HTTPSPort)
-			listen6 = fmt.Sprintf("listen [::1]:%d ssl http2 proxy_protocol;", st.HTTPSPort)
+			listen4 = fmt.Sprintf("listen 127.0.0.1:%d ssl%s proxy_protocol;", st.HTTPSPort, listenH2)
+			listen6 = fmt.Sprintf("listen [::1]:%d ssl%s proxy_protocol;", st.HTTPSPort, listenH2)
 			sniLines = strings.TrimSuffix(selfStealSiteProxyDirectives(false, false), "\n")
 		}
 	}
 	conf := fmt.Sprintf(`server {
     %s
     %s
-    server_name %s;
+%s    server_name %s;
 %s
     ssl_certificate %s;
     ssl_certificate_key %s;
@@ -183,7 +190,7 @@ func writeSubSite(cert, prefix string, port int) error {
         log_not_found off;
     }
 }
-`, listen4, listen6, serverName, sniLines, cp, kp, lp.NginxUserDir)
+`, listen4, listen6, h2Line, serverName, sniLines, cp, kp, lp.NginxUserDir)
 	if err := writeVerified(lp.NginxSubConf, []byte(conf), 0644, nginxTest); err != nil {
 		return fmt.Errorf("订阅主站配置未通过 nginx -t: %w", err)
 	}
@@ -292,4 +299,36 @@ func addSubInclude(text, host, port, inc string) (string, bool) {
 		out = append(out, block...)
 	}
 	return strings.Join(out, "\n"), changed
+}
+
+// reListenHTTP2 匹配旧写法 listen … http2;（含 proxy_protocol 顺序两种）。
+var reListenHTTP2 = regexp.MustCompile(`(?m)^(\s*listen\s+[^;]*?)\s+http2(\s+proxy_protocol)?;`)
+
+// healSubSiteHTTP2 把存量订阅主站的 listen … http2 旧写法改成
+// http2 on;（仅 nginx ≥1.25.1 时；老版本保持旧写法不动）。
+// 改完 nginx -t 校验、失败回滚原文件。启动迁移与添加用户前调。
+func healSubSiteHTTP2() {
+	if !selfStealNginxHTTP2On() {
+		return
+	}
+	lp := panelPaths()
+	blob, err := os.ReadFile(lp.NginxSubConf)
+	if err != nil || !reListenHTTP2.Match(blob) {
+		return
+	}
+	out := reListenHTTP2.ReplaceAllString(string(blob), "${1}${2};")
+	if !strings.Contains(out, "http2 on;") {
+		// 在第一条 listen 后补 http2 on;
+		lines := strings.Split(out, "\n")
+		for i, l := range lines {
+			if strings.HasPrefix(strings.TrimSpace(l), "listen ") {
+				lines = append(lines[:i+1], append([]string{"    http2 on;"}, lines[i+1:]...)...)
+				break
+			}
+		}
+		out = strings.Join(lines, "\n")
+	}
+	if writeVerified(lp.NginxSubConf, []byte(out), 0644, nginxTest) == nil {
+		_ = nginxApply()
+	}
 }
