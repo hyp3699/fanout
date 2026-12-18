@@ -68,6 +68,9 @@ type RouteRule struct {
 	// ResolveIP 表示先把域名解析成 IP 再匹配一遍 IP 类条件。
 	// 有 ip_cidr 条目或 geoip: 规则集时自动开启；自定义规则集里有 IP 段时手动勾。
 	ResolveIP bool `json:"resolve_ip,omitempty"`
+	// Notice 是保存成功时带回界面的一句说明（如 warp 后端已自动补装），
+	// 只出现在 SaveRule 的返回值里，不落盘（存盘前清掉）。
+	Notice string `json:"notice,omitempty"`
 }
 
 // RuleSetRef 是规则里引用的一个规则集。
@@ -560,6 +563,9 @@ type buildOptions struct {
 	Foreign foreignConf
 	// DirectTag 是直连出站的 tag（已有的 direct，没有时是 fanout-direct），由 buildFanoutFiles 填
 	DirectTag string
+	// WarpBackend 是 warp-40000 自动补装的 WARP 身份（managed 时由 apply 填）。
+	// 有启用的规则指向 warp-40000 时，生成 endpoint + 本机 socks 入站 + 路由。
+	WarpBackend *warpIdentity
 }
 
 // buildRouteRules 由分流规则生成 route.rules 与 route.rule_set。

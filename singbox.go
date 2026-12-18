@@ -129,6 +129,18 @@ func buildFanoutFiles(rules []*RouteRule, existing []*adoptedInbound, tunnels []
 		}
 	}
 	routeRules, sets := buildRouteRules(rules, liveTags, have, opts)
+
+	// warp-40000 自动补装：有启用的规则指向它、且身份已注册时，
+	// 在 fanout-outbounds.json 里加 wireguard endpoint + 只听本机
+	// 40000 的 socks 入站，路由最前面加一条入站 → endpoint。
+	// 规则删掉/停用后这里自动不再生成，身份保留在状态文件里复用。
+	outDoc := map[string]any{"outbounds": outs}
+	if opts.WarpBackend != nil && rulesNeedWarpBackend(rules) {
+		outDoc["endpoints"] = []any{warpBackendEndpoint(opts.WarpBackend)}
+		outDoc["inbounds"] = []any{warpBackendInbound()}
+		routeRules = append([]any{warpBackendRouteRule()}, routeRules...)
+	}
+
 	route := map[string]any{"rules": routeRules}
 	if len(sets) > 0 {
 		route["rule_set"] = sets
@@ -141,7 +153,7 @@ func buildFanoutFiles(rules []*RouteRule, existing []*adoptedInbound, tunnels []
 		route["final"] = final
 	}
 	return map[string]any{
-		fanoutOutboundsFile: map[string]any{"outbounds": outs},
+		fanoutOutboundsFile: outDoc,
 		fanoutRouteFile:     map[string]any{"route": route},
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Native 是 fanout 自己管理 sing-box 配置的后端。
@@ -126,6 +128,7 @@ func (n *Native) apply(tunnels []*Tunnel) error {
 		RuleSetDir:    ruleSetDir(),
 		LegacyRuleSet: n.runner.legacyRuleSet(),
 		Foreign:       scanForeign(singbox.ConfDir),
+		WarpBackend:   warpBackendIdentity(),
 	}
 	if opts.LegacyRuleSet {
 		opts.RuleSetDir = ""
@@ -438,6 +441,19 @@ func (n *Native) SaveRule(in RuleInput, tunnels []*Tunnel) (*RouteRule, error) {
 	if err := prefetchRuleSets(ruleSetDir(), rule.RuleSets); err != nil {
 		return nil, err
 	}
+	// 目标是 warp-40000 时先确保背后有 WARP 后端：没装就自动补装
+	// （注册身份，apply 时写 endpoint + 本机 socks 入站 + 路由）。
+	// 补装失败直接报错、规则不保存，不写半成品。注册要联网，放在锁外。
+	var notice string
+	if rule.Enabled && rule.Outbound == warpOutboundTag {
+		ctx, cancel := context.WithTimeout(context.Background(), warpRegisterTimout)
+		msg, err := ensureWarpBackend(ctx)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		notice = msg
+	}
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -456,6 +472,7 @@ func (n *Native) SaveRule(in RuleInput, tunnels []*Tunnel) (*RouteRule, error) {
 		return nil, err
 	}
 	c := cloneRule(rule)
+	c.Notice = notice
 	return &c, nil
 }
 
@@ -487,13 +504,78 @@ func (n *Native) MoveRule(id int, delta int, tunnels []*Tunnel) error {
 
 func (n *Native) EnableRule(id int, on bool, tunnels []*Tunnel) error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	_, r := n.store.ruleByID(id)
+	if r == nil {
+		n.mu.Unlock()
+		return fmt.Errorf("规则 %d 不存在", id)
+	}
+	needWarp := on && r.Outbound == warpOutboundTag
+	n.mu.Unlock()
+	if needWarp {
+		// 启用指向 warp-40000 的规则前先补装后端，失败不启用
+		ctx, cancel := context.WithTimeout(context.Background(), warpRegisterTimout)
+		_, err := ensureWarpBackend(ctx)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, r = n.store.ruleByID(id)
 	if r == nil {
 		return fmt.Errorf("规则 %d 不存在", id)
 	}
 	r.Enabled = on
 	return n.apply(tunnels)
+}
+
+// healWarpOutboundAsync 存量自愈：已有启用的规则指向 warp-40000、
+// 但后端还没补装时，后台补装并重写配置，用户不用删规则重建。
+// 打开分流页（ExitsOf）时调用；有节流，失败只记日志、下次再试。
+var warpHealState struct {
+	sync.Mutex
+	running bool
+	last    time.Time
+}
+
+func (n *Native) HealWarpOutbound(tunnels []*Tunnel) {
+	n.mu.Lock()
+	need := rulesNeedWarpBackend(n.store.Rules)
+	n.mu.Unlock()
+	if !need || warpBackendIdentity() != nil {
+		return
+	}
+	warpHealState.Lock()
+	if warpHealState.running || time.Since(warpHealState.last) < warpHealMinGap {
+		warpHealState.Unlock()
+		return
+	}
+	warpHealState.running = true
+	warpHealState.last = time.Now()
+	warpHealState.Unlock()
+	go func() {
+		defer func() {
+			warpHealState.Lock()
+			warpHealState.running = false
+			warpHealState.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), warpRegisterTimout)
+		msg, err := ensureWarpBackend(ctx)
+		cancel()
+		if err != nil {
+			log.Printf("warp-40000 后端自愈补装失败: %v", err)
+			return
+		}
+		if msg != "" {
+			log.Printf("warp-40000 后端自愈: %s", msg)
+		}
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if err := n.apply(tunnels); err != nil {
+			log.Printf("warp-40000 后端自愈后重写配置失败: %v", err)
+		}
+	}()
 }
 
 // Rebind 在出口换了节点之后，把指向旧节点的规则改指新节点。

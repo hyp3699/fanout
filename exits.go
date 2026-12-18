@@ -143,6 +143,8 @@ func (m *Manager) ExitsOf() ExitsView {
 		view.Inbounds = list
 	}
 	view.Outbounds, view.RuleSets = p.Existing()
+	// 存量自愈：已有规则指向 warp-40000 但后端没装时后台补装，不用删规则重建
+	p.HealWarpOutbound(tunnels)
 	view.Rules = ruleViews(p.Rules(), view.Exits, byHost, list, view.Outbounds, view.RuleSets)
 	for _, rv := range view.Rules {
 		if rv.Target != "exit" {

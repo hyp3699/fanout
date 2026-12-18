@@ -4559,6 +4559,12 @@ async function run(name, want, fn){
   assert(el('#toast').textContent.includes('重新创建出口后再导出'), '存量无配置时提示重新创建');
   assert(!el('#ovpnbox').classList.contains('open'), '导出失败不开弹窗');
   ctx.fetch = realFetchOvpn;
+  // v1.7.52：选 warp-40000 保存时提示自动安装，保存结果 notice 进 toast
+  assert(appJsNoExport.includes("body.outbound === 'warp-40000'") &&
+    appJsNoExport.includes('warp 出站没装后端时会自动安装'),
+    '选 warp 出站保存时有自动安装提示');
+  assert(appJsNoExport.includes('saved.notice') && appJsNoExport.includes("'已保存。' + saved.notice"),
+    '保存结果的补装说明进 toast');
 }
 
 // ---- WireGuard 分流规则与限速页 ----

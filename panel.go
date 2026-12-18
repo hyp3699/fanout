@@ -33,6 +33,8 @@ type Panel interface {
 	MoveRule(id int, delta int, tunnels []*Tunnel) error
 	// EnableRule 启用或停用一条规则，停用的规则不写进配置。
 	EnableRule(id int, on bool, tunnels []*Tunnel) error
+	// HealWarpOutbound 存量自愈：已有规则指向 warp-40000 但后端没装时后台补装。
+	HealWarpOutbound(tunnels []*Tunnel)
 
 	// Rebind 在出口换了节点之后，把指向旧节点的规则改指新节点。
 	Rebind(oldHost string, target *Tunnel, tunnels []*Tunnel) error

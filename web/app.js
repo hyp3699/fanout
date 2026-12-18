@@ -777,14 +777,15 @@ $('#rsave').onclick = async e => {
   const btn = e.target.closest('button');
   btn.disabled = true;
   $('#rhint').className = 'count';
-  $('#rhint').textContent = body.rule_sets.length ? '正在下载校验规则集…' : '保存中…';
+  $('#rhint').textContent = body.rule_sets.length ? '正在下载校验规则集…'
+    : (body.outbound === 'warp-40000' && body.enabled ? '保存中…（warp 出站没装后端时会自动安装，可能要等几秒）' : '保存中…');
   try{
-    await api('/api/rules/save', {
+    const saved = await api('/api/rules/save', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify(body),
     });
-    toast('已保存');
+    toast(saved && saved.notice ? '已保存。' + saved.notice : '已保存');
     closeModal('rulebox');
     poll();
   }catch(err){
