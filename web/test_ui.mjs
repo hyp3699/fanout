@@ -1102,6 +1102,14 @@ ctx.openFwManage(23457);
 assert(el('#fwmtitle').textContent.includes('23457'), '管理弹窗能打开');
 assert(el('#fwmbody').innerHTML.includes('保存 IP 限制'), '管理弹窗有保存按钮');
 assert(el('#fwmbody').innerHTML.includes('关闭 UDP') && !el('#fwmbody').innerHTML.includes('关闭 TCP'), '管理弹窗只给已放行的协议提供关闭按钮');
+// CDN IP 保存时自动同步：不再提示去脚本菜单，状态显示各厂商段数与上次同步
+assert(!fs.readFileSync('web/admin.js', 'utf8').includes('脚本菜单里同步'), '界面不再提示去脚本菜单同步 CDN IP');
+ctx.fwSetCDNWarn('fwm', { total: 0, vendors: {} });
+assert(el('#fwmCDNWarn').textContent.includes('保存时会自动同步'), '集合为空时提示保存自动同步');
+ctx.fwSetCDNWarn('fwm', { total: 100, vendors: { cloudflare: [15, 7], gcore: [40, 30], aws: [5, 3] }, last_update: '2026-12-18 10:00:00' });
+assert(el('#fwmCDNWarn').textContent.includes('Cloudflare 22 段') && el('#fwmCDNWarn').textContent.includes('上次同步 2026-12-18'), 'CDN 状态显示各厂商段数与上次同步时间');
+assert(ctx.fwCDNSyncText({ cdn_sync: { counts: { cloudflare: [15, 7], gcore: [978, 830], aws: [52, 37] } } }).includes('CDN IP 已同步：Cloudflare 22 段、Gcore 1808 段、AWS 89 段'), '保存 toast 带三家同步段数');
+assert(ctx.fwCDNSyncText({ cdn_sync: { counts: { cloudflare: [15, 7] }, failed: { gcore: 'x' }, kept_old: { gcore: true } } }).includes('Gcore 同步失败，保留旧数据'), '部分失败 toast 说明保留旧数据');
 // 放行弹窗
 responses['api/firewall'] = { listening: [{ port: 8443, tcp: true, udp: true, tag: '', source: 'ss', process: 'sing-box' }, { port: 53, tcp: false, udp: true, tag: 'vless-ws-1', source: 'sing-box', process: 'sing-box' }], ss_ok: true, cdn: { ready: true, total: 100, sets: {} }, firewall: { available: true, policy: 'accept', allowed: [], cdn: { ready: true, total: 100, sets: {} } } };
 await ctx.openFwAllow();
@@ -4205,7 +4213,7 @@ async function run(name, want, fn){
 {
   ctx.renderWarp([
     {id: 'w1', name: 'WARP', type: 'wireguard', endpoint: '162.159.192.6:2408',
-     created_at: '2026-12-16 17:30:00', account_type: 'free', has_license: false,
+     created_at: '2026-12-16 17:30:00', account_type: 'free', has_license: false, revocable: true,
      link: 'wg://162.159.192.6:2408?private_key=AAA%3D&local_address=172.16.0.2/32#WARP',
      json: '{"type":"wireguard"}'},
     {id: 'w2', name: 'WARP-MASQUE', type: 'masque', endpoint: '162.159.198.2:443',
@@ -4263,6 +4271,33 @@ async function run(name, want, fn){
     ctx.copy = realCopy;
     assert(copied.length === 3 && copied[0][0].startsWith('throne://') && copied[1][0].includes('masque-client') &&
       copied[2][0].startsWith('masque://') && copied[2][1] === '已复制链接', 'WARP 复制 Throne/JSON/链接 内容与提示对 ' + JSON.stringify(copied));
+    // 点删除直接删、不弹窗：无确认直接发请求，toast 区分三种结果
+    let confirmCalls = 0;
+    const realConfirm = ctx.confirmBox;
+    ctx.confirmBox = async () => { confirmCalls++; return false; };
+    const clickWarp = async (wid, act) => {
+      const card = {dataset: {warp: wid}};
+      const fakeBtn = {dataset: {wact: act}, closest: sel => sel === '[data-warp]' ? card : null};
+      for(const [t, fn] of docListeners) if(t === 'click')
+        await fn({target: {closest: sel => sel === '[data-wact]' ? fakeBtn : null}});
+    };
+    const delCases = [
+      [{ok: true, revoked: true, nodes: []}, '已删除并作废'],
+      [{ok: true, revoked: false, revoke_error: 'HTTP 500', nodes: []}, '已删除但作废失败，链接仍可用'],
+      [{ok: true, revoked: false, nodes: []}, '旧身份已删除，链接仍可用'],
+    ];
+    for(const [resp, want] of delCases){
+      responses['api/warp/delete'] = resp;
+      await clickWarp('w1', 'delete');
+      assert(el('#toast').textContent === want,
+        'WARP 删除 toast 应为「' + want + '」，实际「' + el('#toast').textContent + '」');
+    }
+    responses['api/warp/regen'] = {ok: true, revoked: false, revoke_error: 'HTTP 500', nodes: []};
+    await clickWarp('w1', 'regen');
+    assert(el('#toast').textContent === '已重新生成，但旧身份作废失败，旧链接仍可用',
+      'WARP 重新生成注销失败 toast，实际「' + el('#toast').textContent + '」');
+    ctx.confirmBox = realConfirm;
+    assert(confirmCalls === 0, 'WARP 删除/重新生成不弹确认窗');
   }
   const webGoWarp = fs.readFileSync('web.go', 'utf8');
   assert(!webGoWarp.includes('不经过这台服务器'), 'WARP 区无说明提示行');

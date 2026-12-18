@@ -135,12 +135,14 @@ func TestWarpNames(t *testing.T) {
 
 // fakeWarpAPI 是本地假 Cloudflare 注册接口，记录请求并返回脱敏样例回答。
 type fakeWarpAPI struct {
-	t         *testing.T
-	peerPEM   string
-	regBody   map[string]any
-	enrollReq map[string]any
-	boundLic  string
-	rateLimit bool
+	t          *testing.T
+	peerPEM    string
+	regBody    map[string]any
+	enrollReq  map[string]any
+	boundLic   string
+	rateLimit  bool
+	revoked    []string // DELETE /reg/{id} 注销过的 device_id
+	revokeFail bool     // 注销接口回 500
 }
 
 func (f *fakeWarpAPI) handler() http.Handler {
@@ -168,11 +170,25 @@ func (f *fakeWarpAPI) handler() http.Handler {
 		  }}`, base64.StdEncoding.EncodeToString([]byte{1, 2, 3}), warpTestPeer)
 	})
 	mux.HandleFunc("/v0a2158/reg/device-1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token-1" {
+			f.t.Errorf("enroll/注销没带 Bearer token: %v", r.Header)
+		}
+		if r.Header.Get("User-Agent") != "okhttp/3.12.1" ||
+			r.Header.Get("CF-Client-Version") != "a-6.30-3596" {
+			f.t.Errorf("enroll/注销请求头不对: %v", r.Header)
+		}
+		if r.Method == http.MethodDelete {
+			if f.revokeFail {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"error":"revoke failed"}`)
+				return
+			}
+			f.revoked = append(f.revoked, "device-1")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodPatch {
 			f.t.Errorf("enroll 方法应为 PATCH，实际 %s", r.Method)
-		}
-		if r.Header.Get("Authorization") != "Bearer token-1" {
-			f.t.Errorf("enroll 没带 Bearer token: %v", r.Header)
 		}
 		_ = json.NewDecoder(r.Body).Decode(&f.enrollReq)
 		// enroll 回答的 peer 公钥是 PEM 形态
@@ -244,6 +260,15 @@ func TestWarpRegisterWireGuard(t *testing.T) {
 		id.IPv4 != "172.16.0.2" || id.PeerPublicKey != warpTestPeer {
 		t.Fatalf("身份字段不对: %+v", id)
 	}
+	// 注销凭据落盘（token + host/版本），但绝不进前端返回
+	if id.DeviceID != "device-1" || id.DeviceToken != "token-1" ||
+		id.APIVersion != "v0a2158" || id.APIHost == "" || !id.revocable() {
+		t.Fatalf("注销凭据没存: %+v", id)
+	}
+	pubBlob, _ := json.Marshal(id.public())
+	if strings.Contains(string(pubBlob), "token-1") || !id.public().Revocable {
+		t.Fatalf("前端返回不该带 token、应标 revocable: %s", pubBlob)
+	}
 }
 
 func TestWarpRegisterMasqueAndLicense(t *testing.T) {
@@ -296,7 +321,7 @@ func TestWarpRegisterRateLimited(t *testing.T) {
 }
 
 func TestWarpStoreAndHandlers(t *testing.T) {
-	setupFakeWarp(t)
+	f := setupFakeWarp(t)
 	dir := t.TempDir()
 	old := layoutOverride
 	layoutOverride = &panelLayout{WarpFile: filepath.Join(dir, "warp-nodes.json")}
@@ -347,10 +372,88 @@ func TestWarpStoreAndHandlers(t *testing.T) {
 	if pr["error"] == nil || !strings.Contains(pr["error"].(string), "不做优选") {
 		t.Fatalf("MASQUE 优选应拒绝: %v", pr)
 	}
-	// 删除
+	// 删除默认作废：先注销注册再删记录
 	del := call(handleWarpDelete, http.MethodPost, fmt.Sprintf(`{"id":%q}`, id))
-	if del["error"] != nil || len(del["nodes"].([]any)) != 0 {
+	if del["error"] != nil || len(del["nodes"].([]any)) != 0 || del["revoked"] != true {
 		t.Fatalf("删除失败: %v", del)
+	}
+	if len(f.revoked) != 1 || f.revoked[0] != "device-1" {
+		t.Fatalf("删除没先注销注册: %v", f.revoked)
+	}
+}
+
+// 删除/重新生成的注销分支：注销失败也删记录/换新身份，回答带
+// revoke_error；存量无 token 身份删除只删记录、不调注销。
+func TestWarpRevokeBranches(t *testing.T) {
+	f := setupFakeWarp(t)
+	dir := t.TempDir()
+	old := layoutOverride
+	layoutOverride = &panelLayout{WarpFile: filepath.Join(dir, "warp-nodes.json")}
+	t.Cleanup(func() { layoutOverride = old })
+
+	call := func(handler http.HandlerFunc, body string) map[string]any {
+		req := httptest.NewRequest(http.MethodPost, "/api/warp", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("接口回答不是 JSON: %s", rec.Body.String())
+		}
+		return out
+	}
+	seed := func(nodes ...*warpIdentity) {
+		warpStoreMu.Lock()
+		defer warpStoreMu.Unlock()
+		if err := saveWarpStoreLocked(&warpStore{Nodes: nodes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func() []*warpIdentity {
+		warpStoreMu.Lock()
+		defer warpStoreMu.Unlock()
+		return loadWarpStoreLocked().Nodes
+	}
+	revocable := &warpIdentity{ID: "n1", Name: "WARP", Type: "wireguard",
+		PrivateKey: "priv", PeerPublicKey: warpTestPeer, IPv4: "172.16.0.2",
+		Endpoint: "162.159.192.6:2408", DeviceID: "device-1", DeviceToken: "token-1",
+		APIHost: warpAPIBase, APIVersion: "v0a2158"}
+
+	// 注销失败：删除照样删记录，回答带 revoke_error、revoked=false
+	seed(revocable)
+	f.revokeFail = true
+	del := call(handleWarpDelete, `{"id":"n1"}`)
+	if del["error"] != nil || del["revoked"] != false || del["revoke_error"] == nil ||
+		len(stored()) != 0 || len(f.revoked) != 0 {
+		t.Fatalf("注销失败删除应照删记录并带 revoke_error: %v stored=%d revoked=%v", del, len(stored()), f.revoked)
+	}
+	// 注销失败：重新生成照样换新身份，回答带 revoke_error
+	seed(revocable)
+	regen := call(handleWarpRegen, `{"id":"n1"}`)
+	if regen["error"] != nil || regen["revoked"] != false || regen["revoke_error"] == nil ||
+		stored()[0].PrivateKey == "priv" {
+		t.Fatalf("注销失败重新生成应照换新身份并带 revoke_error: %v", regen)
+	}
+	// 注销成功：重新生成先注销旧身份，换新身份且新凭据落盘
+	f.revokeFail = false
+	regen = call(handleWarpRegen, `{"id":"n1"}`)
+	if regen["error"] != nil || len(f.revoked) != 1 {
+		t.Fatalf("重新生成应先注销旧身份: %v revoked=%v", regen, f.revoked)
+	}
+	if n := stored()[0]; n.PrivateKey == "priv" || !n.revocable() || n.DeviceToken != "token-1" {
+		t.Fatalf("重新生成后新身份凭据不对: %+v", n)
+	}
+	// 存量无 token：删除只删记录、不调注销、回答 revoked=false
+	seed(&warpIdentity{ID: "old1", Name: "WARP", Type: "wireguard",
+		PrivateKey: "priv", PeerPublicKey: warpTestPeer, IPv4: "172.16.0.2",
+		Endpoint: "162.159.192.6:2408", DeviceID: "device-1"})
+	before := len(f.revoked)
+	del = call(handleWarpDelete, `{"id":"old1"}`)
+	if del["error"] != nil || del["revoked"] != false || len(stored()) != 0 ||
+		len(f.revoked) != before {
+		t.Fatalf("存量身份删除应只删记录不注销: %v revoked=%v", del, f.revoked)
+	}
+	if pub := (&warpIdentity{DeviceID: "device-1"}).public(); pub.Revocable {
+		t.Fatalf("存量身份不应标 revocable")
 	}
 }
 

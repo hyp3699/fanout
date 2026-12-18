@@ -45,7 +45,10 @@ import (
 //
 // 身份存 /etc/sing-box/warp-nodes.json（0600），含私钥；接口都在登录
 // 中间件之后、仅管理员可见；私钥不进日志、不进订阅。device token
-// 不落盘（绑定 license 在生成当下用，用完即弃）。
+// 与注册成功的 host/版本一并落盘（与私钥同级敏感，不进前端返回），
+// 删除/重新生成时先用它调 DELETE /reg/{id} 注销注册，客户端链接
+// 随之失效；注销失败不拦删除，toast 明示链接仍可用。存量身份没存
+// token，作废不了，删除后 toast 同样明示。
 
 var (
 	// 注册接口 host / 版本按 Throne 的顺序挨个试。Cloudflare 隔段时间
@@ -72,6 +75,16 @@ type warpIdentity struct {
 	License       string `json:"license,omitempty"`
 	AccountType   string `json:"account_type,omitempty"` // free / unlimited（绑定 license 后）
 	DeviceID      string `json:"device_id,omitempty"`
+	// 注销注册用（DELETE /reg/{device_id}）：token 与私钥同级敏感，
+	// 只落盘、绝不进前端返回/日志/订阅。存量身份这三项为空，作废不了。
+	DeviceToken string `json:"device_token,omitempty"`
+	APIHost     string `json:"api_host,omitempty"`    // 注册成功的接口 host
+	APIVersion  string `json:"api_version,omitempty"` // 注册成功的接口版本路径
+}
+
+// revocable 表示这条身份能注销作废（存了 device_id + token）。
+func (w *warpIdentity) revocable() bool {
+	return w.DeviceID != "" && w.DeviceToken != ""
 }
 
 // link 拼 wg:// 分享链接，格式与 Throne 生成的一致：
@@ -230,6 +243,7 @@ type warpPublic struct {
 	IPv6        string `json:"ipv6,omitempty"`
 	AccountType string `json:"account_type,omitempty"`
 	HasLicense  bool   `json:"has_license"`
+	Revocable   bool   `json:"revocable"` // 删除时能注销作废（存量旧身份为 false）
 	Link        string `json:"link"`
 	JSON        string `json:"json,omitempty"`   // sing-box endpoint 片段（wireguard / masque-client）
 	Throne      string `json:"throne,omitempty"` // MASQUE 的 throne://add/ 链接
@@ -239,7 +253,7 @@ func (w *warpIdentity) public() warpPublic {
 	p := warpPublic{
 		ID: w.ID, Name: w.Name, Type: w.Type, CreatedAt: w.CreatedAt, Endpoint: w.Endpoint,
 		IPv4: w.IPv4, IPv6: w.IPv6, AccountType: w.AccountType,
-		HasLicense: w.boundLicense() != "", Link: w.link(),
+		HasLicense: w.boundLicense() != "", Revocable: w.revocable(), Link: w.link(),
 	}
 	if p.Type == "" {
 		p.Type = "wireguard"
@@ -461,6 +475,12 @@ func warpRegister(ctx context.Context, tunnelType, license string) (*warpIdentit
 				}
 				dev = enrolled
 			}
+			// 注销凭据落盘：token 取 enroll 后的设备对象（MASQUE 与
+			// WireGuard 是同一注册，注销注册两种链接一并失效）。
+			id.DeviceID = dev.ID
+			id.DeviceToken = dev.Token
+			id.APIHost = host
+			id.APIVersion = version
 			var bindErr error
 			if license != "" {
 				acct, err := warpBindLicense(ctx, host, version, dev, license)
@@ -517,6 +537,14 @@ func warpEnrollMasque(ctx context.Context, host, version string, dev *warpDevice
 	enrolled, err := warpParseDevice(blob)
 	if err != nil {
 		return nil, err
+	}
+	// enroll 是同一注册换密钥，回答不带 id/token 时沿用注册时的
+	// （注销、绑 license 都靠它们）。
+	if enrolled.ID == "" {
+		enrolled.ID = dev.ID
+	}
+	if enrolled.Token == "" {
+		enrolled.Token = dev.Token
 	}
 	peerPub, err := warpParsePeerPublicKey(enrolled.PeerPublicKey)
 	if err != nil {
@@ -631,10 +659,10 @@ func warpDo(ctx context.Context, method, url string, body []byte, token string) 
 	defer resp.Body.Close()
 	blob, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, &warpRateLimited{msg: "Cloudflare 限流了注册请求（HTTP 429），等一会儿再试；一直这样可能是注册接口版本变了"}
+		return nil, &warpRateLimited{msg: "Cloudflare 限流了请求（HTTP 429），等一会儿再试；一直这样可能是注册接口版本变了"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("WARP 注册失败（HTTP %d）：%s", resp.StatusCode, trimOut(string(blob)))
+		return nil, fmt.Errorf("Cloudflare 接口请求失败（HTTP %d）：%s", resp.StatusCode, trimOut(string(blob)))
 	}
 	return blob, nil
 }
@@ -721,6 +749,34 @@ func warpBindLicense(ctx context.Context, host, version string, dev *warpDevice,
 	}
 	_ = json.Unmarshal(blob, &acct)
 	return acct.AccountType, nil
+}
+
+// warpRevoke 注销一条身份的 Cloudflare 注册（DELETE /reg/{device_id}，
+// Bearer token 认证，请求头与注册时一致），成功后客户端链接立即失效。
+// host/版本用注册成功时存下的，存量缺失时退回当前首选。调用方须先
+// 确认 id.revocable()；失败返回错误，调用方照样删记录并明示链接仍可用。
+func warpRevoke(ctx context.Context, id *warpIdentity) error {
+	if !id.revocable() {
+		return fmt.Errorf("这条身份没存注销凭据，作废不了")
+	}
+	host := id.APIHost
+	if host == "" {
+		host = warpAPIHosts[0]
+		if warpAPIBase != "" {
+			host = warpAPIBase
+		}
+	}
+	version := id.APIVersion
+	if version == "" {
+		version = warpAPIVersions[0]
+	}
+	_, err := warpDo(ctx, http.MethodDelete,
+		warpAPIURL(host, version, "/reg/"+url.PathEscape(id.DeviceID)), nil, id.DeviceToken)
+	if err != nil {
+		// 错误里绝不能带 token 原文（会进操作日志）。
+		return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), id.DeviceToken, "***"))
+	}
+	return nil
 }
 
 // ---- endpoint 优选（服务器侧探针） ----
@@ -1242,6 +1298,21 @@ func handleWarpDelete(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusOK, "这个 WARP 节点不在了")
 		return
 	}
+	name := found.Name
+	revoked := false
+	revokeErr := ""
+	if found.revocable() {
+		// 删除默认作废：先注销注册再删记录；注销失败也继续删记录
+		// （不拦，免得节点永远删不掉），结果在回答里带 revoke_error，
+		// 前端 toast 明示链接仍可用。持锁注销，防并发重新生成把
+		// 身份换掉后删错。
+		if err := warpRevoke(r.Context(), found); err != nil {
+			revokeErr = err.Error()
+			recordOp("删除 WARP 节点注销", name, err)
+		} else {
+			revoked = true
+		}
+	}
 	kept := s.Nodes[:0]
 	for _, n := range s.Nodes {
 		if n.ID != req.ID {
@@ -1255,8 +1326,12 @@ func handleWarpDelete(w http.ResponseWriter, r *http.Request) {
 		c.fail(http.StatusOK, "删除保存失败：%v", err)
 		return
 	}
-	recordOp("删除 WARP 节点", found.Name, nil)
-	c.ok(map[string]any{"ok": true, "nodes": warpList()})
+	recordOp("删除 WARP 节点", name, nil)
+	resp := map[string]any{"ok": true, "revoked": revoked, "nodes": warpList()}
+	if revokeErr != "" {
+		resp["revoke_error"] = revokeErr
+	}
+	c.ok(resp)
 }
 
 // handleWarpEndpoint 手动改 endpoint（IP:端口或域名:端口）。
@@ -1308,7 +1383,12 @@ func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
 	}
 	warpStoreMu.Lock()
 	s := loadWarpStoreLocked()
-	old := warpFindLocked(s, req.ID)
+	found := warpFindLocked(s, req.ID)
+	var old *warpIdentity
+	if found != nil {
+		cp := *found
+		old = &cp
+	}
 	warpStoreMu.Unlock()
 	if old == nil {
 		c.fail(http.StatusOK, "这个 WARP 节点不在了")
@@ -1323,10 +1403,27 @@ func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
 	if typ == "" {
 		typ = "wireguard"
 	}
+	// 先注销旧身份再生成新身份；注销失败也继续（不拦），结果带
+	// revoke_error，前端 toast 明示旧链接仍可用。存量无 token 的
+	// 旧身份作废不了，直接换新。
+	revoked := false
+	revokeErr := ""
+	if old.revocable() {
+		if err := warpRevoke(r.Context(), old); err != nil {
+			revokeErr = err.Error()
+			recordOp("重新生成 WARP 节点注销旧身份", old.Name, err)
+		} else {
+			revoked = true
+		}
+	}
 	fresh, bindErr, err := warpRegister(r.Context(), typ, license)
 	if err != nil {
 		recordOp("重新生成 WARP 节点", old.Name, err)
-		c.fail(http.StatusOK, "%s（旧身份没动）", err.Error())
+		if revoked {
+			c.fail(http.StatusOK, "%s（旧身份已注销作废，旧链接已失效，请再点一次重新生成）", err.Error())
+		} else {
+			c.fail(http.StatusOK, "%s（旧身份没动）", err.Error())
+		}
 		return
 	}
 	warpStoreMu.Lock()
@@ -1352,7 +1449,10 @@ func handleWarpRegen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recordOp("重新生成 WARP 节点", n.Name, bindErr)
-	resp := map[string]any{"ok": true, "node": n.public(), "nodes": warpList()}
+	resp := map[string]any{"ok": true, "revoked": revoked, "node": n.public(), "nodes": warpList()}
+	if revokeErr != "" {
+		resp["revoke_error"] = revokeErr
+	}
 	if bindErr != nil {
 		resp["license_error"] = "license 绑定失败，身份按免费版保存：" + bindErr.Error()
 	}

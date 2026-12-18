@@ -42,18 +42,20 @@ type panelLayout struct {
 	NginxSitesEnabledDir string // /etc/nginx/sites-enabled（扫描已有 443 站点）
 	NginxStreamConf      string // /etc/nginx/fanout-selfsteal-stream.conf
 
-	QuickDir      string // /etc/sing-box/quick（临时隧道日志与标记）
-	QuickBin      string // /etc/sing-box/cloudflared
-	QuickUnitDir  string // systemd 单元目录
-	CFTokenFile   string // /etc/sing-box/token
-	CFGlobalFile  string // 网页保存的 Global Key（脚本只放环境变量，这里落盘 0600）
-	CFCredsFile   string // 多凭证列表（命名凭证 + 各域名默认凭证，0600）
-	WarpFile      string // WARP 节点身份列表（/etc/sing-box/warp-nodes.json，0600，含私钥）
-	SelfStealFile string // 偷自己伪装站状态（/etc/sing-box/selfsteal.json，0600，含网盘密码）
-	SelfStealDir  string // 偷自己伪装站数据目录（网盘文件与二进制）
-	AcmeSh        string // acme.sh 路径
-	FanoutDir     string // /var/lib/fanout
-	SubServiceURL string // 订阅服务地址（脚本写死 127.0.0.1:18080）
+	QuickDir          string // /etc/sing-box/quick（临时隧道日志与标记）
+	QuickBin          string // /etc/sing-box/cloudflared
+	QuickUnitDir      string // systemd 单元目录
+	CFTokenFile       string // /etc/sing-box/token
+	CFGlobalFile      string // 网页保存的 Global Key（脚本只放环境变量，这里落盘 0600）
+	CFCredsFile       string // 多凭证列表（命名凭证 + 各域名默认凭证，0600）
+	CDNCountsFile     string // CDN IP 段数计数（/etc/sing-box/cdn-ip-counts，与脚本共用）
+	CDNLastUpdateFile string // CDN IP 上次全同步时间（/etc/sing-box/cdn-ip-last-update，与脚本共用）
+	WarpFile          string // WARP 节点身份列表（/etc/sing-box/warp-nodes.json，0600，含私钥）
+	SelfStealFile     string // 偷自己伪装站状态（/etc/sing-box/selfsteal.json，0600，含网盘密码）
+	SelfStealDir      string // 偷自己伪装站数据目录（网盘文件与二进制）
+	AcmeSh            string // acme.sh 路径
+	FanoutDir         string // /var/lib/fanout
+	SubServiceURL     string // 订阅服务地址（脚本写死 127.0.0.1:18080）
 }
 
 // layoutOverride 只给单测用，置空即回到真实路径。
@@ -95,6 +97,8 @@ func panelPaths() panelLayout {
 		CFTokenFile:          filepath.Join(base, "token"),
 		CFGlobalFile:         filepath.Join(base, "cf-global.json"),
 		CFCredsFile:          filepath.Join(base, "cf-creds.json"),
+		CDNCountsFile:        filepath.Join(base, "cdn-ip-counts"),
+		CDNLastUpdateFile:    filepath.Join(base, "cdn-ip-last-update"),
 		WarpFile:             filepath.Join(base, "warp-nodes.json"),
 		SelfStealFile:        filepath.Join(base, "selfsteal.json"),
 		SelfStealDir:         filepath.Join(base, "selfsteal"),

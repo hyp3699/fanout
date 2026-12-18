@@ -106,6 +106,8 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 		CFTokenFile:          filepath.Join(dir, "token"),
 		CFGlobalFile:         filepath.Join(dir, "cf-global.json"),
 		CFCredsFile:          filepath.Join(dir, "cf-creds.json"),
+		CDNCountsFile:        filepath.Join(dir, "cdn-ip-counts"),
+		CDNLastUpdateFile:    filepath.Join(dir, "cdn-ip-last-update"),
 		SelfStealFile:        filepath.Join(dir, "selfsteal.json"),
 		SelfStealDir:         filepath.Join(dir, "selfsteal"),
 		AcmeSh:               filepath.Join(dir, ".acme.sh", "acme.sh"),
@@ -126,6 +128,9 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 	oldLayout, oldExec, oldExecEnv, oldAvail := layoutOverride, adminExec, adminExecEnv, cmdAvailable
 	oldDNS, oldModDirs, oldOsr := selfStealDNSCheck, nginxStdModuleDirs, osReleasePath
 	oldVerify := selfStealVerifySite
+	oldCDNFetch := cdnFetch
+	// 单测默认不真拉 CDN 数据源；同步本身的测试单独替换成固定样本。
+	cdnFetch = func(string) ([]byte, error) { return nil, fmt.Errorf("test: no network") }
 	selfStealDNSCheck = func(string) error { return nil }
 	// 测试里没有真 nginx 听伪装站回环端口，自检默认放行；
 	// 自检本身的测试单独替换回真实现/失败实现。
@@ -145,6 +150,7 @@ func setupPanel(t *testing.T) (panelLayout, *fakeExec) {
 		layoutOverride = oldLayout
 		selfStealDNSCheck = oldDNS
 		selfStealVerifySite = oldVerify
+		cdnFetch = oldCDNFetch
 		nginxStdModuleDirs, osReleasePath = oldModDirs, oldOsr
 		adminExec = oldExec
 		adminExecEnv = oldExecEnv

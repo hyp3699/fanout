@@ -826,9 +826,11 @@ func ensureCDNSets() error {
 
 // cdnStatus 是 CDN 集合的状态。
 type cdnStatus struct {
-	Ready bool           `json:"ready"` // 6 个集合都在且元素总数 > 0
-	Total int            `json:"total"` // 元素总数
-	Sets  map[string]int `json:"sets"`  // 集合名 -> 元素数
+	Ready      bool              `json:"ready"`                 // 6 个集合都在且元素总数 > 0
+	Total      int               `json:"total"`                 // 元素总数
+	Sets       map[string]int    `json:"sets"`                  // 集合名 -> 元素数
+	Vendors    map[string][2]int `json:"vendors"`               // 厂商 key -> [IPv4 段数, IPv6 段数]
+	LastUpdate string            `json:"last_update,omitempty"` // 上次三家全同步成功时间
 }
 
 // countSetElements 数 nft list set 输出里 elements = { ... } 的元素个数。
@@ -857,7 +859,7 @@ func countSetElements(out string) int {
 
 // cdnSetsStatus 统计 6 个 CDN 集合的元素数。
 func cdnSetsStatus() cdnStatus {
-	st := cdnStatus{Sets: map[string]int{}}
+	st := cdnStatus{Sets: map[string]int{}, Vendors: map[string][2]int{}, LastUpdate: cdnLastUpdate()}
 	if !haveCmd("nft") {
 		return st
 	}
@@ -871,36 +873,69 @@ func cdnSetsStatus() cdnStatus {
 			st.Sets[set] = n
 			st.Total += n
 		}
+		st.Vendors[v.key] = [2]int{st.Sets[v.set4], st.Sets[v.set6]}
 	}
 	st.Ready = len(st.Sets) == 6 && st.Total > 0
 	return st
 }
 
-// allowPortIP 放行端口，可选协议与 IP 限制。先删该端口+协议的旧规则再写新规则，
-// 写完 saveNftRules；失败回滚到操作前。
+// allowPortIP 放行端口，可选协议与 IP 限制（allowPortIPSync 的简版）。
 func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error {
+	_, err := allowPortIPSync(port, proto, ipMode, customIPs, cdn)
+	return err
+}
+
+// allowPortIPSync 放行端口，可选协议与 IP 限制。先删该端口+协议的旧规则再写新规则，
+// 写完 saveNftRules；失败回滚到操作前。
+//
+// 选「仅 CDN IP」时先后台把 Cloudflare / Gcore / AWS 三家回源 IP 一起同步
+// （syncCDNIPs），再应用限制：某家同步失败但集合里还有旧数据就用旧数据继续，
+// 所选厂商同步失败且集合为空才中止（不写空集合规则、旧规则不动），
+// 免得把端口锁死。同步结果随返回值给前端拼提示。
+func allowPortIPSync(port int, proto, ipMode string, customIPs, cdn []string) (*cdnSyncResult, error) {
 	if !validPort(port) {
-		return fmt.Errorf("端口无效: %d", port)
+		return nil, fmt.Errorf("端口无效: %d", port)
 	}
 	protos, err := parseProtoList(proto)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := validateIPMode(ipMode, customIPs, cdn); err != nil {
-		return err
+		return nil, err
 	}
 	if !haveCmd("nft") {
-		return fmt.Errorf("没有 nft 命令，无法放行端口")
+		return nil, fmt.Errorf("没有 nft 命令，无法放行端口")
 	}
 	if err := ensureNftBase(); err != nil {
-		return err
+		return nil, err
 	}
+	var syncRes *cdnSyncResult
 	if ipMode == ipModeCDN {
 		if err := ensureCDNSets(); err != nil {
-			return err
+			return nil, err
 		}
-		if st := cdnSetsStatus(); !st.Ready {
-			return fmt.Errorf("CDN IP 集合是空的（还没同步过），请先在脚本菜单里同步 CDN IP 再用“仅 CDN IP”")
+		syncRes = syncCDNIPs()
+		selected := cdn
+		if len(selected) == 0 {
+			for _, v := range cdnVendors {
+				selected = append(selected, v.key)
+			}
+		}
+		st := cdnSetsStatus()
+		for _, key := range selected {
+			for _, v := range cdnVendors {
+				if v.key != key {
+					continue
+				}
+				// 同步成功算有数据（集合计数可能还没刷新）；失败看旧集合。
+				if _, ok := syncRes.Counts[key]; ok {
+					continue
+				}
+				if st.Sets[v.set4]+st.Sets[v.set6] == 0 {
+					return syncRes, fmt.Errorf("CDN IP 同步失败（%s：%s），且集合为空，未应用 IP 限制，旧规则不变",
+						v.label, syncRes.Failed[key])
+				}
+			}
 		}
 	}
 	rollback := func(prev []string, protos []string) {
@@ -915,7 +950,7 @@ func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error 
 	for _, pr := range protos {
 		specs, err := buildAllowSpecs(port, pr, ipMode, customIPs, cdn)
 		if err != nil {
-			return err
+			return syncRes, err
 		}
 		newSpecs[pr] = specs
 	}
@@ -925,7 +960,7 @@ func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error 
 		if err != nil {
 			restoreSpecs(prev)
 			_ = saveNftRules()
-			return err
+			return syncRes, err
 		}
 		prev = append(prev, specs...)
 	}
@@ -933,15 +968,15 @@ func allowPortIP(port int, proto, ipMode string, customIPs, cdn []string) error 
 		for _, spec := range newSpecs[pr] {
 			if err := nftAddSpec(spec); err != nil {
 				rollback(prev, protos)
-				return err
+				return syncRes, err
 			}
 		}
 	}
 	if err := saveNftRules(); err != nil {
 		rollback(prev, protos)
-		return fmt.Errorf("保存 nft 规则失败，已回滚: %w", err)
+		return syncRes, fmt.Errorf("保存 nft 规则失败，已回滚: %w", err)
 	}
-	return nil
+	return syncRes, nil
 }
 
 // closePortProto 关闭端口的指定协议（删掉对应放行规则），失败回滚。

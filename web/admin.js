@@ -3404,15 +3404,37 @@ function fwBindIPModeForm(prefix){
   sel.addEventListener('change', sync); sync();
 }
 
-// CDN 集合状态提示（空集合时提醒先同步，否则选“仅 CDN IP”会失败）。
+// CDN 集合状态提示：显示各厂商段数与上次同步时间；保存时后台自动同步三家。
 function fwSetCDNWarn(prefix, cdn){
   const w = $('#' + prefix + 'CDNWarn');
   if(!w) return;
-  if(cdn && cdn.ready){
-    w.textContent = 'CDN 集合共 ' + (cdn.total || 0) + ' 个 IP';
+  const vendors = (cdn && cdn.vendors) || {};
+  const seg = k => { const c = vendors[k] || [0, 0]; return (c[0] || 0) + (c[1] || 0); };
+  if(cdn && cdn.total){
+    w.textContent = 'CDN IP：Cloudflare ' + seg('cloudflare') + ' 段 · Gcore ' + seg('gcore') + ' 段 · AWS ' + seg('aws') + ' 段'
+      + (cdn.last_update ? '（上次同步 ' + cdn.last_update + '，保存时自动同步三家）' : '（保存时自动同步三家）');
   } else {
-    w.textContent = 'CDN IP 还没同步过（集合是空的），先在脚本菜单里同步 CDN IP，否则选“仅 CDN IP”会失败。';
+    w.textContent = '保存时会自动同步 Cloudflare / Gcore / AWS 三家回源 IP，再应用限制。';
   }
+}
+
+// 保存返回的 CDN 同步结果拼成 toast 后缀（各厂商段数 + 失败说明）。
+function fwCDNSyncText(d){
+  const s = d && d.cdn_sync;
+  if(!s) return '';
+  const labels = {cloudflare: 'Cloudflare', gcore: 'Gcore', aws: 'AWS'};
+  const parts = [];
+  for(const k of ['cloudflare', 'gcore', 'aws']){
+    const c = (s.counts || {})[k];
+    if(c) parts.push(labels[k] + ' ' + ((c[0] || 0) + (c[1] || 0)) + ' 段');
+  }
+  let out = parts.length ? '；CDN IP 已同步：' + parts.join('、') : '';
+  for(const k of ['cloudflare', 'gcore', 'aws']){
+    if((s.failed || {})[k]){
+      out += '；' + labels[k] + ' 同步失败' + ((s.kept_old || {})[k] ? '，保留旧数据' : '，集合为空');
+    }
+  }
+  return out;
 }
 
 // 读防火墙 IP 模式表单的值。
@@ -3484,7 +3506,7 @@ function openFwManage(port){
     if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
     const d = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'setip', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn}));
     if(d.error) return toast(d.error, true);
-    toast('已保存端口 ' + port + ' 的 IP 限制');
+    toast('已保存端口 ' + port + ' 的 IP 限制' + fwCDNSyncText(d));
     closeModal('fwmanage');
     loadSystem();
   };
@@ -3579,7 +3601,7 @@ function renderFwAllowForm(prefill){
     if(f.ipMode === 'custom' && !f.ips) return toast('“特定 IP”请至少填一个 IP，留空等于放行全网；不限制请改回“放行全部”', true);
     const r = await withBusy((e && e.currentTarget), () => postJSON('/api/firewall', {action: 'allow', port, proto: f.proto, ip_mode: f.ipMode, ips: f.ips, cdn: f.cdn}));
     if(r.error) return toast(r.error, true);
-    toast('已放行端口 ' + port);
+    toast('已放行端口 ' + port + fwCDNSyncText(r));
     const d2 = await postJSON('/api/firewall', {action: 'listening'});
     fwaView = 'list';
     if(!d2.error) renderFwAllow(d2); else renderFwAllowView('list');
@@ -3674,18 +3696,23 @@ document.addEventListener('click', async e => {
     return;
   }
   if(act === 'delete'){
-    if(!(await confirmBox('删除 WARP 节点 ' + (n.name || '') + '？', true))) return;
+    // 点删除直接删、不弹窗：后端先注销作废（失败也删记录），
+    // toast 一句说清结果。
     const d = await withBusy(btn, () => postJSON('/api/warp/delete', {id}));
     if(d.error) return toast(d.error, true);
-    toast('已删除');
+    toast(d.revoked ? '已删除并作废'
+      : d.revoke_error ? '已删除但作废失败，链接仍可用'
+      : '旧身份已删除，链接仍可用');
     renderWarp(d.nodes || []);
     return;
   }
   if(act === 'regen'){
-    if(!(await confirmBox('重新生成 ' + (n.name || '') + '？旧链接作废。'))) return;
+    // 重新生成同理直接执行、不弹窗；旧身份先注销，失败也继续。
     const d = await withBusy(btn, () => postJSON('/api/warp/regen', {id}));
     if(d.error) return toast(d.error, true);
-    toast('已重新生成');
+    toast(d.revoked ? '已重新生成，旧链接已作废'
+      : d.revoke_error ? '已重新生成，但旧身份作废失败，旧链接仍可用'
+      : '已重新生成（旧身份链接仍可用）');
     if(d.license_error) toast(d.license_error, true);
     renderWarp(d.nodes || []);
     return;

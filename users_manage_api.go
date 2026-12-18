@@ -269,13 +269,17 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 				c.fail(http.StatusOK, "请传 file 或 port")
 				return
 			}
-			err := allowPortIP(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
+			syncRes, err := allowPortIPSync(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
 			recordOp("放行端口", fmt.Sprintf("%d/%s/%s", body.Port, body.Proto, body.IPMode), err)
 			if err != nil {
 				c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 				return
 			}
-			c.ok(map[string]any{"firewall": firewallSnapshot()})
+			resp := map[string]any{"firewall": firewallSnapshot()}
+			if syncRes != nil {
+				resp["cdn_sync"] = syncRes
+			}
+			c.ok(resp)
 		case "close":
 			if body.Port <= 0 {
 				c.fail(http.StatusOK, "端口无效")
@@ -297,13 +301,17 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 				c.fail(http.StatusOK, "SSH 端口 %d 的 IP 限制不能改，怕断连", body.Port)
 				return
 			}
-			err := allowPortIP(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
+			syncRes, err := allowPortIPSync(body.Port, body.Proto, body.IPMode, splitIPs(body.IPs), body.CDN)
 			recordOp("设置端口 IP 限制", fmt.Sprintf("%d/%s/%s", body.Port, body.Proto, body.IPMode), err)
 			if err != nil {
 				c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
 				return
 			}
-			c.ok(map[string]any{"firewall": firewallSnapshot()})
+			resp := map[string]any{"firewall": firewallSnapshot()}
+			if syncRes != nil {
+				resp["cdn_sync"] = syncRes
+			}
+			c.ok(resp)
 		case "listening":
 			list, ssOK := listeningUnallowed()
 			c.ok(map[string]any{"listening": list, "ss_ok": ssOK, "cdn": cdnSetsStatus(), "firewall": firewallSnapshot()})
