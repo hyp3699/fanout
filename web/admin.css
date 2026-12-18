@@ -199,9 +199,7 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
 #submgr .smkv:last-child{border-bottom:0;padding-bottom:0}
 #submgr .smkv>span{flex:0 0 54px;color:var(--dim);font-size:11px;line-height:1.6}
 #submgr .smkv>b{flex:1;min-width:0;font-weight:500;line-height:1.6;overflow-wrap:anywhere}
-#submgr .smfoot{display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:none;padding:10px 12px;border-radius:0 0 10px 10px}
-#submgr .smfoot .spacer{display:none}
-#submgr .smfoot button{width:100%;min-height:38px;justify-content:center;font-size:13px}
+#submgr .smfoot{border-radius:0 0 10px 10px}
 #submgr .smfoot .danger{color:var(--bad);border-color:rgba(194,84,80,.35)}
 @media (max-width:640px){
   #submgr.modal{padding:10px}
@@ -209,12 +207,11 @@ textarea.code{min-height:180px;font-size:11.5px;line-height:1.7}
   #submgr .sheet .head{border-radius:12px 12px 0 0}
   #submgr .sheet .body{padding:10px;gap:8px}
   #submgr .sheet .body>.fgrp{padding:11px}
-  #submgr .smfoot{padding:10px 10px calc(10px + env(safe-area-inset-bottom));border-radius:0 0 12px 12px}
+  #submgr .smfoot{border-radius:0 0 12px 12px}
   #submgr .smactions.smops{grid-template-columns:1fr 1fr}
   #submgr .smactions.smops button:last-child{grid-column:1 / -1}
   #submgr .smactions button{min-height:40px;font-size:13px}
   #submgr #smDomainBtn{min-height:36px;font-size:12px}
-  #submgr .smfoot button{min-height:42px;font-size:14px}
 }
 
 /* 修改订阅域名弹窗：同 confirmbox 在手机端居中、高度随内容 */
@@ -395,6 +392,8 @@ html.termopen,body.termopen{overflow:hidden;overscroll-behavior:none}
 #fwkeysBody .drow .danger{color:#e58e8a}
 #fwkeysBody .drow b{font-weight:600}
 #fwpm .sheet,#fwf2b .sheet{width:min(420px,calc(100vw - 48px))}
+/* 手机端端口限制/Fail2ban 表单铺满整屏（与其它 VPS 弹窗一致）：原宽度规则漏到手机上会把内容挤在左侧、右侧露 48px 底层页面 */
+@media (max-width:640px){ #fwpm .sheet,#fwf2b .sheet{width:100%} }
 @media (min-width:641px){ #fwpm .sheet,#fwf2b .sheet{min-height:0} }
 @media (max-width:640px){ .fwbtns button{flex:1 1 calc(50% - 6px)} #fwkeysBody .fwbtns button{flex:0 0 auto} }
 
@@ -498,13 +497,12 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 /* 偷自己伪装站操作按钮：两行等宽网格 */
 .ssacts{display:grid;gap:8px;margin-top:4px}
 .ssacts button{justify-content:center;padding-left:4px;padding-right:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 手机全屏弹窗：高度按「工具栏都显示时」的小视口 100svh 算，底部按钮不再被 Edge/Chrome 底栏挡住；
-   弹窗整体固定不随页面滑动，只有中间内容区滚动；底部按钮栏整体上移约 20%，更好点 */
+/* 手机全屏弹窗：铺满整个视口（inset:0 + height:auto，跟随浏览器动态视口）。
+   之前用 height:100svh 定高，地址栏收起时 100svh 小于实际视口，弹窗底部悬空、漏出底层页面（2026-12-18 截图）。
+   VPS 弹窗（srv*/ssh*/term*/fw*/fm*/unlockbox）底栏保持原有样式不变。 */
 @media (max-width:640px){
-  .modal{bottom:auto;height:100vh;height:100svh;overscroll-behavior:contain;touch-action:pan-y}
-  /* 居中小弹窗（确认/更新/解锁/输入/文本框/二维码/出口导出/续期/CF 子弹窗/用户详情/修改订阅域名）
-     和添加节点（#nodecreate，底部两键等宽对称）不吃底栏上移/左偏样式，否则底部多一截空白、按钮偏左。 */
-  .modal:not(#confirmbox):not(#updbox):not(#unlockbox):not(#promptbox):not(.tbox):not(#qrbox):not(#ovpnbox):not(#certrenew):not(#cfmtunnew):not(#cfmtundetail):not(#cfmtunroute):not(#cfmdnsdetail):not(#cfmdnsform):not(#cfmornew):not(#submgr):not(#subsitebox):not(#nodecreate) .sheet .foot{
+  .modal{inset:0;height:auto;overscroll-behavior:contain;touch-action:pan-y}
+  #srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwmanage .sheet .foot,#fwalllow .sheet .foot,#fwpm .sheet .foot,#fwf2b .sheet .foot{
     position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}
 }
 
@@ -575,9 +573,6 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 .cfmodal .row2 .field{margin-bottom:0}
 .cfmodal .row2:last-child{margin-bottom:0}
 .cfmodal .sheet .body{padding:12px}
-.cfmodal .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.cfmodal .sheet .foot>button{width:100%;min-height:40px;justify-content:center;border-radius:8px;font-size:13px}
-.cfmodal .sheet .foot>button:only-child{grid-column:1 / -1;justify-self:center;width:min(180px,100%)}
 @media (max-width:360px){
   .cfnav button b{font-size:11px}
   .cfnav button small{font-size:9px}
@@ -606,7 +601,20 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #nodecreate .chk{font-size:12px;line-height:1.5}
 #nodecreate .hintline{margin-top:8px;line-height:1.6}
 #nodecreate .srvres{margin:0}
-#nodecreate .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
-  padding:10px 12px calc(12px + env(safe-area-inset-bottom))}
-#nodecreate .sheet .foot>.spacer{display:none}
-#nodecreate .sheet .foot>button{width:100%;min-height:42px;justify-content:center;border-radius:8px;font-size:13px}
+/* v1.7.60：全站非 VPS 弹窗底栏统一成图 1（添加入站）的等宽大按钮风格：
+   左右对称 12px 边距、可见按钮等宽撑满、隐藏按钮/占位 spacer 不占位、单按钮整行；
+   VPS 弹窗（#srvbox/#srvadd/#srvedit/#srvrev/#sshbox/#sshedit/#termpick/#fwmanage/#fwalllow/
+   #fwmgr/#fwkeys/#fwpm/#fwf2b/#fmbox/#fmedit/#unlockbox）用 :not() 严格排除。 */
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot{
+  display:flex;flex-wrap:wrap;align-items:stretch;gap:10px;
+  padding:10px 12px calc(12px + env(safe-area-inset-bottom));
+}
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.spacer{display:none}
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>button{
+  flex:1 1 0;min-width:0;width:auto;min-height:42px;padding:10px 14px;
+  justify-content:center;border-radius:10px;font-size:14px;font-weight:500;
+  overflow:hidden;text-overflow:ellipsis;
+}
+.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox) .sheet .foot>.count:not(:empty){
+  flex:1 1 100%;min-width:0;margin:0;white-space:normal;line-height:1.5;text-align:left;
+}

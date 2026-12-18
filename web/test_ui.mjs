@@ -260,8 +260,13 @@ assert(adminCssV1758.includes('.fgrp{border-top:1px solid var(--line)'), '节点
 assert(adminCssV1758.includes('#nodecreate .fgrp{margin:0;border:1px solid var(--line);border-radius:10px;background:#12161d;padding:12px}'), '添加节点卡片为圆角暗底分组');
 assert(adminCssV1758.includes('#nodecreate .fgrp>h3::before'), '添加节点卡片小标题带强调条');
 assert(adminCssV1758.includes('#nodecreate .ncgrid{display:grid'), '添加节点短字段两列自适应排布');
-assert(adminCssV1758.includes('#nodecreate .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'), '添加节点底栏两键等宽对称');
-assert(adminCssV1758.includes(':not(#nodecreate)'), '添加节点底栏不吃手机上移/左偏规则');
+const unifiedFootSelV1758 = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
+assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot{') && adminCssV1758.includes('display:flex;flex-wrap:wrap;align-items:stretch;gap:10px'), 'v1.7.60：全站非 VPS 弹窗底栏统一为等宽弹性大按钮');
+assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>button{') && adminCssV1758.includes('flex:1 1 0;min-width:0;width:auto;min-height:42px;padding:10px 14px'), '底栏按钮等宽撑满、42px 高、10px 14px 内边距');
+assert(adminCssV1758.includes('justify-content:center;border-radius:10px;font-size:14px;font-weight:500'), '底栏按钮圆角 10px、14px 字重 500 对齐添加入站图 1');
+assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>.spacer{display:none}'), '底栏 spacer 不占位，按钮左右对称');
+assert(adminCssV1758.includes(unifiedFootSelV1758 + ' .sheet .foot>.count:not(:empty){'), '底栏提示文字单独占行不挤按钮');
+assert(!adminCssV1758.includes('#nodecreate .sheet .foot{') && !adminCssV1758.includes('.cfmodal .sheet .foot{') && !adminCssV1758.includes('#submgr .smfoot{display:grid'), '添加入站/CF/用户详情旧底栏特例已并入统一规则');
 
 // ---- VLESS 加密开关 + CDN/隧道弹窗 ----
 const wsNode = {
@@ -974,8 +979,8 @@ assert(el('#smJSONActs').hidden && el('#smJSONWrap').hidden, '没 JSON 订阅时
   const css = fs.readFileSync('web/admin.css', 'utf8');
   assert(css.includes('#submgr .sheet{') && css.includes('height:auto;max-height:86vh'), '用户详情弹窗高度随内容不铺满');
   assert(css.includes('#submgr .sheet .body>.fgrp{border:1px solid') && css.includes('border-radius:10px'), '用户详情分组卡片样式');
-  assert(css.includes('#submgr .smfoot{') && css.includes('grid-template-columns:1fr 1fr'), '用户详情底栏两键等宽对称');
-  assert(css.includes(':not(#submgr)') && css.includes(':not(#subsitebox)'), '手机弹窗底栏上移规则豁免用户详情与修改订阅域名弹窗');
+  assert(css.includes('#submgr .smfoot{border-radius:0 0 10px 10px}') && css.includes('#submgr .smfoot .danger{'), '用户详情底栏保留弹窗圆角与删除危险色');
+  assert(css.includes('.modal:not(#srvbox)') && !css.includes(':not(#submgr)'), '用户详情底栏并入全站非 VPS 等宽大按钮规则（不再单独特例）');
   assert(css.includes('#subsitebox.modal{'), '修改订阅域名弹窗在手机端居中');
   // 行为：打开修改订阅域名弹窗，默认选中当前域名证书，提交到 /api/nginx/subsite 并刷新状态
   const savedInfra = ctx.infraState;
@@ -1495,10 +1500,15 @@ assert(adminCss.includes('#updbox .sheet .body'), '更新弹窗 body 不再拉�
 assert(adminCss.includes('#cfmtunnew.modal,#cfmtundetail.modal,#cfmtunroute.modal,#cfmdnsdetail.modal,#cfmdnsform.modal,#cfmornew.modal{padding:20px'), 'CF 子弹窗在手机端恢复居中（六 id 共用一条规则）');
 assert((adminCss.match(/\.modal\{padding:20px/g) || []).length === 9, '手机端豁免的弹窗是 confirmbox、logbox、updbox、CF 子弹窗组、安全验证窗、二维码弹窗 qrbox、出口导出 ovpnbox、用户详情 submgr 与修改订阅域名弹窗 subsitebox');
 {
-  const m = adminCss.slice(adminCss.indexOf('.modal:not(#confirmbox)'));
-  const sel = m.slice(0, m.indexOf('.sheet .foot'));
-  for (const id of ['qrbox', 'ovpnbox', 'certrenew', 'cfmtunnew', 'cfmtundetail', 'cfmtunroute', 'cfmdnsdetail', 'cfmdnsform', 'cfmornew', 'submgr', 'subsitebox'])
-    assert(sel.includes(':not(#' + id + ')'), 'v1.7.59：手机底栏左偏/下留白规则豁免居中小弹窗：' + id);
+  // v1.7.60：手机弹窗铺满整个视口，不再用 100svh 定高导致底部漏出底层页面
+  assert(!/\.modal\{[^}]*100svh/.test(adminCss), '弹窗不再用 100svh 定高（地址栏收起时底部漏底）');
+  assert(adminCss.includes('.modal{inset:0;height:auto;overscroll-behavior:contain;touch-action:pan-y}'), '手机弹窗 inset:0 铺满整个视口');
+  const footSel = '.modal:not(#srvbox):not(#srvadd):not(#srvedit):not(#srvrev):not(#sshbox):not(#sshedit):not(#termpick):not(#fwmanage):not(#fwalllow):not(#fwmgr):not(#fwkeys):not(#fwpm):not(#fwf2b):not(#fmbox):not(#fmedit):not(#unlockbox)';
+  assert(adminCss.includes(footSel + ' .sheet .foot{'), '非 VPS 弹窗统一底栏选择器排除所有 VPS 弹窗');
+  for (const id of ['confirmbox', 'updbox', 'promptbox', 'qrbox', 'ovpnbox', 'certrenew', 'cfmtunnew', 'cfmdnsform', 'submgr', 'subsitebox', 'nodecreate', 'settings', 'certnew'])
+    assert(!footSel.includes(':not(#' + id + ')'), '非 VPS 弹窗不被排除：' + id);
+  assert(adminCss.includes('#srvbox .sheet .foot,#srvadd .sheet .foot,#srvedit .sheet .foot,#srvrev .sheet .foot,#sshbox .sheet .foot,#sshedit .sheet .foot,#termpick .sheet .foot,#fwmanage .sheet .foot,#fwalllow .sheet .foot,#fwpm .sheet .foot,#fwf2b .sheet .foot{\n    position:relative;padding:10px 26px calc(10px + 2.5svh + env(safe-area-inset-bottom)) 10px}'), 'VPS 弹窗底栏保持原手机样式不变');
+  assert(adminCss.includes('@media (max-width:640px){ #fwpm .sheet,#fwf2b .sheet{width:100%} }'), 'VPS 端口限制/Fail2ban 弹窗手机端铺满宽度（修右露 48px 底层页面）');
 }
 {
   const s = adminCss.slice(adminCss.indexOf('#cfmtunnew .sheet,'));
@@ -1914,7 +1924,7 @@ assert(cfmHTML.includes('cfnav') && cfmHTML.includes('cfcred'), 'v1.7.59：CF �
   assert(cfCss.includes('.cfnav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))'), 'CF 三个管理入口等宽网格');
   assert(cfCss.includes('.cfitem{border:1px solid var(--line);border-radius:10px'), 'CF 列表行用圆角卡片');
   assert(cfCss.includes('.cfkv{display:grid;grid-template-columns:auto minmax(0,1fr)'), 'CF 信息键值对对齐并自动换行');
-  assert(cfCss.includes('.cfmodal .sheet .foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'), 'CF 子弹窗底栏两键等宽对称');
+  assert(!cfCss.includes(':not(#cfmtunnew)') && !cfCss.includes(':not(#cfmornew)') && cfCss.includes('.modal:not(#srvbox)') && cfCss.includes(' .sheet .foot>button{'), 'v1.7.60：CF 子弹窗底栏并入全站非 VPS 等宽大按钮规则');
   const cfGo = fs.readFileSync('web.go', 'utf8');
   for (const id of ['cfmtunnew', 'cfmtundetail', 'cfmtunroute', 'cfmdnsdetail', 'cfmdnsform', 'cfmornew'])
     assert(cfGo.includes('<div class="modal cfmodal" id="' + id + '"'), 'CF 子弹窗统一 .cfmodal：' + id);
