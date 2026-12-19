@@ -123,10 +123,25 @@ function srvSwitch(id){
   if(id === srvCur) return;
   srvCur = id || 'local';
   try{ localStorage.setItem('fanout-server', srvCur); }catch(e){}
+  // 切走那一刻在路上的请求全部作废（晚回来的响应不能盖到新 VPS 的界面上）
+  srvGen++;
   renderSrvSwitch();
   renderSrvBox();
+  // 和 VPS 绑定的缓存一律清掉：上一台的入站 / 证书 / 用户 / 系统信息不能留在
+  // 界面上，也不能被「添加用户 / 添加入站」拿去用。以前这里只重画顶栏，
+  // 不重读数据，所以切完还得手动刷新整页才对（用户报的那个问题）。
+  if(typeof srvDropCaches === 'function') srvDropCaches();
   if(typeof poll === 'function') poll();
+  srvPrefetch();
   if(typeof loadPane === 'function' && typeof curTab !== 'undefined') loadPane(curTab);
+}
+
+// 当前标签页管不到的 per-VPS 缓存先读一份：节点列表是「添加用户」和
+// 「添加入站」表单的来源，不管停在哪一页切过去都要立刻换成新 VPS 的。
+function srvPrefetch(){
+  const tab = (typeof curTab !== 'undefined') ? curTab : '';
+  if(tab === 'nodes') return; // loadPane 会读节点 + WARP
+  if(typeof loadNodes === 'function') loadNodes(true);
 }
 
 function openSrvBox(){

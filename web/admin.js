@@ -367,11 +367,59 @@ function onPollTick(){
 var nodesState = {nodes: [], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: ''};
 var nodeCur = null;
 
+// 每份 per-VPS 缓存记着它是从哪台 VPS 读回来的。切 VPS 时整组标成 SRV_STALE，
+// 读回来之前按「没有数据」处理：绝不能拿上一台的入站 / 证书去建东西。
+var SRV_STALE = '\u0000srv';
+var srvData = {nodes: '', subs: '', infra: '', system: '', selfsteal: '', warp: ''};
+
+// 列表位置先放一句话，不要留着上一台的内容。
+function srvPaneMsg(id, text){
+  const el = $('#' + id);
+  if(el) el.innerHTML = '<div class="empty small">' + esc(text) + '</div>';
+}
+
+// 切 VPS：把和 VPS 绑定的缓存全部作废，当前页先用「读取中」重画。
+// 面板级的 Cloudflare 凭证（infraState.cfCreds）只存主面板、每台共用，保留。
+function srvDropCaches(){
+  const tab = (typeof curTab !== 'undefined') ? curTab : '';
+  nodesState = {nodes: [], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: ''};
+  nodeCur = null;
+  ssState = null;
+  warpState = [];
+  subsState = {subs: [], nodes: []};
+  const cfCreds = (infraState && infraState.cfCreds) || {};
+  infraState = {status: {}, sub_domain: '', sub_port: '', sites: [], certs: [], zones: [], cf: {}, cfCreds: cfCreds};
+  sysState = null;
+  xState = {users: [], servers: []};
+  srvData = {nodes: SRV_STALE, subs: SRV_STALE, infra: SRV_STALE, system: SRV_STALE, selfsteal: SRV_STALE, warp: SRV_STALE};
+  if(typeof srvClearView === 'function') srvClearView();
+  if(tab === 'nodes'){
+    srvPaneMsg('nodes', '读取中…'); srvPaneMsg('quicknodes', '读取中…'); srvPaneMsg('warpnodes', '读取中…');
+    if($('#ncount')) $('#ncount').textContent = '';
+    if($('#qcount')) $('#qcount').textContent = '';
+    if($('#wcount')) $('#wcount').textContent = '';
+  }else if(tab === 'subs'){
+    srvPaneMsg('subs', '读取中…');
+    if($('#scount')) $('#scount').textContent = '';
+  }else if(tab === 'system'){
+    srvPaneMsg('sysinfo', '读取中…'); srvPaneMsg('services', '读取中…'); srvPaneMsg('firewall', '读取中…');
+    srvPaneMsg('oplog', '');
+    if($('#fwcount')) $('#fwcount').textContent = '';
+  }else if(tab === 'infra'){
+    srvPaneMsg('ngxstatus', '读取中…'); srvPaneMsg('certs', '读取中…'); srvPaneMsg('ngxsites', ''); srvPaneMsg('cfbox', '');
+    if($('#ngxcount')) $('#ngxcount').textContent = '';
+    if($('#certcount')) $('#certcount').textContent = '';
+  }
+}
+
 async function loadNodes(quiet){
+  const gen = srvGen;
   try{
     const d = await api('/api/nodes');
-    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    if(srvStale(gen)) return;
+    if(d.error){ nodesFailed(d.error, quiet); return; }
     nodesState = d;
+    srvData.nodes = srvCur;
     renderNodes();
     if(nodeCur && $('#nodesheet').classList.contains('open')){
       // 面板开着时只更新标题上的状态，别重建表单
@@ -383,7 +431,19 @@ async function loadNodes(quiet){
       if(n && $('#nQuickFail')) $('#nQuickFail').textContent = n.quick_last_fail || '';
       if(n && $('#nLinks')) $('#nLinks').textContent = (n.links || []).join('\n') || '（还没有链接文件）';
     }
-  }catch(e){ if(!quiet) toast('读取节点失败', true); }
+  }catch(e){ nodesFailed(String((e && e.message) || e), quiet); }
+}
+
+// 读节点失败：手上没有当前 VPS 的入站时，把原因写在列表位置，
+// 别让「读取中…」一直转（切到一台离线的 VPS 就是这样）。
+function nodesFailed(msg, quiet){
+  if(!quiet) toast(msg || '读取节点失败', true);
+  // 只在「刚切过 VPS、还没有新 VPS 的入站」时把原因写到列表位置；
+  // 已经有数据就当是一次抖动，留着旧列表不动。
+  if(srvData.nodes !== SRV_STALE) return;
+  nodesState = {nodes: [], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: '', err: msg || '读取节点失败'};
+  srvData.nodes = srvCur;
+  renderNodes();
 }
 
 function nodeBadges(n){
@@ -410,7 +470,21 @@ function nodeBadges(n){
 
 function renderNodes(){
   const box = $('#nodes');
+  if(srvData.nodes === SRV_STALE){ // 刚切过来，新 VPS 的入站还没读回来
+    $('#ncount').textContent = '';
+    $('#qcount').textContent = '';
+    srvPaneMsg('nodes', '读取中…');
+    srvPaneMsg('quicknodes', '读取中…');
+    return;
+  }
   const all = nodesState.nodes || [];
+  if(nodesState.err && !all.length){ // 当前 VPS 的入站没读到（离线 / 面板未运行）
+    $('#ncount').textContent = '';
+    $('#qcount').textContent = '';
+    srvPaneMsg('nodes', '读取失败：' + nodesState.err);
+    srvPaneMsg('quicknodes', '');
+    return;
+  }
   // cf隧道是专用入站，单独一栏，不和普通节点混在一起
   const list = all.filter(n => !n.quick);
   const quick = all.filter(n => n.quick);
@@ -1353,6 +1427,7 @@ function cfmCredBody(){
 async function openCFManage(){
   const store = await api('/api/cf/creds').catch(e => { toast('读取凭证列表失败：' + String((e && e.message) || e), true); return {}; });
   if(store && store.creds) infraState.cfCreds = store;
+  cfmServerIP = ''; // 回源规则里用的是当前 VPS 的公网 IP，切了 VPS 不能留着上一台的
   cfmPage = 'home';
   $('#cfmbody').innerHTML = cfManageBoxHTML();
   bindCFManage();
@@ -2208,7 +2283,13 @@ function comboTransportLabel(t){
   return labels[t] || t;
 }
 
-function openNodeCreate(){
+async function openNodeCreate(){
+  // 入站列表、证书域名、伪装站都是当前 VPS 的：刚切过来还没读回就先读一份，
+  // 不然建入站时证书下拉和 Reality 伪装域名都是上一台 VPS 的。
+  if(srvData.nodes !== srvCur || nodesState.err) await loadNodes(true);
+  if(srvData.selfsteal !== srvCur) await loadSelfSteal(true);
+  // 读不到这台 VPS 的入站就不开一个空弹窗（协议下拉是后端给的，没数据就是空壳）
+  if(nodesState.err) return toast('这台 VPS 的入站读不到，稍后再试：' + nodesState.err, true);
   const protos = (nodesState.combos && nodesState.combos.protocols) || [];
   $('#ncProto').innerHTML = protos.map(p => '<option value="' + esc(p.id) + '">' + esc(p.label) + '</option>').join('');
   $('#ncSNI').innerHTML = (nodesState.reality_sites || []).map(s => '<option>' + esc(s) + '</option>').join('');
@@ -2359,6 +2440,12 @@ function fillCertSelect(sel, includeSelf){
 async function openSubAdd(){
   // 有子机且在本机：按 VPS 分组选入站（xusers.js）
   if(typeof xMulti === 'function' && xMulti()) return xOpenForm('');
+  // 刚切过来还没读回新 VPS 的入站 / 订阅状态：先读新 VPS 的。
+  // 以前直接用上回的 nodesState，表单列的是上一台 VPS 的入站，要刷新整页才对。
+  if(srvData.nodes !== srvCur || nodesState.err) await loadNodes(true);
+  if(srvData.subs !== srvCur || subsState.err) await loadSubs(true);
+  // 入站都没读到就别弹一个「还没有入站」的空表单
+  if(nodesState.err) return toast('这台 VPS 的入站读不到，稍后再试：' + nodesState.err, true);
   if(typeof xForm !== 'undefined') xForm = {on: false, edit: ''};
   $('#saTitle').textContent = '添加用户';
   $('#saName').disabled = false;
@@ -2412,18 +2499,41 @@ async function openSubAddSite(){
 var subsState = {subs: [], nodes: []};
 
 async function loadSubs(quiet){
+  const gen = srvGen;
   try{
     const d = await api('/api/subs');
-    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    if(srvStale(gen)) return;
+    if(d.error){ subsFailed(d.error, quiet); return; }
     subsState = d;
+    srvData.subs = srvCur;
     if(typeof loadXUsers === 'function') await loadXUsers();
+    if(srvStale(gen)) return;
     renderSubs();
-  }catch(e){ if(!quiet) toast('读取用户失败', true); }
+  }catch(e){ subsFailed(String((e && e.message) || e), quiet); }
+}
+
+// 读用户失败：手上没有当前 VPS 的用户时，把原因写在列表位置。
+function subsFailed(msg, quiet){
+  if(!quiet) toast(msg || '读取用户失败', true);
+  if(srvData.subs !== SRV_STALE) return;
+  subsState = {subs: [], nodes: [], err: msg || '读取用户失败'};
+  srvData.subs = srvCur;
+  renderSubs();
 }
 
 function renderSubs(){
   const box = $('#subs');
+  if(srvData.subs === SRV_STALE){ // 刚切过来，新 VPS 的用户还没读回来
+    $('#scount').textContent = '';
+    srvPaneMsg('subs', '读取中…');
+    return;
+  }
   const list = subsState.subs || [];
+  if(subsState.err && !list.length){ // 当前 VPS 的用户没读到（离线 / 面板未运行）
+    $('#scount').textContent = '';
+    srvPaneMsg('subs', '读取失败：' + subsState.err);
+    return;
+  }
   const xs = (typeof xState !== 'undefined' && srvCur === 'local') ? (xState.users || []) : [];
   $('#scount').textContent = (list.length + xs.length) + ' 个';
   if(!list.length && !xs.length){
@@ -2700,6 +2810,7 @@ async function submitSubAdd(only){
 var infraState = {status: {}, sub_domain: '', sub_port: '', sites: [], certs: [], zones: [], cf: {}};
 
 async function loadInfra(){
+  const gen = srvGen;
   // 读取失败不能静默显示空数据（用户会以为站点/证书全没了）：记下失败，
   // 渲染完弹一句提示。loadInfra 只在切页/操作后调用，不会轮询刷屏。
   let loadErr = '';
@@ -2711,7 +2822,18 @@ async function loadInfra(){
     grab(api('/api/cf')),
     grab(api('/api/cf/creds'))
   ]);
+  if(srvStale(gen)) return; // 这几包是上一台 VPS 的，切走了就别画
+  if(loadErr && !(sites.sites || []).length && !(certs.certs || []).length){
+    // 这台一台都读不到（离线 / 面板未运行）：别画成「没有站点、没有证书」
+    srvPaneMsg('ngxstatus', '读取失败：' + loadErr);
+    srvPaneMsg('ngxsites', '');
+    srvPaneMsg('certs', '读取失败：' + loadErr);
+    srvData.infra = srvCur;
+    toast('读取 Nginx/证书数据失败：' + loadErr, true);
+    return;
+  }
   if(loadErr) toast('读取 Nginx/证书数据失败：' + loadErr, true);
+  srvData.infra = srvCur;
   infraState.status = st.status || {};
   infraState.sub_domain = st.sub_domain || '';
   infraState.sub_port = st.sub_port || '';
@@ -3266,12 +3388,25 @@ function loadZoneSelectOnOpen(prefix, sel){
 var sysState = null;
 
 async function loadSystem(quiet){
+  const gen = srvGen;
   try{
     const d = await api('/api/system');
-    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    if(srvStale(gen)) return;
+    if(d.error){ systemFailed(d.error, quiet); return; }
     sysState = d;
+    srvData.system = srvCur;
     renderSystem();
-  }catch(e){ if(!quiet) toast('读取系统信息失败', true); }
+  }catch(e){ systemFailed(String((e && e.message) || e), quiet); }
+}
+
+// 读系统信息失败：切过来还没读到就把原因写在卡片位置，别让「读取中」一直转
+function systemFailed(msg, quiet){
+  if(!quiet) toast(msg || '读取系统信息失败', true);
+  if(srvData.system !== SRV_STALE) return;
+  srvData.system = srvCur;
+  srvPaneMsg('sysinfo', '读取失败：' + (msg || '读取系统信息失败'));
+  srvPaneMsg('services', '');
+  srvPaneMsg('firewall', '');
 }
 
 function renderSystem(){
@@ -3881,11 +4016,22 @@ document.addEventListener('click', e => {
 var warpState = [];
 
 async function loadWarp(quiet){
+  const gen = srvGen;
   try{
     const d = await api('/api/warp');
-    if(d.error){ if(!quiet) toast(d.error, true); return; }
+    if(srvStale(gen)) return;
+    if(d.error){ warpFailed(d.error, quiet); return; }
+    srvData.warp = srvCur;
     renderWarp(d.nodes || []);
-  }catch(e){ if(!quiet) toast('读取 WARP 节点失败', true); }
+  }catch(e){ warpFailed(String((e && e.message) || e), quiet); }
+}
+
+function warpFailed(msg, quiet){
+  if(!quiet) toast(msg || '读取 WARP 节点失败', true);
+  if(srvData.warp !== SRV_STALE) return;
+  srvData.warp = srvCur;
+  srvPaneMsg('warpnodes', '读取失败：' + (msg || '读取 WARP 节点失败'));
+  if($('#wcount')) $('#wcount').textContent = '';
 }
 
 function renderWarp(nodes){
@@ -4016,9 +4162,12 @@ document.addEventListener('click', async e => {
 var ssState = null;
 
 async function loadSelfSteal(quiet){
+  const gen = srvGen;
   try{
     const d = await api('/api/selfsteal');
+    if(srvStale(gen)) return;
     if(d.error){ if(!quiet) toast(d.error, true); return; }
+    srvData.selfsteal = srvCur;
     renderSelfSteal(d);
   }catch(e){ if(!quiet) toast('读取偷自己伪装站失败', true); }
 }

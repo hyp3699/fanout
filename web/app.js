@@ -20,6 +20,12 @@ const ICON = {
 // 请求带 X-Fanout-Server 头，主面板验完登录后转给那台子机。
 var srvCur = 'local';
 try{ srvCur = localStorage.getItem('fanout-server') || 'local'; }catch(e){}
+
+// 切 VPS 就 +1。切走那一刻已经在路上的请求（出口 / 规则 / 用户 / 入站…）
+// 回来时序号已经对不上，一律按过期的丢掉：否则慢一点的那一包会把上一台
+// VPS 的出口、规则、用户盖到新 VPS 的界面上，看着像「切了没生效」。
+var srvGen = 0;
+function srvStale(gen){ return gen !== srvGen; }
 function srvOpts(opts, id){
   const sid = id || srvCur;
   const o = Object.assign({}, opts || {});
@@ -92,6 +98,9 @@ async function copy(text, label){
 }
 
 let view = {exits:[], inbounds:[], rules:[], panel:'', backend:'', public_ip:''};
+// 切过 VPS、新 VPS 的出口/规则还没读回来：列表位置只显示「读取中」，
+// 不能把上一台的出口当新 VPS 的展示，也不能弹「还没有出口」误导人。
+var viewStale = false;
 
 // 后端是 fanout 管理的 sing-box。fanout 自己只管出口（socks 出站）和分流规则。
 function backendName(){ return 'sing-box'; }
@@ -100,6 +109,12 @@ const STATUS = {up:'已连通', starting:'连接中', failed:'失败', stopped:'
 
 function renderExits(){
   const list = $('#list');
+  if(viewStale){
+    $('#ecount').textContent = '';
+    $('#stopall').disabled = true;
+    list.innerHTML = '<div class="empty">读取中…</div>';
+    return;
+  }
   const n = view.exits.length;
   $('#ecount').textContent = n ? n + ' 个' : '';
   $('#stopall').disabled = !n;
@@ -162,6 +177,11 @@ function ruleCond(r){
 
 function renderRules(){
   const box = $('#rules');
+  if(viewStale){
+    $('#rcount').textContent = '';
+    box.innerHTML = '<div class="empty small">读取中…</div>';
+    return;
+  }
   const list = view.rules || [];
   $('#rcount').textContent = list.length ? list.length + ' 条' : '';
   if(!list.length){
@@ -407,17 +427,29 @@ function renderJobs(jobs){
 }
 
 async function poll(){
+  const gen = srvGen;
   try{
-    view = await api('/api/exits');
+    const v = await api('/api/exits');
+    if(srvStale(gen)) return;
+    view = v;
+    viewStale = false;
     $('#panel').textContent = view.panel
       ? (backendName() + ': ' + view.panel)
       : '';
     renderExits();
     renderRules();
     if(typeof onPollTick==='function') onPollTick();
-  }catch(e){}
-  try{ users = await api('/api/users'); renderUsers(); }catch(e){}
-  try{ renderJobs(await api('/api/jobs') || []); }catch(e){}
+  }catch(e){
+    // 切过去之后一次都没读到（离线 / 面板未运行）：别一直停「读取中」
+    if(!srvStale(gen) && viewStale){
+      const m = String((e && e.message) || e || '读取失败');
+      if($('#list')) $('#list').innerHTML = '<div class="empty">读取失败：' + esc(m) + '</div>';
+      if($('#rules')) $('#rules').innerHTML = '<div class="empty small">读取失败：' + esc(m) + '</div>';
+    }
+  }
+  if(srvStale(gen)) return;
+  try{ const u = await api('/api/users'); if(!srvStale(gen)){ users = u; renderUsers(); } }catch(e){}
+  try{ const j = await api('/api/jobs'); if(!srvStale(gen)) renderJobs(j || []); }catch(e){}
 }
 
 // ---- 新建向导 ----
@@ -1188,6 +1220,25 @@ $('#setSave').onclick = async e => {
   }catch(err){ toast(err.message, true); }
   e.target.disabled = false;
 };
+
+// 切 VPS：上一台的出口 / 规则 / 用户 / VPN Gate 节点池先清掉。
+// 新 VPS 的数据回来之前界面按「读取中」显示，不能留着上一台的内容
+// （切到一台离线的 VPS 时更明显：旧列表会一直挂在那儿）。
+function srvClearView(){
+  const tab = (typeof curTab !== 'undefined') ? curTab : '';
+  view = {exits: [], inbounds: [], rules: [], panel: '', backend: '', public_ip: ''};
+  viewStale = true;
+  users = {users: [], traffic_ready: false, speed_ready: false};
+  curUser = '';
+  regions = []; region = ''; regionsLoaded = false;
+  const p = $('#panel'); if(p) p.textContent = '';
+  if(tab === 'tunnels'){
+    if($('#list')) $('#list').innerHTML = '<div class="empty">读取中…</div>';
+    if($('#rules')) $('#rules').innerHTML = '<div class="empty small">读取中…</div>';
+    if($('#ecount')) $('#ecount').textContent = '';
+    if($('#rcount')) $('#rcount').textContent = '';
+  }
+}
 
 poll();
 // v1.7.2：标签页切到后台就不轮询（省面板 CPU）；切回来立刻刷新一次

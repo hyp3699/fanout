@@ -12,9 +12,11 @@ function xMulti(){
 }
 
 async function loadXUsers(){
+  const gen = srvGen;
   if(srvCur !== 'local'){ xState.users = []; return; }
   try{
     const d = await api('/api/xusers');
+    if(srvStale(gen) || srvCur !== 'local') return;
     if(d && Array.isArray(d.users)) xState.users = d.users;
   }catch(e){ xState.users = []; }
 }

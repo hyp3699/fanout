@@ -538,7 +538,9 @@ ctx.nodesState.combos = {
   transport_order: ['tcp', 'ws', 'http', 'grpc', 'quic', 'httpupgrade', 'xhttp', 'xhttp-udp', 'native'],
 };
 // 打开添加入站：协议下拉列出全部协议
-ctx.openNodeCreate();
+// （openNodeCreate 会先确认当前 VPS 的入站已读回，是 async 的，等它）
+ctx.srvData.nodes = ctx.srvCur; ctx.srvData.selfsteal = ctx.srvCur;
+await ctx.openNodeCreate();
 assert(el('#ncProto').innerHTML.includes('VLESS') && el('#ncProto').innerHTML.includes('TUIC') && el('#ncProto').innerHTML.includes('Shadowsocks'), '添加入站协议下拉列出全部协议');
 // VLESS：三部分都可选；QUIC 只有 TLS
 el('#ncProto').value = 'vless';
@@ -2375,6 +2377,110 @@ assert(!ctx.nodeBadges({ port_ok: { tcp: true }, cdn_domains: [] }).includes('CD
   assert(hdr && hdr['X-Fanout-Server'] === 'ab12', '切换后 api() 带当前 VPS');
   ctx.fetch = realFetch;
   ctx.srvSwitch('local');
+}
+
+// ---- 切换 VPS：界面立刻换成新 VPS 的，不用刷新整页 ----
+// 用户报的：「切换vps后 添加用户 按钮还要刷新一下才能切换」。
+// 根因：srvSwitch 只重画顶栏和当前标签页，nodesState 还是上一台 VPS 的，
+// 而「添加用户」表单是拿 nodesState 列的入站。
+{
+  const realFetch = ctx.fetch;
+  const DATA = {
+    local: {tag: 'local-1', file: 'local-1.json', certs: ['local.example.com'], sni: ['local.site']},
+    ab12: {tag: 'ab12-1', file: 'ab12-1.json', certs: ['ab12.example.com'], sni: ['ab12.site']},
+  };
+  const mkNode = d => ({file: d.file, kind: 'vless-ws', number: 1, tag: d.tag, protocol: 'vless', port: 443,
+    users: [], port_ok: {tcp: true}, cdn_domains: [], links: []});
+  const combos = ctx.nodesState.combos;
+  ctx.fetch = async (url, opts) => {
+    const sid = (opts && opts.headers && opts.headers['X-Fanout-Server']) || 'local';
+    const d = DATA[sid] || DATA.local;
+    let body = {};
+    if(url === 'api/nodes') body = {nodes: [mkNode(d)], kinds: [], reality_sites: d.sni, cert_domains: d.certs, quick: [], public_ip: '', combos};
+    else if(url === 'api/selfsteal') body = {enabled: false, services: [], cert_domains: d.certs};
+    else if(url === 'api/subs') body = {subs: [], nodes: [], sub_ready: true};
+    else if(url === 'api/warp') body = {nodes: []};
+    else if(url === 'api/exits') body = {exits: [], rules: []};
+    else if(url === 'api/users') body = {users: []};
+    else if(url === 'api/jobs') body = [];
+    else if(url === 'api/xusers') body = {users: [], sub_ready: true};
+    else if(url === 'api/servers') body = {servers: [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true}]};
+    return {ok: true, status: 200, json: async () => body};
+  };
+  ctx.srvList = [{id: 'local', name: '本机', online: true}, {id: 'ab12', name: '东京', online: true}];
+  vm.runInContext('switchTab("subs", false)', ctx);
+  ctx.srvCur = 'local';
+  ctx.srvData = {nodes: 'local', subs: 'local', infra: 'local', system: 'local', selfsteal: 'local', warp: 'local'};
+  ctx.nodesState = {nodes: [mkNode(DATA.local)], kinds: [], reality_sites: DATA.local.sni,
+    cert_domains: DATA.local.certs, quick: [], public_ip: '', combos};
+  ctx.renderNodes();
+  // 切到子机：上一台的缓存清掉，不留在界面上等人点
+  ctx.srvSwitch('ab12');
+  assert(!ctx.nodesState.nodes.length, '切 VPS 后先清掉上一台的入站缓存');
+  assert(el('#subs').innerHTML.includes('读取中'), '切 VPS 后用户列表先显示读取中，不显示上一台的用户');
+  await flush(30);
+  assert(ctx.nodesState.nodes.length === 1 && ctx.nodesState.nodes[0].tag === 'ab12-1', '切到子机后入站缓存换成子机的');
+  assert(ctx.nodesState.cert_domains[0] === 'ab12.example.com', '证书域名也跟到新 VPS');
+  // 添加用户：列子机的入站
+  await ctx.openSubAdd();
+  assert(el('#saFiles').innerHTML.includes('ab12-1'), '切到子机后「添加用户」列子机的入站');
+  assert(!el('#saFiles').innerHTML.includes('local-1'), '切到子机后「添加用户」不列本机的入站');
+  // 添加入站：证书 / Reality 伪装域名也是子机的
+  await ctx.openNodeCreate();
+  assert(el('#ncSNI').innerHTML.includes('ab12.site'), '切到子机后「添加入站」的伪装域名是子机的');
+  // 刚切过去、预读还没回来就点：也是新 VPS 的（不拿上一台的凑数）
+  ctx.srvSwitch('local');
+  ctx.srvSwitch('ab12');
+  await ctx.openSubAdd();
+  assert(el('#saFiles').innerHTML.includes('ab12-1') && !el('#saFiles').innerHTML.includes('local-1'), '刚切过来马上点「添加用户」也按新 VPS 读一次');
+  // 上一台的慢响应回来不能盖到新 VPS 上
+  let release = null;
+  ctx.srvCur = 'local';
+  ctx.srvData = {nodes: 'local', subs: 'local', infra: 'local', system: 'local', selfsteal: 'local', warp: 'local'};
+  ctx.fetch = async (url, opts) => {
+    const sid = (opts && opts.headers && opts.headers['X-Fanout-Server']) || 'local';
+    if(sid === 'local'){
+      await new Promise(r => { release = r; });
+      return {ok: true, status: 200, json: async () => ({nodes: [mkNode(DATA.local)], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: ''})};
+    }
+    return {ok: true, status: 200, json: async () => ({nodes: [mkNode(DATA.ab12)], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: ''})};
+  };
+  const pending = ctx.loadNodes(true);
+  ctx.srvSwitch('ab12');
+  await flush(20);
+  release();
+  await pending;
+  await flush(10);
+  assert(ctx.nodesState.nodes.length === 1 && ctx.nodesState.nodes[0].tag === 'ab12-1', '切走后上一台 VPS 的慢响应被丢掉，不覆盖新 VPS 的列表');
+  // 切到一台离线的 VPS：列表写读取失败，不把上一台的内容留在原地
+  ctx.fetch = async () => ({ok: false, status: 502, json: async () => ({error: '东京：连接失败'})});
+  ctx.srvCur = 'local';
+  ctx.srvData = {nodes: 'local', subs: 'local', infra: 'local', system: 'local', selfsteal: 'local', warp: 'local'};
+  ctx.nodesState = {nodes: [mkNode(DATA.local)], kinds: [], reality_sites: [], cert_domains: [], quick: [], public_ip: ''};
+  vm.runInContext('switchTab("nodes", false)', ctx);
+  ctx.srvSwitch('ab12');
+  await flush(20);
+  assert(!el('#nodes').innerHTML.includes('local-1'), '切到离线的 VPS：不把上一台的入站留在列表里');
+  assert(el('#nodes').innerHTML.includes('读取失败') && el('#nodes').innerHTML.includes('连接失败'), '切到离线的 VPS：列表位置写清读取失败的原因');
+  assert(!ctx.nodesState.nodes.length, '离线 VPS 的入站是空的');
+  // 入站读不到时不开空弹窗，直接说原因
+  el('#nodecreate').classList.remove('open');
+  el('#subadd').classList.remove('open');
+  clearToast();
+  await ctx.openNodeCreate();
+  assert(!el('#nodecreate').classList.contains('open') && el('#toast').textContent.includes('读不到'), '离线 VPS 上点「添加入站」不开空弹窗，直接报读不到');
+  clearToast();
+  await ctx.openSubAdd();
+  assert(!el('#subadd').classList.contains('open') && el('#toast').textContent.includes('读不到'), '离线 VPS 上点「添加用户」不开空表单，直接报读不到');
+  // 出口 / 分流规则页同样：切走后先显示读取中，不留上一台的出口
+  vm.runInContext('switchTab("tunnels", false)', ctx);
+  vm.runInContext('srvClearView(); renderExits(); renderRules();', ctx);
+  assert(el('#list').innerHTML.includes('读取中') && el('#rules').innerHTML.includes('读取中'), '切 VPS 后出口与分流规则先显示读取中');
+  assert(el('#ecount').textContent === '' && el('#stopall').disabled === true, '读取中时出口计数清空、全部停止按钮不可点');
+  ctx.fetch = realFetch;
+  ctx.srvCur = 'local';
+  ctx.srvData = {nodes: '', subs: '', infra: '', system: '', selfsteal: '', warp: ''};
+  vm.runInContext('viewStale = false;', ctx);
 }
 
 // ---- v1.7.0 网页终端 ----
