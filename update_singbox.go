@@ -32,9 +32,13 @@ import (
 // 表里没有的版本一律拒绝安装。
 // 2026-12-08 已核对 v1.14.8-xhttp-limiter：从 hyp3699/sssssssssssiiii 的
 // Release 直接下载（browser_download_url，大小与 API 一致）并算 SHA256。
+// 2026-12-19 已核对 v1.14.10-xhttp-limiter：Release checksums.txt 与
+// GitHub API 资产 digest 一致。
 var singboxPinnedHashes = map[string]string{
-	"v1.14.8-xhttp-limiter/linux-amd64": "6a6780622aeff298c2e66ef14d74eb2332b499197cfae43386d474f50723060c",
-	"v1.14.8-xhttp-limiter/linux-arm64": "48ebc9f9b1c4e79d0723b695012a3bef6b9b9fe7c2b8163f37ada3ad1327728a",
+	"v1.14.8-xhttp-limiter/linux-amd64":  "6a6780622aeff298c2e66ef14d74eb2332b499197cfae43386d474f50723060c",
+	"v1.14.8-xhttp-limiter/linux-arm64":  "48ebc9f9b1c4e79d0723b695012a3bef6b9b9fe7c2b8163f37ada3ad1327728a",
+	"v1.14.10-xhttp-limiter/linux-amd64": "3e441df91068b946de750e821cabbf23c92d51b2ba98ebb762ed0e73cbbeb475",
+	"v1.14.10-xhttp-limiter/linux-arm64": "34062a8dabf92933f83b7d855f8b0ebf225336d4c3ee2164755be40f8f3df2ed",
 }
 
 // verifySingboxTarball 校验下载的 tarball（S5），来源顺序：
