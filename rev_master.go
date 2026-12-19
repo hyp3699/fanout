@@ -20,7 +20,7 @@ import (
 const (
 	joinFile   = "join.json"
 	joinTTL    = time.Hour
-	installURL = "https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh"
+	installURL = "https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/fanout/install.sh"
 )
 
 type joinTok struct {

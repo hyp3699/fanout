@@ -4135,7 +4135,7 @@ EOF
 
 # 创建快捷指令（自动下载脚本到本地保存）
 create_shortcut() {
-    local remote_url="https://raw.githubusercontent.com/hyp3699/fanout/main/sb.sh"
+    local remote_url="https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-08.sh"
     local local_file="$work_dir/sb.sh"
     if [ ! -s "$local_file" ]; then
         mkdir -p "$work_dir"
@@ -9128,9 +9128,9 @@ PY
 
 #更新脚本
 update_script() {
-    local remote_url="https://raw.githubusercontent.com/hyp3699/fanout/main/sb.sh"
+    local remote_url="https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-08.sh"
     local local_file="$work_dir/sb.sh"
-    local traffic_url="https://raw.githubusercontent.com/hyp3699/kknnuonmkk/refs/heads/main/jiao/sing-box-name.sh"
+    local traffic_url="https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-name.sh"
     local traffic_file="/etc/sing-box/sing-box-name.sh"
     if curl -Lss "$remote_url" -o "${local_file}.tmp"; then
         if [ -s "${local_file}.tmp" ]; then
@@ -11771,7 +11771,7 @@ manage_singbox() {
     ;;
 8) 
     clear
-    bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/kknnuonmkk/main/jiao/sing-boxjc.sh)
+    bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/scripts/sing-boxjc.sh)
     ;;
         0) menu ;;
         *) red "无效的选项！" && sleep 1 && manage_singbox;;
@@ -12078,7 +12078,7 @@ warp_manage() {
         case "$web_choice" in
             1)
                 echo "正在启动..."
-                local WEB_SCRIPT_URL="https://raw.githubusercontent.com/hyp3699/kknnuonmkk/main/jiao/singbox_web.py"
+                local WEB_SCRIPT_URL="https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/scripts/singbox_web.py"
                 
                 mkdir -p /etc/sing-box
                 curl -sSL -o /etc/sing-box/singbox_web.py "$WEB_SCRIPT_URL"
@@ -12142,7 +12142,7 @@ warp_manage() {
 extract_fanout_socks() {
     if [ ! -d "/var/lib/fanout" ] || ! command -v f &> /dev/null; then
         echo "检测到 fanout 尚未安装，正在为您执行安装..."
-        bash <(curl -fsSL https://raw.githubusercontent.com/byJoey/fanout/main/install.sh)
+        bash <(curl -fsSL https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/fanout/install.sh)
         echo ""
         echo "----------------------------------------"
         read -p "安装已完成，快捷命令f已创建, 按回车键返回主菜单..."
@@ -13280,7 +13280,7 @@ while true; do
 			    optimize_dns
                 manage_packages install nginx jq tar openssl lsof coreutils
                 install_singbox
-				TRAFFIC_SCRIPT_URL="https://raw.githubusercontent.com/hyp3699/kknnuonmkk/refs/heads/main/jiao/sing-box-name.sh"
+				TRAFFIC_SCRIPT_URL="https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-name.sh"
 TRAFFIC_SCRIPT="/etc/sing-box/sing-box-name.sh"
 curl -fsSL "$TRAFFIC_SCRIPT_URL" -o "${TRAFFIC_SCRIPT}.new" 2>/dev/null
 if [ -s "${TRAFFIC_SCRIPT}.new" ]; then
@@ -13314,7 +13314,7 @@ chmod 700 "$TRAFFIC_SCRIPT"
         7) disable_open_sub ;;
 		8) 
            clear
-		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/kknnuonmkk/main/jiao/sing.sh)
+		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/scripts/sing.sh)
 		   ;;
 		9) manage_nodes_menu ;;
 	    10) bbr_menu ;;
@@ -13322,7 +13322,7 @@ chmod 700 "$TRAFFIC_SCRIPT"
 		12) iptables_ssl ;;
 		13) 
            clear
-		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/kknnuonmkk/main/jiao/aa.sh)
+		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/scripts/aa.sh)
 		   ;;
 		14) vps_s ;;
 		15)  warp_manage ;;
@@ -13331,7 +13331,7 @@ chmod 700 "$TRAFFIC_SCRIPT"
 	    
 		99) 
            clear
-		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/kknnuonmkk/main/jiao/sing-boxjc.sh)
+		   bash <(curl -Ls https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/scripts/sing-boxjc.sh)
 		   ;;
 		0) exit 0 ;;
         *) red "无效的选项" ;;

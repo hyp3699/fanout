@@ -1,4 +1,4 @@
-# 以下函数原样取自 hyp3699/kknnuonmkk jiao/sing-box-08.sh（v1.7.17 同步），
+# 以下函数原样取自 hyp3699/sssssssssssiiii scripts/sing-box-08.sh（v1.7.17 同步），
 # 面板「防火墙管理」与脚本主菜单 12 用同一套 nftables 规则 / 注释 / 持久化。
 # 改脚本里这些函数时同步更新这里（fwmgr_test.go 会检查语法与函数齐全）。
 

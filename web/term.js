@@ -902,7 +902,7 @@ var TERM_CMDS = [
 /* 更新脚本（v1.7.26）：sb update-all 一键更新主脚本、流量统计、辅助脚本、面板 / 被控（重启推迟到最后，
    在面板 / 被控终端里 3 秒后在服务外重启）。地址可在编辑里改（存面板 sb_url，空 = 默认）。
    本机 sb 太旧（不认 update-all）就先从地址下载新脚本来跑；sudo 会丢 FANOUT_TERM*，显式带上。 */
-var TERM_SB_URL = 'https://raw.githubusercontent.com/hyp3699/kknnuonmkk/refs/heads/main/jiao/sing-box-08.sh';
+var TERM_SB_URL = 'https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-08.sh';
 var TERM_SB_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~%\/+=,@:-]*)?(\?[A-Za-z0-9._~%\/+=,@:-]*)?$/;
 function termSbUrlOK(u){ return !u || (u.length <= 500 && TERM_SB_URL_RE.test(u)); }
 function termSbUpdCmd(url){

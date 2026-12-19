@@ -2,7 +2,7 @@ package main
 
 // 网页终端快捷键栏的「常用命令」（v1.7.25）：自己加的命令和隐藏的内置命令存在面板工作目录，
 // 换设备也一样。内置命令在前端（web/term.js TERM_CMDS），这里只存 {hide, cmds, sb_url}。
-// v1.7.26：sb_url 是「更新脚本」用的脚本下载地址，空 = 默认（kknnuonmkk）。
+// v1.7.26：sb_url 是「更新脚本」用的脚本下载地址，空 = 默认（sssssssssssiiii/scripts/sing-box-08.sh）。
 
 import (
 	"errors"

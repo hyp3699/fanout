@@ -819,7 +819,7 @@ const indexTemplate = `<!DOCTYPE html>
       <label class="field"><span>名称</span><input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="东京"></label>
       <label class="field"><span>连接串</span><textarea id="srvConn" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="fanout://…"></textarea></label>
       <div class="sec" id="srvAddCmdWrap"><h3>子机安装</h3>
-        <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/fanout/main/install.sh) --agent</code><button data-copy-id="srvCmdInstall">复制</button></div>
+        <div class="cmdrow"><code class="mono" id="srvCmdInstall">bash &lt;(curl -fsSL https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/main/fanout/install.sh) --agent</code><button data-copy-id="srvCmdInstall">复制</button></div>
         <div class="cmdrow"><code class="mono" id="srvCmdInfo">fanout agent info</code><button data-copy-id="srvCmdInfo">复制</button></div>
       </div>
       </div>

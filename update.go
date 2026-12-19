@@ -20,7 +20,33 @@ import (
 	"time"
 )
 
-const updateRepo = "hyp3699/fanout"
+const updateRepo = "hyp3699/sssssssssssiiii"
+
+// updateTagPrefix：fanout 面板的 Release tag 统一带此前缀（如 fanout-v1.7.68），
+// 与同一仓库里 sing-box 的 vX.Y.Z-xhttp-limiter Release 区分开。
+const updateTagPrefix = "fanout-v"
+
+// normalizeUpdateTag 去掉 fanout- 前缀：fanout-v1.7.68 → v1.7.68；旧的 v1.7.67 原样返回。
+func normalizeUpdateTag(tag string) string {
+	return strings.TrimPrefix(strings.TrimSpace(tag), "fanout-")
+}
+
+// pickFanoutRelease 从 releases 列表（GitHub 按创建时间倒序）里挑最新一条
+// fanout-v* 正式 Release；草稿、预发布以及同仓库其他项目的 tag
+// （如 sing-box 的 vX.Y.Z-xhttp-limiter）都跳过。
+func pickFanoutRelease(rels []releaseInfo) *releaseInfo {
+	for i := range rels {
+		r := &rels[i]
+		if r.Draft || r.Prerelease {
+			continue
+		}
+		if !strings.HasPrefix(strings.TrimSpace(r.TagName), updateTagPrefix) {
+			continue
+		}
+		return r
+	}
+	return nil
+}
 
 // releaseInfo 是 GitHub Releases API 里我们关心的字段。
 type releaseInfo struct {
@@ -141,8 +167,10 @@ func assetArch() string {
 }
 
 // fetchLatestRelease 拉取最新 release 元数据。
+// 不能用 /releases/latest：同一个仓库里还有 sing-box 的 -xhttp-limiter Release，
+// 那个才是“最新”；这里列最近 30 条，筛出最新一条正式 fanout-v* Release。
 func fetchLatestRelease() (*releaseInfo, error) {
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", updateRepo)
+	url := fmt.Sprintf("%s/repos/%s/releases?per_page=30", strings.TrimRight(githubAPI, "/"), updateRepo)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -159,11 +187,15 @@ func fetchLatestRelease() (*releaseInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub 返回 HTTP %d", resp.StatusCode)
 	}
-	var rel releaseInfo
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	var list []releaseInfo
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return nil, err
 	}
-	return &rel, nil
+	rel := pickFanoutRelease(list)
+	if rel == nil {
+		return nil, fmt.Errorf("没有找到 %s* 的正式 Release", updateTagPrefix)
+	}
+	return rel, nil
 }
 
 // checkUpdate 比对当前版本与最新 release。
@@ -173,7 +205,7 @@ func checkUpdate() (*UpdateStatus, error) {
 		return nil, err
 	}
 	cur := strings.TrimSpace(version)
-	latest := strings.TrimSpace(rel.TagName)
+	latest := normalizeUpdateTag(rel.TagName)
 	st := &UpdateStatus{
 		Current:   cur,
 		Latest:    latest,
@@ -210,7 +242,8 @@ func versionLess(cur, latest string) bool {
 
 func parseSemver(v string) ([3]int, bool) {
 	var out [3]int
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	// 兼容旧 tag（v1.7.67）与新 tag（fanout-v1.7.68）。
+	v = strings.TrimPrefix(normalizeUpdateTag(v), "v")
 	// 去掉预发布/构建后缀
 	if i := strings.IndexAny(v, "-+"); i >= 0 {
 		v = v[:i]
@@ -266,13 +299,14 @@ func checkBinaryVersion(bin, wantTag string) error {
 	}
 	got := ""
 	if line := strings.TrimSpace(string(out)); strings.HasPrefix(line, "fanout ") {
-		got = strings.TrimSpace(strings.TrimPrefix(line, "fanout"))
+		got = normalizeUpdateTag(strings.TrimSpace(strings.TrimPrefix(line, "fanout")))
 	}
 	if got == "" {
 		return fmt.Errorf("新二进制 -version 输出读不懂：%q", trimOut(string(out)))
 	}
-	if got != strings.TrimSpace(wantTag) {
-		return fmt.Errorf("新二进制版本是 %s，不是目标 %s", got, strings.TrimSpace(wantTag))
+	want := normalizeUpdateTag(wantTag)
+	if got != want {
+		return fmt.Errorf("新二进制版本是 %s，不是目标 %s", got, want)
 	}
 	return nil
 }

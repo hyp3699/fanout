@@ -215,7 +215,7 @@ if [[ ${#need_cmd[@]} -gt 0 ]]; then
 fi
 
 echo "[2/6] 获取程序"
-REPO="${REPO:-hyp3699/fanout}"
+REPO="${REPO:-hyp3699/sssssssssssiiii}"
 ARCH=$(uname -m)
 case "$ARCH" in
   x86_64)  GOARCH=amd64 ;;
@@ -229,14 +229,34 @@ if [[ -f main.go ]] && command -v go >/dev/null; then
 else
   echo "      下载预编译版本 (${GOARCH})"
   TMP=$(mktemp -d)
-  # 先拿最新版本号再按版本号下载：latest/download 的跳转有缓存，刚发版时可能拿到上一版
-  TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-  if [[ -n "$TAG" ]]; then
-    URL="https://github.com/${REPO}/releases/download/${TAG}/fanout-linux-${GOARCH}.tar.gz"
-  else
-    URL="https://github.com/${REPO}/releases/latest/download/fanout-linux-${GOARCH}.tar.gz"
+  # 先拿最新版本号再按版本号下载：latest/download 的跳转有缓存，刚发版时可能拿到上一版。
+  # 同一个仓库里还有 sing-box 的 Release，不能用 /releases/latest；
+  # 从列表里筛最新一条非 draft/prerelease 的 fanout-v* Release。
+  TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/${REPO}/releases?per_page=30" 2>/dev/null \
+        | { if command -v python3 >/dev/null 2>&1; then
+              python3 -c 'import json, sys
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    rels = []
+for r in rels if isinstance(rels, list) else []:
+    if not isinstance(r, dict) or r.get("draft") or r.get("prerelease"):
+        continue
+    t = str(r.get("tag_name") or "")
+    if t.startswith("fanout-v"):
+        print(t)
+        break' 2>/dev/null
+            elif command -v jq >/dev/null 2>&1; then
+              jq -r '[.[]? | select(.draft==false and .prerelease==false) | select((.tag_name // "") | startswith("fanout-v"))][0].tag_name // empty' 2>/dev/null
+            else
+              grep -o '"tag_name"[[:space:]]*:[[:space:]]*"fanout-v[^"]*"' 2>/dev/null | head -1 | sed 's/.*"\(fanout-v[^"]*\)"/\1/'
+            fi; } | head -1)
+  if [[ -z "$TAG" ]]; then
+    echo "      未找到 fanout-v* Release（${REPO}）" >&2
+    rm -rf "$TMP"
+    exit 1
   fi
+  URL="https://github.com/${REPO}/releases/download/${TAG}/fanout-linux-${GOARCH}.tar.gz"
   if ! curl -fsSL "$URL" -o "$TMP/f.tar.gz"; then
     echo "      下载失败: $URL" >&2
     echo "      也可以 clone 仓库后在源码目录运行本脚本" >&2

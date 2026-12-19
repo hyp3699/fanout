@@ -9,7 +9,7 @@ import (
 func TestTermCmdsSbURL(t *testing.T) {
 	good := []string{
 		"",
-		"https://raw.githubusercontent.com/hyp3699/kknnuonmkk/refs/heads/main/jiao/sing-box-08.sh",
+		"https://raw.githubusercontent.com/hyp3699/sssssssssssiiii/refs/heads/main/scripts/sing-box-08.sh",
 		"https://example.com:8443/a/b-c_d.sh",
 		"https://raw.githubusercontent.com/a/b/main/x.sh?token=AB_c-1",
 		"  https://example.com/x.sh  ",
