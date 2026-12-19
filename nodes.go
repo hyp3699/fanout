@@ -1147,6 +1147,9 @@ func newRealitySection(spec nodeCreateSpec, sni string) (map[string]any, error) 
 		priv = p
 	} else if !realityPrivateKeyOK(priv) {
 		return nil, fmt.Errorf("Reality 私钥无效（要 32 字节 base64url）")
+	} else {
+		// sing-box 按无填充 base64url 解私钥，手填带 = 的也归一化掉
+		priv = strings.TrimRight(priv, "=")
 	}
 	shortIDs, err := parseRealityShortIDs(spec.RealityShortIDs)
 	if err != nil {
@@ -1256,6 +1259,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if spec.Kind == wgKind {
 		if spec.TFO {
 			return nil, nodeUser{}, fmt.Errorf("WireGuard 不支持 tcp_fast_open")
+		}
+		if spec.TrafficGB > 0 || spec.ExpireDays > 0 {
+			return nil, nodeUser{}, fmt.Errorf("WireGuard 没有用户名身份，不支持流量上限 / 到期天数（限额只支持有 auth_user 的协议）")
 		}
 		if l := strings.TrimSpace(spec.Listen); l != "" && l != "::" {
 			return nil, nodeUser{}, fmt.Errorf("WireGuard endpoint 不支持 listen 字段，固定监听 ::（仅支持外部代理地址 / 端口）")
@@ -2218,8 +2224,14 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		return started, nil
 	}
 	// v1.7.63：建节点时顺带填的主用户配额 / 到期，创建后写入现有机制。
+	// 只有 username 的协议（socks5 / http / mixed / naive）在统计里按 username 认人，
+	// 限额文件要用它，用合成的 name 写进去不会生效。
 	if spec.TrafficGB > 0 || spec.ExpireDays > 0 {
-		if err := applyCreateQuota(user.Name, spec.TrafficGB, spec.ExpireDays); err != nil {
+		quotaName := user.Name
+		if user.Username != "" {
+			quotaName = user.Username
+		}
+		if err := applyCreateQuota(quotaName, spec.TrafficGB, spec.ExpireDays); err != nil {
 			return n, fmt.Errorf("入站已创建（%s），但配额没写成：%v", n.File, err)
 		}
 	}

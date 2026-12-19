@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -157,17 +158,29 @@ func TestApplySingboxUpdateSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	assetName := "sing-box-linux-" + assetArch() + ".tar.gz"
+	// 目标 Release 的版本号跟本地这颗二进制一致（从 version 输出取），
+	// 换哪颗 FANOUT_SINGBOX_BIN 都能用测试服务器跑通。
+	verOut, err := exec.Command(bin, "version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("读本地 sing-box 版本失败: %v %s", err, verOut)
+	}
+	verTok := strings.TrimPrefix(reSemverToken.FindString(string(verOut)), "v")
+	if verTok == "" {
+		t.Fatalf("认不出本地 sing-box 版本号: %s", verOut)
+	}
+	tagName := "v" + verTok + "-xhttp-limiter"
 	// 资产 URL 指到本机测试服务器（handler 请求时才读 rels，建完再填 URL 来得及）。
-	rels := []releaseInfo{{TagName: "v1.14.7-xhttp-limiter", Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
+	rels := []releaseInfo{{TagName: tagName, Assets: []releaseAsset{{Name: assetName, URL: ""}}}}
 	blobs := map[string][]byte{assetName: tarballWithBinary(t, "sing-box", newBinBytes)}
 	srv := singboxTestServer(t, rels, blobs)
 	rels[0].Assets[0].URL = srv.URL + "/dl/" + assetName
 	// S5：给这个测试包钉哈希（Release 里没有 checksums.txt），否则直接拒绝。
-	pinKey := "v1.14.7-xhttp-limiter/linux-" + assetArch()
+	pinKey := tagName + "/linux-" + assetArch()
 	sum := sha256.Sum256(blobs[assetName])
 	singboxPinnedHashes[pinKey] = hex.EncodeToString(sum[:])
 	t.Cleanup(func() { delete(singboxPinnedHashes, pinKey) })
 	oldAPI := githubAPI
+	githubAPI = srv.URL
 	defer func() { githubAPI = oldAPI }()
 
 	// 重启步骤在单测里不真做，只记录被调了。

@@ -27,6 +27,56 @@ const cfChildMinVersion = "v1.7.41"
 // self_steal 字段，会悄悄建成借第三方站点的普通 Reality。
 const selfStealChildMinVersion = "v1.7.40"
 
+// nodeExtrasChildMinVersion 建节点新细项（备注 / 监听 / 外部地址 / 传输与 TLS /
+// Reality 细项 / 嗅探 / 绑定出站 / 限额）子机最低版本：更老的子机不认识
+// 这些字段，会悄悄建成默认参数的节点。
+const nodeExtrasChildMinVersion = "v1.7.63"
+
+func rawNumNonZero(m map[string]json.RawMessage, k string) bool {
+	v, ok := m[k]
+	if !ok {
+		return false
+	}
+	var f float64
+	if json.Unmarshal(v, &f) == nil {
+		return f != 0
+	}
+	var s string
+	if json.Unmarshal(v, &s) == nil {
+		s = strings.TrimSpace(s)
+		return s != "" && s != "0"
+	}
+	return false
+}
+
+// createBodyNeedsV1763 判断建节点请求体里有没有新细项的非默认值。
+// 界面每次都会带 listen="::"、remark=""、sniff=false 这类默认值，不能算。
+func createBodyNeedsV1763(m map[string]json.RawMessage) bool {
+	if l := rawString(m, "listen"); l != "" && l != "::" {
+		return true
+	}
+	if fp := rawString(m, "reality_fp"); fp != "" && fp != "firefox" {
+		return true
+	}
+	for _, k := range []string{"remark", "external_host", "path", "host", "xhttp_mode", "service_name",
+		"alpn", "tls_min", "tls_max", "reality_private_key", "reality_short_ids", "reality_max_time_diff", "bound_outbound"} {
+		if rawString(m, k) != "" {
+			return true
+		}
+	}
+	for _, k := range []string{"tcp_fast_open", "disable_sni", "allow_insecure", "ech", "sniff"} {
+		if rawBool(m, k) {
+			return true
+		}
+	}
+	for _, k := range []string{"external_port", "traffic_gb", "expire_days"} {
+		if rawNumNonZero(m, k) {
+			return true
+		}
+	}
+	return false
+}
+
 // masterCFPath 这些接口只读写主面板的凭证 / 只调 Cloudflare API，
 // 选了子机也在主面板本机处理。
 func masterCFPath(p string) bool {
@@ -133,6 +183,9 @@ func rewriteForwardBody(p string, raw []byte, childVer string) ([]byte, error) {
 	if p == "/api/nodes/create" {
 		if rawBool(m, "self_steal") && !childVersionOK(childVer, selfStealChildMinVersion) {
 			return nil, fmt.Errorf("子机版本 %s 太旧，偷自己要先升级到 %s 以上", childVer, selfStealChildMinVersion)
+		}
+		if createBodyNeedsV1763(m) && !childVersionOK(childVer, nodeExtrasChildMinVersion) {
+			return nil, fmt.Errorf("子机版本 %s 太旧，添加节点的新选项（备注 / 监听 / 外部地址 / 传输与 TLS / Reality 细项 / 嗅探 / 绑定出站 / 限额）要先升级到 %s 以上", childVer, nodeExtrasChildMinVersion)
 		}
 		return nil, nil
 	}

@@ -302,13 +302,31 @@ func pemToLines(p string) []string {
 	return strings.Split(p, "\n")
 }
 
-// echLinkParam 把 ECH CONFIGS PEM 转成分享链接的 ech= 参数（base64url 无填充）。
+// echLinkParam 把 ECH CONFIGS PEM 转成分享链接的 ech= 参数。
+// 规范（Xray VLESS 链接 / Hysteria2 URI / s-ui）要的是标准 base64 的
+// ECHConfigList：客户端用 base64.StdEncoding 解码，URL 查询串里再由
+// 调用方做 %2B / %2F / %3D 转义；URL-safe 无填充那种会被拒。
 func echLinkParam(configPEM string) string {
 	blk, _ := pem.Decode([]byte(configPEM))
 	if blk == nil || len(blk.Bytes) == 0 {
 		return ""
 	}
-	return base64.RawURLEncoding.EncodeToString(blk.Bytes)
+	return base64.StdEncoding.EncodeToString(blk.Bytes)
+}
+
+// linkMetaSchemes 是 applyNodeLinkMeta 能安全补查询参数的分享链接协议。
+// http/https 代理、naive+https、socks、ss、snell、shadowtls 这些链接的查询串
+// 不是同一套字段，硬塞 alpn / ech 会把链接弄坏。
+var linkMetaSchemes = map[string]bool{
+	"vless": true, "trojan": true, "hysteria2": true, "hy2": true, "tuic": true, "anytls": true,
+}
+
+func linkMetaSchemeOK(line string) bool {
+	i := strings.Index(line, "://")
+	if i <= 0 {
+		return false
+	}
+	return linkMetaSchemes[strings.ToLower(line[:i])]
 }
 
 // generateECHForCreate 给建节点准备 ECH：返回服务端 key PEM 与客户端 config PEM。
@@ -581,6 +599,10 @@ func applyNodeLinkMeta(lines []string, n *node) []string {
 			}
 			continue
 		}
+		if !linkMetaSchemeOK(line) {
+			out = append(out, line)
+			continue
+		}
 		if hostHdr != "" && (transport == "ws" || transport == "http" || transport == "httpupgrade" || isXHTTP) {
 			line = setQueryParam(line, "host", urlEscape(hostHdr), false)
 		}
@@ -600,7 +622,7 @@ func applyNodeLinkMeta(lines []string, n *node) []string {
 			}
 		}
 		if echParam != "" {
-			line = setQueryParam(line, "ech", echParam, true)
+			line = setQueryParam(line, "ech", urlEscape(echParam), true)
 		}
 		out = append(out, line)
 	}

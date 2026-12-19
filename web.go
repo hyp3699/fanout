@@ -706,7 +706,7 @@ const indexTemplate = `<!DOCTYPE html>
         <summary class="ncsum">高级选项：出站 / 嗅探 / 限额 <span class="dim">可选</span></summary>
         <label class="chk"><input type="checkbox" id="ncSniff"> 流量嗅探（按 sing-box 1.14 route action sniff 写入）</label>
         <label class="field"><span>绑定出站（整节点 inbound:[tag] → 出站）</span><select id="ncBoundOutbound"><option value="">不绑定</option></select></label>
-        <div class="ncgrid">
+        <div class="ncgrid" id="ncQuotaGrid">
           <label class="field"><span>主用户流量上限（GB，留空不限）</span><input id="ncTrafficGB" type="text" inputmode="decimal" placeholder="不限"></label>
           <label class="field"><span>主用户到期天数（留空不限期）</span><input id="ncExpireDays" type="text" inputmode="numeric" placeholder="不限期"></label>
         </div>

@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,6 +278,32 @@ func TestV1763TransportAndTLSDetails(t *testing.T) {
 			t.Errorf("TLS 链接缺少 %s: %s", want, links[0])
 		}
 	}
+	// ECH 参数必须是标准 base64（按 Xray/Hysteria 链接规范），并在 URL 里把 + / = 转义
+	u, err := url.Parse(links[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	echVal := u.Query().Get("ech")
+	blk, _ := pem.Decode([]byte(specECHConfig(t)))
+	if blk == nil {
+		t.Fatal("测试 ECH 配置不是 PEM")
+	}
+	if want := base64.StdEncoding.EncodeToString(blk.Bytes); echVal != want {
+		t.Fatalf("ech 参数应是标准 base64 %q，实际 %q", want, echVal)
+	}
+	if strings.Contains(links[0], "ech="+echVal) && strings.ContainsAny(echVal, "+/") &&
+		strings.Contains(links[0], "+") {
+		t.Errorf("链接里的 ech 参数没做 URL 转义（+ 会被解析成空格）: %s", links[0])
+	}
+	if i := strings.Index(links[0], "ech="); i >= 0 {
+		rest := links[0][i+4:]
+		if j := strings.IndexAny(rest, "&#"); j >= 0 {
+			rest = rest[:j]
+		}
+		if strings.ContainsAny(rest, "+/=") {
+			t.Errorf("链接里的 ech 参数没做 URL 转义（+ / = 必须转成 %%2B / %%2F / %%3D）: %s", rest)
+		}
+	}
 	if !strings.HasPrefix(links[0], "vless://") || !strings.HasSuffix(links[0], "#tls-node") {
 		t.Errorf("链接地址或自定义备注不对: %s", links[0])
 	}
@@ -498,4 +527,139 @@ func TestV1763FingerprintOutboundRealCheck(t *testing.T) {
 		"tls": map[string]any{"enabled": true, "server_name": "spki.example.com",
 			"certificate_public_key_sha256": []any{fp.SPKISHA256}},
 	})
+}
+
+// 建节点限额：只有 username 的协议（socks5 / http / mixed / naive）要按 username 写，
+// 用界面合成的 name 写进去流量统计认不到；WireGuard 没有用户身份，直接拒绝。
+func TestV1763QuotaUsesLoginName(t *testing.T) {
+	lp, _ := setupPanel(t)
+	var gotName string
+	oldTraffic := setUserTrafficFn
+	setUserTrafficFn = func(name, input, period string) error {
+		gotName = name
+		return nil
+	}
+	t.Cleanup(func() { setUserTrafficFn = oldTraffic })
+	n, err := createNode(nodeCreateSpec{Protocol: "socks5", Transport: "native", Security: "none", TrafficGB: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.Users) == 0 || n.Users[0].Username == "" {
+		t.Fatalf("socks5 节点应有 username 登录名: %+v", n.Users)
+	}
+	if gotName != n.Users[0].Username {
+		t.Fatalf("socks5 限额应按登录名 %q 写，实际写了 %q", n.Users[0].Username, gotName)
+	}
+	if _, _, err := buildInboundDoc(nodeCreateSpec{Protocol: "wireguard", Transport: "native", Security: "none", TrafficGB: 1}, 1, 51820); err == nil {
+		t.Fatal("WireGuard 带流量上限应被拒绝")
+	}
+	if _, _, err := buildInboundDoc(nodeCreateSpec{Protocol: "wireguard", Transport: "native", Security: "none", ExpireDays: 7}, 1, 51820); err == nil {
+		t.Fatal("WireGuard 带到期天数应被拒绝")
+	}
+	_ = lp
+}
+
+// Reality 密钥对接口：生成 / 推算公钥走 POST 请求体，私钥不能进 URL 查询串。
+func TestV1763RealityKeypairEndpoint(t *testing.T) {
+	_, _ = setupPanel(t)
+	priv, pub, err := newRealityKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, methodURL, body string) (int, map[string]any) {
+		req := httptest.NewRequest(method, methodURL, strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		handleNodeRealityKeypair(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	code, m := call(http.MethodPost, "/api/nodes/reality-keypair", `{}`)
+	if code != 200 || str(m["private_key"]) == "" || str(m["public_key"]) == "" {
+		t.Fatalf("POST 生成密钥对失败: %d %v", code, m)
+	}
+	code, m = call(http.MethodPost, "/api/nodes/reality-keypair", `{"private_key":"`+priv+`"}`)
+	if code != 200 || str(m["public_key"]) != pub || str(m["private_key"]) != priv {
+		t.Fatalf("POST 推算公钥不对: %d %v want %s", code, m, pub)
+	}
+	if _, m = call(http.MethodPost, "/api/nodes/reality-keypair", `{"private_key":"not-a-key"}`); str(m["error"]) == "" {
+		t.Fatal("非法私钥应返回 error")
+	}
+	if code, _ = call(http.MethodGet, "/api/nodes/reality-keypair?private_key="+url.QueryEscape(priv), ""); code == 200 {
+		t.Fatal("私钥放 URL 查询串应被拒绝")
+	}
+	if code, m = call(http.MethodGet, "/api/nodes/reality-keypair", ""); code != 200 || str(m["private_key"]) == "" {
+		t.Fatalf("GET 无参数生成失败: %d %v", code, m)
+	}
+}
+
+// 删节点：绑定出站生成的规则要一起清掉，重新生成的 fanout-route 里不留悬空入站。
+func TestV1763DeleteNodeCleansBoundRule(t *testing.T) {
+	lp, _ := setupPanel(t)
+	useFakeSingBox(t, lp.ConfDir)
+	if err := os.WriteFile(filepath.Join(lp.ConfDir, "outbounds.json"), []byte(`{"outbounds":[{"type":"direct","tag":"direct"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lp.ConfDir, "route.json"), []byte(`{"route":{"final":"direct"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeTestNode(t, lp, "vless-ws-1.json", `{"inbounds":[{"type":"vless","tag":"vless-ws-1","listen":"::","listen_port":24611,"users":[{"name":"u1","uuid":"11111111-1111-4111-8111-111111111111"}]}]}`)
+	if err := saveNodeMeta("vless-ws-1.json", nodeMeta{BoundOutbound: "direct"}); err != nil {
+		t.Fatal(err)
+	}
+	configurePanel(t.TempDir())
+	t.Cleanup(func() {
+		closePanel()
+		panelState.mu.Lock()
+		panelState.current = nil
+		panelState.workDir = ""
+		panelState.mu.Unlock()
+	})
+	if err := applyNodeBindRule("vless-ws-1", "direct"); err != nil {
+		t.Fatalf("绑定出站规则没写成: %v", err)
+	}
+	blob, err := os.ReadFile(filepath.Join(lp.ConfDir, fanoutRouteFile))
+	if err != nil || !strings.Contains(string(blob), "vless-ws-1") {
+		t.Fatalf("绑定规则应在 fanout-route 里: %v %s", err, blob)
+	}
+	if err := deleteNode("vless-ws-1.json", false); err != nil {
+		t.Fatal(err)
+	}
+	p, err := openPanel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range p.Rules() {
+		if strIn(r.InboundTags, "vless-ws-1") {
+			t.Fatalf("删节点后绑定规则还在: %+v", r)
+		}
+	}
+	blob, _ = os.ReadFile(filepath.Join(lp.ConfDir, fanoutRouteFile))
+	if strings.Contains(string(blob), "vless-ws-1") {
+		t.Fatalf("删节点后 fanout-route 仍引用已删入站: %s", blob)
+	}
+}
+
+// 多 VPS：老子机不认 v1.7.63 建节点新字段，带非默认值时要报升级，不能悄悄建成默认参数。
+func TestV1763ChildVersionGateForCreateExtras(t *testing.T) {
+	setupPanel(t)
+	defaults := `{"protocol":"vless","transport":"ws","security":"none","remark":"","listen":"::","sniff":false,"external_port":0,"reality_fp":"firefox"}`
+	if out, err := rewriteForwardBody("/api/nodes/create", []byte(defaults), "v1.7.62"); err != nil || out != nil {
+		t.Fatalf("只有默认值的建节点请求不应拦老子机: %v %s", err, out)
+	}
+	for _, body := range []string{
+		`{"protocol":"vless","transport":"ws","security":"none","remark":"我的节点"}`,
+		`{"protocol":"vless","transport":"ws","security":"none","listen":"127.0.0.1"}`,
+		`{"protocol":"vless","transport":"ws","security":"none","tcp_fast_open":true}`,
+		`{"protocol":"vless","transport":"tcp","security":"reality","reality_private_key":"abc"}`,
+		`{"protocol":"vless","transport":"ws","security":"none","bound_outbound":"direct"}`,
+		`{"protocol":"vless","transport":"ws","security":"none","traffic_gb":5}`,
+	} {
+		if _, err := rewriteForwardBody("/api/nodes/create", []byte(body), "v1.7.62"); err == nil || !strings.Contains(err.Error(), "v1.7.63") {
+			t.Fatalf("老子机带新选项应报升级: %s -> %v", body, err)
+		}
+		if _, err := rewriteForwardBody("/api/nodes/create", []byte(body), "v1.7.63"); err != nil {
+			t.Fatalf("新子机应原样放行: %s -> %v", body, err)
+		}
+	}
 }

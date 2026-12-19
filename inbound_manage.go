@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -181,21 +182,45 @@ func handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleNodeRealityKeypair 给添加节点的 Reality 密钥对字段用：不带参数随机
-// 生成一对；带 private_key 时只推算公钥（手填私钥后自动补公钥）。
+// handleNodeRealityKeypair 给添加节点的 Reality 密钥对字段用：
+//   - POST {private_key:""}：随机生成一对；
+//   - POST {private_key:"xxx"}：只推算公钥（手填私钥后自动补公钥）。
+//
+// 私钥不进 URL 查询串：面板一般套 nginx 反代，access log 会记完整请求行，
+// 手填的 Reality 私钥不能落到日志里。GET 保留无参数的随机生成。
 func handleNodeRealityKeypair(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
-		return
-	}
-	if priv := strings.TrimSpace(r.URL.Query().Get("private_key")); priv != "" {
-		priv = strings.TrimRight(priv, "=")
-		if !realityPrivateKeyOK(priv) {
-			writeJSON(w, http.StatusOK, map[string]any{"error": "Reality 私钥无效（要 32 字节 base64url）"})
+	if r.Method == http.MethodPost {
+		var body struct {
+			PrivateKey string `json:"private_key"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式不对"})
 			return
 		}
-		pub, _ := realityPublicKey(priv)
+		priv := strings.TrimRight(strings.TrimSpace(body.PrivateKey), "=")
+		if priv != "" {
+			if !realityPrivateKeyOK(priv) {
+				writeJSON(w, http.StatusOK, map[string]any{"error": "Reality 私钥无效（要 32 字节 base64url）"})
+				return
+			}
+			pub, _ := realityPublicKey(priv)
+			writeJSON(w, http.StatusOK, map[string]any{"private_key": priv, "public_key": pub})
+			return
+		}
+		priv, pub, err := newRealityKeyPair()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"private_key": priv, "public_key": pub})
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 POST / GET"})
+		return
+	}
+	if strings.TrimSpace(r.URL.Query().Get("private_key")) != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "私钥不要放 URL 里，请用 POST JSON 提交"})
 		return
 	}
 	priv, pub, err := newRealityKeyPair()

@@ -597,7 +597,7 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #nodecreate .ncgrid>.field,#nodecreate .ncgrid>div>.field,#nodecreate .ncgrid>div{margin-bottom:0;min-width:0}
 #nodecreate .nccheck{margin:2px 0 10px}
 #nodecreate .ncsub{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
-#nodecreate .ncsub:first-child{margin-top:0;padding-top:0;border-top:0}
+#nodecreate .ncsub:first-child,#nodecreate .ncsub.ncf{margin-top:0;padding-top:0;border-top:0}
 #nodecreate .chk{font-size:12px;line-height:1.5}
 #nodecreate .hintline{margin-top:8px;line-height:1.6}
 #nodecreate .srvres{margin:0}

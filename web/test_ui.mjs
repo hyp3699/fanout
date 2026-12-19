@@ -5051,6 +5051,8 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   el('#ncTransport').value = 'native'; ctx.updateComboTransport();
   el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
   assert(el('#ncTLSOptions').hidden === true, 'TUIC 原生 QUIC 不显示自定义 TLS 细项');
+  assert(el('#ncDetailMore').hidden === true, 'TUIC 没有可展开的细项时整张折叠卡片藏起（不留空盒子）');
+  assert(el('#ncQuotaGrid').hidden === false, 'TUIC 显示限额字段');
   assert(el('#ncDomain').innerHTML.includes('self:shared') && el('#ncDomain').innerHTML.includes('self:self.example.com'),
     '自签证书下拉列出共享与已有域名自签证书');
   el('#ncDomain').value = 'self:shared'; ctx.syncNcSelfDomain();
@@ -5073,12 +5075,15 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   assert(el('#ncPathWrap').hidden === false && el('#ncHostWrap').hidden === false && el('#ncXHTTPModeWrap').hidden === false,
     'XHTTP 显示 path / host / mode');
   assert(el('#ncTLSOptions').hidden === false && el('#ncRealityOptions').hidden === true, 'VLESS XHTTP TLS 显示 TLS 细项');
+  assert(el('#ncDetailMore').hidden === false && el('#ncTransportDetail').classList.contains('ncf'), 'XHTTP 打开细项卡片且第一个可见区块去掉上分隔线');
   el('#ncTransport').value = 'grpc'; ctx.updateComboTransport();
   assert(el('#ncServiceNameWrap').hidden === false && el('#ncPathWrap').hidden === true, 'gRPC 只显示 service_name');
   el('#ncTransport').value = 'tcp'; ctx.updateComboTransport();
   el('#ncSecurity').value = 'reality'; ctx.updateComboFields();
   assert(el('#ncRealityOptions').hidden === false && el('#ncTLSOptions').hidden === true && el('#ncXHTTPModeWrap').hidden === true,
     'Reality 显示 Reality 细项、隐藏 TLS 细项');
+  assert(el('#ncRealityOptions').classList.contains('ncf') === false && el('#ncTransportDetail').classList.contains('ncf'),
+    'Reality 节点首个可见区块仍是不带重复分隔线的传输细项');
 
   // 提交体：新字段全部进请求
   let fpCreateBody = null;
@@ -5097,21 +5102,26 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
         outbound_options: fpStateBase.outbound_options,
       }) };
     }
-    if (url === 'api/nodes/reality-keypair') {
+    if (url === 'api/nodes/reality-keypair' && opts && opts.method === 'POST') {
+      const b = JSON.parse(opts.body || '{}');
+      fpKeypairBodies.push(b);
+      fpKeypairHeaders.push(opts.headers || {});
+      if (b.private_key === 'PRIVMAN') return { ok: true, status: 200, json: async () => ({ private_key: 'PRIVMAN', public_key: 'PUBDERIVED' }) };
       return { ok: true, status: 200, json: async () => ({ private_key: 'PRIVNEW', public_key: 'PUBNEW' }) };
-    }
-    if (String(url).startsWith('api/nodes/reality-keypair?private_key=')) {
-      return { ok: true, status: 200, json: async () => ({ private_key: 'PRIVMAN', public_key: 'PUBDERIVED' }) };
     }
     const r = await realFetchFp(url, opts);
     return { ok: true, status: 200, json: () => r.json() };
   };
+  const fpKeypairBodies = [], fpKeypairHeaders = [];
   // Reality 字段 + 密钥对重新生成 / 手动推算
   el('#ncRealityPriv').value = ''; el('#ncRealityPub').value = '';
   await el('#ncRealityRegen').onclick();
   assert(el('#ncRealityPriv').value === 'PRIVNEW' && el('#ncRealityPub').value === 'PUBNEW', '重新生成按钮填入新密钥对');
   el('#ncRealityPriv').value = 'PRIVMAN'; await el('#ncRealityPriv').onchange();
   assert(el('#ncRealityPub').value === 'PUBDERIVED', '手填私钥自动推算公钥');
+  assert(fpKeypairBodies.length === 2 && fpKeypairBodies[0].private_key === undefined && fpKeypairBodies[1].private_key === 'PRIVMAN',
+    'Reality 私钥走 POST 请求体，不进 URL');
+  assert(!fpKeypairHeaders.some(h => h['X-Fanout-Server']), 'Reality 密钥对请求固定发主面板本机');
   el('#ncRealityFP').value = 'chrome';
   el('#ncRealityShortIDs').value = 'a1b2c3d4,e5f60708';
   el('#ncRealityMaxDiff').value = '1m';
@@ -5173,6 +5183,24 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   await el('#ncGo').onclick();
   assert(fpCreateBody && fpCreateBody.domain === '' && fpCreateBody.self_domain === '',
     '选中共享自签证书提交为空 self_domain（复用共享证书）');
+  // WireGuard：限额网格藏起、不提交限额与隐藏的监听地址
+  el('#ncProto').value = 'wireguard'; ctx.updateComboProto();
+  assert(el('#ncQuotaGrid').hidden === true && el('#ncListenWrap').hidden === true && el('#ncDetailMore').hidden === true,
+    'WireGuard 隐藏限额 / 监听地址 / 细项卡片');
+  el('#ncTrafficGB').value = '5'; el('#ncExpireDays').value = '10'; el('#ncListen').value = '0.0.0.0';
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.listen === '' && fpCreateBody.traffic_gb === undefined && fpCreateBody.expire_days === undefined,
+    'WireGuard 不提交限额与隐藏的监听地址');
+  // naive：TLS 细项写不进 naive 链接格式，界面隐藏（TFO 仍可调）
+  el('#ncProto').value = 'naive'; ctx.updateComboProto();
+  el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
+  assert(el('#ncTLSOptions').hidden === true && el('#ncDetailMore').hidden === false && el('#ncTFOWrap').hidden === false,
+    'NaiveProxy 不显示自定义 TLS 细项，只留传输细项');
+  // xhttp-udp 是 UDP，不显示 tcp_fast_open
+  el('#ncProto').value = 'vless'; ctx.updateComboProto();
+  el('#ncTransport').value = 'xhttp-udp'; ctx.updateComboTransport();
+  assert(el('#ncTFOWrap').hidden === true && el('#ncTLSOptions').hidden === true, 'XHTTP (UDP) 不显示 tcp_fast_open / TLS 细项');
   ctx.fetch = realFetchFp;
   ctx.nodesState = savedNodesStateFp;
   Object.assign(ctx.srvData, savedSrvDataFp);

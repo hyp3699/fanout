@@ -2442,16 +2442,34 @@ function syncNcDetails(){
   if($('#ncHostWrap')) $('#ncHostWrap').hidden = !supPath;
   if($('#ncXHTTPModeWrap')) $('#ncXHTTPModeWrap').hidden = !isXHTTP;
   if($('#ncServiceNameWrap')) $('#ncServiceNameWrap').hidden = !isGrpc;
-  // tcp_fast_open 只对走 TCP 的入站有意义（原生 UDP 协议 / QUIC 不显示）
-  if($('#ncTFOWrap')) $('#ncTFOWrap').hidden = ['wireguard', 'hysteria2', 'tuic'].includes(proto) || tr === 'quic';
+  // tcp_fast_open 只对走 TCP 的入站有意义（原生 UDP 协议 / QUIC / xhttp-udp 不显示）
+  if($('#ncTFOWrap')) $('#ncTFOWrap').hidden = ['wireguard', 'hysteria2', 'tuic'].includes(proto) || tr === 'quic' || tr === 'xhttp-udp';
   if($('#ncListenWrap')) $('#ncListenWrap').hidden = proto === 'wireguard';
-  const quicForced = ['hysteria2', 'tuic'].includes(proto) || tr === 'quic' || tr === 'xhttp-udp';
+  // naive / http 代理 / mixed 的 TLS 细项写不进它们自己的链接格式，界面不给改，
+  // 免得服务端改了 ALPN / 开了 ECH 而客户端链接里带不过去。
+  const tlsFixed = ['hysteria2', 'tuic'].includes(proto) || tr === 'quic' || tr === 'xhttp-udp' ||
+    ['naive', 'http', 'mixed'].includes(proto);
   const tlsVisible = $('#ncTLSWrap') && !$('#ncTLSWrap').hidden;
-  if($('#ncTLSOptions')) $('#ncTLSOptions').hidden = !(sec === 'tls' && tlsVisible && !quicForced);
+  if($('#ncTLSOptions')) $('#ncTLSOptions').hidden = !(sec === 'tls' && tlsVisible && !tlsFixed);
   if($('#ncRealityOptions')) $('#ncRealityOptions').hidden = !(sec === 'reality' && !!c.needs_sni);
+  // WireGuard 没有用户名身份，限额与到期对它无效
+  if($('#ncQuotaGrid')) $('#ncQuotaGrid').hidden = proto === 'wireguard';
   const anyTr = !$('#ncPathWrap').hidden || !$('#ncHostWrap').hidden || !$('#ncXHTTPModeWrap').hidden ||
     !$('#ncServiceNameWrap').hidden || !$('#ncTFOWrap').hidden;
   if($('#ncTransportDetail')) $('#ncTransportDetail').hidden = !anyTr;
+  // 展开后一个子区块都没有（hy2 / tuic / ss / snell / shadowtls / wireguard）就整张卡片藏掉，
+  // 免得点「展开」只开出一个空盒子；第一个可见子区块去掉上虚线，不重复分隔。
+  let firstVisible = true;
+  ['#ncTransportDetail', '#ncTLSOptions', '#ncRealityOptions'].forEach(id => {
+    const el = $(id);
+    if(!el) return;
+    el.classList.toggle('ncf', !el.hidden && firstVisible);
+    if(!el.hidden) firstVisible = false;
+  });
+  if($('#ncDetailMore')){
+    $('#ncDetailMore').hidden = firstVisible;
+    if(firstVisible) $('#ncDetailMore').open = false;
+  }
   if($('#ncECHHint')) $('#ncECHHint').hidden = !($('#ncECH') && $('#ncECH').checked);
 }
 
@@ -2548,10 +2566,13 @@ function syncNcSelfDomain(){
 }
 
 // Reality 密钥对：重新生成一对；手填私钥后自动推算公钥。
+// 密钥对生成是纯本地算法，固定发给主面板本机（不带 X-Fanout-Server）：
+// 老子机的 /api 还没有这个端点，且给哪台 VPS 建节点都用同一套算法。
+// 私钥走 POST 请求体，不进 URL（nginx access log 会记完整请求行）。
 async function regenerateNcRealityKeypair(){
   try{
-    const d = await api('/api/nodes/reality-keypair');
-    if(d.error) return toast(d.error, true);
+    const d = await postJSON('/api/nodes/reality-keypair', {}, 'local');
+    if(!d || d.error) return toast((d && d.error) || '生成失败', true);
     if($('#ncRealityPriv')) $('#ncRealityPriv').value = d.private_key || '';
     if($('#ncRealityPub')) $('#ncRealityPub').value = d.public_key || '';
     toast('已生成新的 Reality 密钥对');
@@ -2561,8 +2582,8 @@ async function deriveNcRealityPub(){
   const priv = ($('#ncRealityPriv') && $('#ncRealityPriv').value.trim()) || '';
   if(!priv){ if($('#ncRealityPub')) $('#ncRealityPub').value = ''; return; }
   try{
-    const d = await api('/api/nodes/reality-keypair?private_key=' + encodeURIComponent(priv));
-    if($('#ncRealityPub')) $('#ncRealityPub').value = d.error ? '' : (d.public_key || '');
+    const d = await postJSON('/api/nodes/reality-keypair', {private_key: priv}, 'local');
+    if($('#ncRealityPub')) $('#ncRealityPub').value = (!d || d.error) ? '' : (d.public_key || '');
   }catch(e){ if($('#ncRealityPub')) $('#ncRealityPub').value = ''; }
 }
 
@@ -4562,7 +4583,7 @@ function initAdmin(){
       self_domain: selfDomain};
     // v1.7.63：自定义备注 / 监听地址 / 外部地址端口 / 传输与 TLS / Reality 细项 / 高级选项
     body.remark = $('#ncRemark').value.trim();
-    body.listen = $('#ncListen').value.trim() || '::';
+    body.listen = $('#ncListenWrap').hidden ? '' : ($('#ncListen').value.trim() || '::');
     body.external_host = $('#ncExternalHost').value.trim();
     body.external_port = Number($('#ncExternalPort').value) || 0;
     if(!body.external_host && body.external_port) return toast('填了外部端口也要填外部地址', true);
@@ -4590,7 +4611,7 @@ function initAdmin(){
     }
     body.sniff = !!$('#ncSniff').checked;
     body.bound_outbound = $('#ncBoundOutbound').value || '';
-    {
+    if(!$('#ncQuotaGrid').hidden){
       const tgb = Number($('#ncTrafficGB').value) || 0;
       if(tgb < 0) return toast('流量上限不能为负数', true);
       if(tgb) body.traffic_gb = tgb;
@@ -4640,7 +4661,12 @@ function initAdmin(){
     const btn = $('#ncGo');
     if(targets.length === 1 && targets[0] === srvCur){
       const d = await withBusy(btn, () => postJSON('/api/nodes/create', body));
-      if(d.error) return toast(d.error, true);
+      if(d.error){
+        // 入站已建出来、只是后面的配额 / 绑定出站没写成：关窗并刷新列表，
+        // 不然用户看报错重试会又建出一条重复入站。
+        if(String(d.error).includes('入站已创建')){ closeModal('nodecreate'); loadNodes(); }
+        return toast(d.error, true);
+      }
       closeModal('nodecreate');
       toast('已添加 ' + (d.node && d.node.tag || body.protocol));
       loadNodes();
