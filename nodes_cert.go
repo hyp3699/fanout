@@ -35,6 +35,12 @@ var optionalTLSKinds = map[string]bool{
 func fillNodeCertFields(n *node) {
 	n.CertDomain, n.CertKind = nodeCertDomainKind(n)
 	n.CertEligible, _ = nodeCertEligibility(n)
+	// 自签证书：把双向指纹带到节点 JSON，详情弹窗直接展示 / 复制。
+	if n.CertKind == "self" && n.CertPath != "" {
+		fp := certFingerprints(n.CertPath)
+		n.CertSHA256, n.CertSHA256Colon, n.CertPinSHA256, n.CertSPKISHA256 =
+			fp.SHA256, fp.SHA256Colon, fp.PinSHA256, fp.SPKISHA256
+	}
 }
 
 // nodeCertDomainKind 从 CertPath 反推当前证书的域名与类型。
@@ -110,6 +116,11 @@ type nodeCertOptionItem struct {
 	Days     int    `json:"days"`
 	NotAfter string `json:"not_after,omitempty"`
 	Label    string `json:"label,omitempty"` // 自签证书那项为 "自签证书"
+	// 自签证书指纹（其余证书也带上，便于界面直接展示 / 复制）
+	SHA256      string `json:"sha256,omitempty"`
+	SHA256Colon string `json:"sha256_colon,omitempty"`
+	PinSHA256   string `json:"pin_sha256,omitempty"`
+	SPKISHA256  string `json:"spki_sha256,omitempty"`
 }
 
 // nodeCertTypeOption 是 cert-options 里某一类证书（self / domain / ip）。
@@ -154,7 +165,8 @@ func nodeCertOptions(file string) (map[string]any, error) {
 		if c.SelfSign {
 			continue
 		}
-		item := nodeCertOptionItem{Domain: c.Domain, Days: c.Days, NotAfter: c.NotAfter}
+		item := nodeCertOptionItem{Domain: c.Domain, Days: c.Days, NotAfter: c.NotAfter,
+			SHA256: c.SHA256, SHA256Colon: c.SHA256Colon, PinSHA256: c.PinSHA256, SPKISHA256: c.SPKISHA256}
 		if net.ParseIP(c.Domain) != nil {
 			ipCerts = append(ipCerts, item)
 		} else {
@@ -167,13 +179,16 @@ func nodeCertOptions(file string) (map[string]any, error) {
 	selfReason := ""
 	if selfAvailable {
 		days, notAfter := certDaysLeft(panelPaths().SelfCert)
-		selfCerts = append(selfCerts, nodeCertOptionItem{Domain: "self", Label: "自签证书", Days: days, NotAfter: notAfter})
+		fp := certFingerprints(panelPaths().SelfCert)
+		selfCerts = append(selfCerts, nodeCertOptionItem{Domain: "self", Label: "自签证书", Days: days, NotAfter: notAfter,
+			SHA256: fp.SHA256, SHA256Colon: fp.SHA256Colon, PinSHA256: fp.PinSHA256, SPKISHA256: fp.SPKISHA256})
 		// 指定域名的自签证书（v1.5.18 申请证书里可生成）：也列出来，按域名区分。
 		for _, c := range listCerts() {
 			if !c.SelfSign {
 				continue
 			}
-			selfCerts = append(selfCerts, nodeCertOptionItem{Domain: c.Domain, Label: c.Domain + "（自签）", Days: c.Days, NotAfter: c.NotAfter})
+			selfCerts = append(selfCerts, nodeCertOptionItem{Domain: c.Domain, Label: c.Domain + "（自签）", Days: c.Days, NotAfter: c.NotAfter,
+				SHA256: c.SHA256, SHA256Colon: c.SHA256Colon, PinSHA256: c.PinSHA256, SPKISHA256: c.SPKISHA256})
 		}
 	} else if eligible {
 		selfReason = "该入站的客户端会校验证书，自签证书无法通过验证（仅 hysteria2 / TUIC / AnyTLS 支持自签证书指纹校验）"

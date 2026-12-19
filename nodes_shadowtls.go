@@ -277,11 +277,15 @@ func shadowtlsOutboundsForUser(n *node, userName string) []map[string]any {
 	if hs == "" {
 		hs = "www.bing.com"
 	}
+	port := n.Port
+	if n.ExternalPort > 0 {
+		port = n.ExternalPort
+	}
 	ssOut := map[string]any{
 		"type":        "shadowsocks",
 		"tag":         n.Tag + "-ss",
 		"server":      host,
-		"server_port": n.Port,
+		"server_port": port,
 		"method":      innerSSMethod,
 		"password":    pw,
 		"detour":      n.Tag,
@@ -290,7 +294,7 @@ func shadowtlsOutboundsForUser(n *node, userName string) []map[string]any {
 		"type":        "shadowtls",
 		"tag":         n.Tag,
 		"server":      host,
-		"server_port": n.Port,
+		"server_port": port,
 		"version":     shadowtlsVersionOf(n),
 		"password":    pw,
 		"tls":         map[string]any{"enabled": true, "server_name": hs},

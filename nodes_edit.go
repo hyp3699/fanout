@@ -94,6 +94,13 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 		return err
 	}
 	removeEncMarker(file)
+	// 节点扩展元数据随节点一起清，不留孤儿；绑定的出站规则按 inbound tag 清理，
+	// 嗅探开关靠元数据生成，清理完重写一次 fanout 路由。
+	_ = removeNodeMeta(file)
+	_ = removeNodeBindRules(n.Tag)
+	if n.Sniff {
+		_ = resyncFanoutAfterNodeChange()
+	}
 	// WireGuard 节点删了，peer 身份记录一起清掉（私钥不留孤儿）。
 	if n.Kind == wgKind {
 		_ = purgeWGNode(n.Tag)

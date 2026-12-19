@@ -50,6 +50,12 @@ type certItem struct {
 	RenewNeedsCred bool   `json:"renew_needs_cred"`     // 续期是否需要 Cloudflare 凭证
 	RenewNeeds80   bool   `json:"renew_needs_80"`       // 续期是否临时占用 80 端口（自动停服务、放行防火墙并恢复）
 	RenewHint      string `json:"renew_hint,omitempty"` // 可续期时的说明
+
+	// 证书指纹（自签证书展示 / 导出用）：整证 SHA-256 与 SPKI 公钥 SHA-256。
+	SHA256      string `json:"sha256,omitempty"`       // 小写无冒号 hex（Clash/Mihomo fingerprint）
+	SHA256Colon string `json:"sha256_colon,omitempty"` // 大写带冒号（openssl 同款展示）
+	PinSHA256   string `json:"pin_sha256,omitempty"`   // 冒号转 %3A（链接 pinSHA256）
+	SPKISHA256  string `json:"spki_sha256,omitempty"`  // SPKI Base64 SHA-256（certificate_public_key_sha256）
 }
 
 // ensureSelfSignedCert 保证 /etc/sing-box/cert.pem 与 private.key 在。
@@ -169,6 +175,8 @@ func listCerts() []certItem {
 				item.Issuer = info.issuer
 				item.IssuerOrg = info.issuerOrg
 				item.KeyEC = info.keyEC
+				fp := certFingerprints(certPath)
+				item.SHA256, item.SHA256Colon, item.PinSHA256, item.SPKISHA256 = fp.SHA256, fp.SHA256Colon, fp.PinSHA256, fp.SPKISHA256
 			}
 			kind, _ := certIssueKind(item)
 			plan := certRenewPlanFor(item)

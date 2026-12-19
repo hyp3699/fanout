@@ -417,9 +417,8 @@ func (n *Native) SaveRule(in RuleInput, tunnels []*Tunnel) (*RouteRule, error) {
 	env := ruleEnv{Users: map[string]bool{}, InboundTags: map[string]bool{}, Exits: map[string]bool{},
 		Outbounds: fc.outboundTags(), RuleSets: fc.ruleSetTags()}
 	for _, a := range n.adopted {
-		if a.Type == "wireguard" {
-			env.InboundTags[a.Tag] = true
-		}
+		// 整节点 inbound 匹配：WireGuard 以及节点绑定出站规则用（inbound:[tag]）。
+		env.InboundTags[a.Tag] = true
 		for _, u := range a.Users {
 			env.Users[u] = true
 		}

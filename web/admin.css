@@ -601,6 +601,24 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #nodecreate .chk{font-size:12px;line-height:1.5}
 #nodecreate .hintline{margin-top:8px;line-height:1.6}
 #nodecreate .srvres{margin:0}
+/* v1.7.63：传输/TLS/Reality 细项与出站/嗅探/限额默认折叠，第一屏保持清爽 */
+#nodecreate .ncdetails>summary{list-style:none;cursor:pointer;font-size:12px;font-weight:600;color:var(--text);
+  display:flex;align-items:center;gap:7px;line-height:1.4}
+#nodecreate .ncdetails>summary::-webkit-details-marker{display:none}
+#nodecreate .ncdetails>summary::before{content:"";width:3px;height:12px;border-radius:2px;background:var(--accent);flex:none}
+#nodecreate .ncdetails>summary::after{content:"展开";margin-left:auto;flex:none;font-size:11px;font-weight:400;color:var(--dim)}
+#nodecreate .ncdetails[open]>summary::after{content:"收起"}
+#nodecreate .ncdetails[open]>summary{margin-bottom:10px}
+#nodecreate .ncdetails>summary .dim{font-weight:400;font-size:11px}
+.certfp{margin-top:8px;border:1px solid var(--line);border-radius:8px;background:#0e1116;padding:9px 10px;font-size:11px;line-height:1.55}
+.certfp .fplabel{color:var(--dim);font-size:10px;margin-bottom:2px}
+.certfp .fpval{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;color:var(--text)}
+.certfp .fprow{margin-top:6px}
+.certfp .fpbtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.certfp .fpbtns button{flex:1 1 40%;min-height:34px;padding:6px 8px;font-size:11px;border-radius:8px}
+.certfp .fphint{color:var(--dim);line-height:1.6}
+#certs .certfp{margin-top:8px;background:#0e1116}
+#nodebody .certfp{margin-top:8px;background:#0e1116}
 /* v1.7.60：全站非 VPS 弹窗底栏统一成图 1（添加入站）的等宽大按钮风格：
    左右对称 12px 边距、可见按钮等宽撑满、隐藏按钮/占位 spacer 不占位、单按钮整行；
    端口管理 #fwmanage、放行端口 #fwalllow、端口流量网速 新增/修改 #fwpm 也并入本规则；

@@ -103,6 +103,7 @@ func main() {
 	}
 
 	mgr := NewManager(*maxSlots, *workDir)
+	coreManager = mgr
 
 	// 面板自己的东西先就位：口令、访问路径、Web 设置都是毫秒级的本地写盘。
 	// 拉节点列表、恢复隧道一律排到后面异步跑：VPN Gate 列表最长 60 秒超时，

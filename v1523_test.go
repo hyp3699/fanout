@@ -440,11 +440,7 @@ func TestV1523RenewCertRebuildsNodeLinks(t *testing.T) {
 	if newPin == oldPin {
 		t.Fatalf("续期后链接里的 pinSHA256 没变：%s", newPin)
 	}
-	_, newSHA, _, err := certInfo(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.ReplaceAll(newSHA, ":", "%3A")
+	want := certFingerprints(c).PinSHA256
 	if newPin != want {
 		t.Errorf("链接里的 pin 应为新证书指纹 %q，实际 %q", want, newPin)
 	}

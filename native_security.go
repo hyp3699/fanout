@@ -54,5 +54,71 @@ func certInfo(certFile string) (selfSigned bool, sha string, cn string, err erro
 	return selfSigned, hex.EncodeToString(sum[:]), cn, nil
 }
 
+// certFingerprint 是一张证书的两种 SHA-256 指纹（自签证书出链接 / 原生配置用）：
+//   - SHA256：整证 DER 的小写无冒号 hex（Clash/Mihomo 的 fingerprint）；
+//   - SHA256Colon：大写带冒号，与 openssl x509 -fingerprint -sha256 一致（展示用）；
+//   - PinSHA256：SHA256Colon 把冒号转成 %3A（分享链接的 pinSHA256 参数）；
+//   - SPKISHA256：SubjectPublicKeyInfo 的 Base64 SHA-256（sing-box 1.13+ 出站
+//     原生配置的 certificate_public_key_sha256）。
+type certFingerprint struct {
+	SHA256      string `json:"sha256,omitempty"`
+	SHA256Colon string `json:"sha256_colon,omitempty"`
+	PinSHA256   string `json:"pin_sha256,omitempty"`
+	SPKISHA256  string `json:"spki_sha256,omitempty"`
+}
+
+// fingerprintColon 把小写 hex 指纹转成 openssl 那种大写冒号形式。
+func fingerprintColon(hexLower string) string {
+	s := strings.ToUpper(strings.ReplaceAll(hexLower, ":", ""))
+	if len(s) < 2 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i+1 < len(s); i += 2 {
+		if i > 0 {
+			b.WriteByte(':')
+		}
+		b.WriteString(s[i : i+2])
+	}
+	return b.String()
+}
+
+// fingerprintsFromCert 从已解析的证书算双向指纹。
+func fingerprintsFromCert(cert *x509.Certificate) certFingerprint {
+	if cert == nil {
+		return certFingerprint{}
+	}
+	sum := sha256.Sum256(cert.Raw)
+	hexLower := hex.EncodeToString(sum[:])
+	colon := fingerprintColon(hexLower)
+	fp := certFingerprint{
+		SHA256:      hexLower,
+		SHA256Colon: colon,
+		PinSHA256:   strings.ReplaceAll(colon, ":", "%3A"),
+	}
+	if der, err := x509.MarshalPKIXPublicKey(cert.PublicKey); err == nil {
+		spki := sha256.Sum256(der)
+		fp.SPKISHA256 = base64.StdEncoding.EncodeToString(spki[:])
+	}
+	return fp
+}
+
+// certFingerprints 读证书文件算双向指纹；读不出来返回空结构。
+func certFingerprints(certFile string) certFingerprint {
+	blob, err := os.ReadFile(certFile)
+	if err != nil {
+		return certFingerprint{}
+	}
+	block, _ := pem.Decode(blob)
+	if block == nil {
+		return certFingerprint{}
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return certFingerprint{}
+	}
+	return fingerprintsFromCert(cert)
+}
+
 // quicProtocols 跑在 QUIC 上（UDP），分享链接要带 alpn=h3 等参数。
 var quicProtocols = map[string]bool{"tuic": true, "hysteria2": true}

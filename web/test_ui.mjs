@@ -4982,3 +4982,198 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   const appJsExp = fs.readFileSync('web/app.js', 'utf8');
   assert(appJsExp.includes("userPost('/api/users/limit'"), '保存到期/IP 走 /api/users/limit');
 }
+
+// ---- v1.7.63：自签指纹展示 / 添加节点缺项 / 分组折叠卡片 ----
+{
+  const webGoFp = fs.readFileSync('web.go', 'utf8');
+  for (const title of ['传输与安全细项', '高级选项：出站 / 嗅探 / 限额'])
+    assert(webGoFp.includes(title), '添加入站有折叠分组卡片：' + title);
+  assert(webGoFp.includes('<details class="fgrp nccard ncdetails" id="ncDetailMore">') &&
+    webGoFp.includes('<details class="fgrp nccard ncdetails" id="ncDetailAdv">'), '细项与高级选项默认折叠（details）');
+  for (const id of ['ncRemark', 'ncListen', 'ncExternalHost', 'ncExternalPort', 'ncPath', 'ncHost',
+    'ncXHTTPMode', 'ncServiceName', 'ncTFO', 'ncALPN', 'ncTLSMin', 'ncTLSMax', 'ncDisableSNI',
+    'ncAllowInsecure', 'ncECH', 'ncRealityFP', 'ncRealityPriv', 'ncRealityPub', 'ncRealityRegen',
+    'ncRealityShortIDs', 'ncRealityMaxDiff', 'ncSniff', 'ncBoundOutbound', 'ncTrafficGB', 'ncExpireDays', 'ncCertFp'])
+    assert(webGoFp.includes('id="' + id + '"'), '添加入站新字段存在：' + id);
+  const cssFp = fs.readFileSync('web/admin.css', 'utf8');
+  assert(cssFp.includes('#nodecreate .ncdetails>summary'), '折叠卡片标题有样式');
+  assert(cssFp.includes('.certfp .fpval') && cssFp.includes('.certfp .fpbtns button'), '指纹块与复制按钮有样式');
+
+  // 证书列表：自签证书卡片直接显示指纹 + 复制指纹
+  ctx.infraState = Object.assign({}, ctx.infraState, { certs: [{
+    domain: 'self.example.com', cert_path: '/root/cert/self.example.com/fullchain.pem', key_path: '/k.pem',
+    not_after: '2036-01-01 00:00', days: 3650, self_signed: true, issuer: 'self.example.com', used_by: [],
+    renewable: true, auto_renew: 'na', sha256: 'aabbcc', sha256_colon: 'AA:BB:CC', pin_sha256: 'AA%3ABB%3ACC',
+    spki_sha256: 'SPKI-BASE64==',
+  }] });
+  ctx.renderCerts();
+  const certFpHtml = el('#certs').innerHTML;
+  assert(certFpHtml.includes('AA:BB:CC'), '自签证书卡片显示 SHA256 指纹');
+  assert(certFpHtml.includes('data-cact="fp"') && certFpHtml.includes('复制指纹'), '自签证书卡片有复制指纹按钮');
+  assert(certFpHtml.includes('data-copy="AA%3ABB%3ACC"') && certFpHtml.includes('data-copy="SPKI-BASE64=="'),
+    '证书卡片可复制 pinSHA256 与 SPKI');
+
+  // 节点详情：自签证书节点显示指纹与一键复制
+  const selfNodeDetail = {
+    file: 'hysteria2-1.json', kind: 'hysteria2', tag: 'hysteria2-1', protocol: 'hysteria2', port: 23456,
+    users: [], port_ok: { tcp: false, udp: true }, cdn_domains: [], links: [], tls: true,
+    cert_eligible: true, cert_domain: '自签证书', cert_kind: 'self',
+    cert_sha256: 'aabbcc', cert_sha256_colon: 'AA:BB:CC', cert_pin_sha256: 'AA%3ABB%3ACC', cert_spki_sha256: 'SPKI==',
+  };
+  ctx.nodeCertOpts = { current: { domain: '自签证书', kind: 'self', days: 3650 } };
+  const selfSheet = ctx.nodeSheetHTML(selfNodeDetail, '{}');
+  assert(selfSheet.includes('AA:BB:CC') && selfSheet.includes('复制 SPKI') && selfSheet.includes('data-copy="AA%3ABB%3ACC"'),
+    '节点详情自签证书显示指纹并可复制');
+
+  // 添加节点：自签证书选中已有证书显示指纹，新域名提示自动生成
+  const savedNodesStateFp = ctx.nodesState;
+  const savedSrvDataFp = Object.assign({}, ctx.srvData);
+  ctx.nodesState = {
+    nodes: [], kinds: [], reality_sites: ['www.iij.ad.jp'], cert_domains: ['node.example.com'], quick: [], public_ip: '203.0.113.9',
+    vision_enc: false,
+    combos: {
+      protocols: [{ id: 'vless', label: 'VLESS' }, { id: 'tuic', label: 'TUIC' }, { id: 'hysteria2', label: 'Hysteria2' }],
+      combos: comboRows,
+      transport_labels: { tcp: 'TCP', ws: 'WebSocket', http: 'HTTP', grpc: 'gRPC', quic: 'QUIC', httpupgrade: 'HTTPUpgrade', xhttp: 'XHTTP', 'xhttp-udp': 'XHTTP (UDP)', native: '原生' },
+      security_labels: { none: '无', tls: 'TLS', reality: 'Reality' },
+      transport_order: ['tcp', 'ws', 'http', 'grpc', 'quic', 'httpupgrade', 'xhttp', 'xhttp-udp', 'native'],
+    },
+    self_shared: { domain: 'self', label: '自签证书（共享）', days: 3650, sha256: '1122', sha256_colon: '11:22:33', pin_sha256: '11%3A22%3A33', spki_sha256: 'SPKI-SHARED==' },
+    self_certs: [{ domain: 'self.example.com', label: 'self.example.com（自签）', days: 3000, sha256: '4455', sha256_colon: '44:55:66', pin_sha256: '44%3A55%3A66', spki_sha256: 'SPKI-DOM==' }],
+    outbound_options: [{ tag: 'direct', type: 'direct', note: '直连' }, { tag: 'exit:jp.example.com', type: 'exit', note: '代理出口 · 日本' }],
+  };
+  ctx.srvData.nodes = ctx.srvCur; ctx.srvData.selfsteal = ctx.srvCur;
+  await ctx.openNodeCreate();
+  assert(el('#ncBoundOutbound').innerHTML.includes('direct') && el('#ncBoundOutbound').innerHTML.includes('exit:jp.example.com'),
+    '高级选项列出可绑定出站与代理出口');
+  assert(el('#ncDetailMore').open === false && el('#ncDetailAdv').open === false, '细项与高级选项默认折叠');
+  el('#ncProto').value = 'tuic'; ctx.updateComboProto();
+  el('#ncTransport').value = 'native'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
+  assert(el('#ncTLSOptions').hidden === true, 'TUIC 原生 QUIC 不显示自定义 TLS 细项');
+  assert(el('#ncDomain').innerHTML.includes('self:shared') && el('#ncDomain').innerHTML.includes('self:self.example.com'),
+    '自签证书下拉列出共享与已有域名自签证书');
+  el('#ncDomain').value = 'self:shared'; ctx.syncNcSelfDomain();
+  assert(el('#ncCertFp').hidden === false && el('#ncCertFp').innerHTML.includes('11:22:33') && el('#ncCertFp').innerHTML.includes('复制 fingerprint'),
+    '选中共享自签证书直接展示指纹与复制按钮');
+  el('#ncDomain').value = 'self:self.example.com'; ctx.syncNcSelfDomain();
+  assert(el('#ncCertFp').innerHTML.includes('44:55:66') && el('#ncCertFp').innerHTML.includes('SPKI-DOM=='),
+    '选中已有域名自签证书展示对应指纹');
+  assert(el('#ncSelfDomainWrap').hidden === true, '选中已有自签证书时不显示新域名输入框');
+  el('#ncDomain').value = ''; el('#ncSelfDomain').value = 'brand-new.example.com'; ctx.syncNcSelfDomain();
+  assert(el('#ncCertFp').innerHTML.includes('创建时自动生成 10 年自签证书并写入链接指纹'), '新自签域名提示创建时自动生成并写入指纹');
+  el('#ncDomain').value = 'node.example.com'; ctx.syncNcSelfDomain();
+  assert(el('#ncCertFp').hidden === true, '选了域名 CA 证书时不显示自签指纹');
+
+  // 传输 / TLS / Reality 细项动态显隐
+  el('#ncProto').value = 'vless'; ctx.updateComboProto();
+  el('#ncTransport').value = 'xhttp'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
+  el('#ncDomain').value = 'node.example.com'; ctx.syncNcSelfDomain();
+  assert(el('#ncPathWrap').hidden === false && el('#ncHostWrap').hidden === false && el('#ncXHTTPModeWrap').hidden === false,
+    'XHTTP 显示 path / host / mode');
+  assert(el('#ncTLSOptions').hidden === false && el('#ncRealityOptions').hidden === true, 'VLESS XHTTP TLS 显示 TLS 细项');
+  el('#ncTransport').value = 'grpc'; ctx.updateComboTransport();
+  assert(el('#ncServiceNameWrap').hidden === false && el('#ncPathWrap').hidden === true, 'gRPC 只显示 service_name');
+  el('#ncTransport').value = 'tcp'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'reality'; ctx.updateComboFields();
+  assert(el('#ncRealityOptions').hidden === false && el('#ncTLSOptions').hidden === true && el('#ncXHTTPModeWrap').hidden === true,
+    'Reality 显示 Reality 细项、隐藏 TLS 细项');
+
+  // 提交体：新字段全部进请求
+  let fpCreateBody = null;
+  const fpStateBase = ctx.nodesState;
+  const realFetchFp = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    if (url === 'api/nodes/create' && opts && opts.body) {
+      fpCreateBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ node: { tag: 'ok-1' } }) };
+    }
+    if (url === 'api/nodes') {
+      return { ok: true, status: 200, json: async () => ({
+        nodes: [], kinds: [], reality_sites: ['www.iij.ad.jp'], cert_domains: ['node.example.com'], quick: [],
+        public_ip: '203.0.113.9', vision_enc: false, combos: fpStateBase.combos,
+        self_shared: fpStateBase.self_shared, self_certs: fpStateBase.self_certs,
+        outbound_options: fpStateBase.outbound_options,
+      }) };
+    }
+    if (url === 'api/nodes/reality-keypair') {
+      return { ok: true, status: 200, json: async () => ({ private_key: 'PRIVNEW', public_key: 'PUBNEW' }) };
+    }
+    if (String(url).startsWith('api/nodes/reality-keypair?private_key=')) {
+      return { ok: true, status: 200, json: async () => ({ private_key: 'PRIVMAN', public_key: 'PUBDERIVED' }) };
+    }
+    const r = await realFetchFp(url, opts);
+    return { ok: true, status: 200, json: () => r.json() };
+  };
+  // Reality 字段 + 密钥对重新生成 / 手动推算
+  el('#ncRealityPriv').value = ''; el('#ncRealityPub').value = '';
+  await el('#ncRealityRegen').onclick();
+  assert(el('#ncRealityPriv').value === 'PRIVNEW' && el('#ncRealityPub').value === 'PUBNEW', '重新生成按钮填入新密钥对');
+  el('#ncRealityPriv').value = 'PRIVMAN'; await el('#ncRealityPriv').onchange();
+  assert(el('#ncRealityPub').value === 'PUBDERIVED', '手填私钥自动推算公钥');
+  el('#ncRealityFP').value = 'chrome';
+  el('#ncRealityShortIDs').value = 'a1b2c3d4,e5f60708';
+  el('#ncRealityMaxDiff').value = '1m';
+  el('#ncRemark').value = '我的节点';
+  el('#ncListen').value = '0.0.0.0';
+  el('#ncExternalHost').value = 'relay.example.com';
+  el('#ncExternalPort').value = '8443';
+  el('#ncSniff').checked = true;
+  el('#ncBoundOutbound').value = 'direct';
+  el('#ncTrafficGB').value = '10';
+  el('#ncExpireDays').value = '30';
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.remark === '我的节点' && fpCreateBody.listen === '0.0.0.0' &&
+    fpCreateBody.external_host === 'relay.example.com' && fpCreateBody.external_port === 8443,
+    '自定义备注 / 监听地址 / 外部地址端口进提交体');
+  assert(fpCreateBody && fpCreateBody.reality_fp === 'chrome' && fpCreateBody.reality_private_key === 'PRIVMAN' &&
+    fpCreateBody.reality_short_ids === 'a1b2c3d4,e5f60708' && fpCreateBody.reality_max_time_diff === '1m',
+    'Reality fp / 私钥 / 多 ShortID / max_time_diff 进提交体');
+  assert(fpCreateBody && fpCreateBody.sniff === true && fpCreateBody.bound_outbound === 'direct' &&
+    fpCreateBody.traffic_gb === 10 && fpCreateBody.expire_days === 30, '嗅探 / 绑定出站 / 流量上限 / 到期天数进提交体');
+  // VLESS WS 明文：path / host / TFO / disable_sni 等不显示 TLS 时不进提交体
+  el('#ncProto').value = 'vless'; ctx.updateComboProto();
+  el('#ncTransport').value = 'ws'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'none'; ctx.updateComboFields();
+  el('#ncPath').value = '/my-ws'; el('#ncHost').value = 'cdn.example.com'; el('#ncTFO').checked = true;
+  el('#ncEnc').checked = false;
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.path === '/my-ws' && fpCreateBody.host === 'cdn.example.com' && fpCreateBody.tcp_fast_open === true,
+    'WS path / host / tcp_fast_open 进提交体');
+  assert(fpCreateBody && fpCreateBody.alpn === undefined && fpCreateBody.ech === undefined, '明文 WS 不提交 TLS 细项');
+  // VLESS TCP TLS：ALPN / TLS 版本 / disable_sni / allow_insecure / ECH
+  el('#ncTransport').value = 'tcp'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
+  el('#ncDomain').value = 'node.example.com'; ctx.syncNcSelfDomain();
+  el('#ncALPN').value = 'h2,http/1.1'; el('#ncTLSMin').value = '1.2'; el('#ncTLSMax').value = '1.3';
+  el('#ncDisableSNI').checked = true; el('#ncAllowInsecure').checked = true; el('#ncECH').checked = true;
+  el('#ncPath').value = '/stale'; el('#ncTFO').checked = false;
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.alpn === 'h2,http/1.1' && fpCreateBody.tls_min === '1.2' &&
+    fpCreateBody.tls_max === '1.3' && fpCreateBody.disable_sni === true && fpCreateBody.allow_insecure === true &&
+    fpCreateBody.ech === true, 'TLS 细项 ALPN / 版本 / disable_sni / allow_insecure / ECH 进提交体');
+  assert(fpCreateBody && fpCreateBody.path === undefined && fpCreateBody.reality_fp === undefined,
+    'TCP TLS 不提交隐藏的传输/Reality 字段');
+  // 选中已有自签证书提交：self_domain 正确映射，不把 self:xxx 当域名
+  el('#ncProto').value = 'tuic'; ctx.updateComboProto();
+  el('#ncTransport').value = 'native'; ctx.updateComboTransport();
+  el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
+  el('#ncDomain').value = 'self:self.example.com'; ctx.syncNcSelfDomain();
+  el('#ncSniff').checked = false; el('#ncBoundOutbound').value = ''; el('#ncTrafficGB').value = ''; el('#ncExpireDays').value = '';
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.domain === '' && fpCreateBody.self_domain === 'self.example.com',
+    '选中已有域名自签证书提交为 self_domain');
+  el('#ncDomain').value = 'self:shared'; ctx.syncNcSelfDomain();
+  fpCreateBody = null;
+  await el('#ncGo').onclick();
+  assert(fpCreateBody && fpCreateBody.domain === '' && fpCreateBody.self_domain === '',
+    '选中共享自签证书提交为空 self_domain（复用共享证书）');
+  ctx.fetch = realFetchFp;
+  ctx.nodesState = savedNodesStateFp;
+  Object.assign(ctx.srvData, savedSrvDataFp);
+}

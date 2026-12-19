@@ -234,10 +234,34 @@ type node struct {
 	FallbackServer string          `json:"fallback_server,omitempty"`  // Trojan fallback 地址
 	FallbackPort   int             `json:"fallback_port,omitempty"`    // Trojan fallback 端口
 
+	// 节点元数据（建节点时填的扩展项，存在配置目录外的 node-meta/*.json，见 nodes_meta.go）
+	CustomRemark       string   `json:"custom_remark,omitempty"`     // 自定义备注（链接 / 卡片显示，空则用默认）
+	ExternalHost       string   `json:"external_host,omitempty"`     // 链接 / 原生配置对外地址（中转 / CDN）
+	ExternalPort       int      `json:"external_port,omitempty"`     // 链接 / 原生配置对外端口
+	TransportHost      string   `json:"transport_host,omitempty"`    // 传输 Host 头（WS 入站配置里放不下，链接用）
+	TransportService   string   `json:"service_name,omitempty"`      // gRPC service_name（链接用）
+	TransportMode      string   `json:"xhttp_mode,omitempty"`        // XHTTP mode（链接用）
+	TFO                bool     `json:"tcp_fast_open,omitempty"`     // 入站开了 tcp_fast_open
+	RealityFP          string   `json:"reality_fp,omitempty"`        // Reality 链接 uTLS 指纹
+	RealityPub         string   `json:"reality_pub,omitempty"`       // Reality 公钥（由私钥推导，展示 / 校验用）
+	RealityShortIDs    []string `json:"reality_short_ids,omitempty"` // Reality short_id 列表
+	RealityMaxTimeDiff string   `json:"reality_max_time_diff,omitempty"`
+	DisableSNI         bool     `json:"disable_sni,omitempty"`
+	AllowInsecure      bool     `json:"allow_insecure,omitempty"`
+	ECHEnabled         bool     `json:"ech,omitempty"`
+	ECHConfigPEM       string   `json:"ech_config,omitempty"`
+	ALPN               []string `json:"alpn,omitempty"`
+	Sniff              bool     `json:"sniff,omitempty"`
+	BoundOutbound      string   `json:"bound_outbound,omitempty"`
+
 	// 证书绑定（节点入站管理“添加证书”用，见 nodes_cert.go）
-	CertDomain   string `json:"cert_domain"`   // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
-	CertKind     string `json:"cert_kind"`     // self / domain / ip；无证书时 ""
-	CertEligible bool   `json:"cert_eligible"` // 能不能换证书
+	CertDomain      string `json:"cert_domain"`                 // 当前绑的证书域名；自签时为 "自签证书"；无证书时 ""
+	CertKind        string `json:"cert_kind"`                   // self / domain / ip；无证书时 ""
+	CertEligible    bool   `json:"cert_eligible"`               // 能不能换证书
+	CertSHA256      string `json:"cert_sha256,omitempty"`       // 自签证书：整证 SHA-256 小写 hex
+	CertSHA256Colon string `json:"cert_sha256_colon,omitempty"` // 自签证书：整证 SHA-256 大写冒号
+	CertPinSHA256   string `json:"cert_pin_sha256,omitempty"`   // 自签证书：pinSHA256（冒号 %3A）
+	CertSPKISHA256  string `json:"cert_spki_sha256,omitempty"`  // 自签证书：SPKI Base64 SHA-256
 
 	// 运行态，读取时现查
 	Quick         bool            `json:"quick"`                    // 临时隧道专用入站
@@ -519,13 +543,21 @@ func describeNode(file string, doc map[string]any) *node {
 		n.Path = str(tr["path"])
 		n.Host = str(tr["host"])
 		if n.Host == "" {
+			if h := strList(tr["host"]); len(h) > 0 {
+				n.Host = h[0]
+			}
+		}
+		if n.Host == "" {
 			if h := obj(tr["headers"]); h != nil {
 				if v := strList(h["Host"]); len(v) > 0 {
 					n.Host = v[0]
 				}
 			}
 		}
+		n.TransportService = str(tr["service_name"])
+		n.TransportMode = str(tr["mode"])
 	}
+	n.TFO = ib["tcp_fast_open"] == true
 	// VLESS 加密：decryption 在就表示开了，客户端密钥从它推导出来。
 	// 推导失败（手改的陌生格式）时只标记开启，链接保持 encryption=none。
 	if dec := str(ib["decryption"]); dec != "" && dec != "none" {
@@ -541,6 +573,7 @@ func describeNode(file string, doc map[string]any) *node {
 		n.SNI = str(tls["server_name"])
 		n.CertPath = str(tls["certificate_path"])
 		n.KeyPath = str(tls["key_path"])
+		n.ALPN = strList(tls["alpn"])
 		if r := obj(tls["reality"]); r != nil && r["enabled"] == true {
 			n.Reality = true
 			if hs := obj(r["handshake"]); hs != nil {
@@ -551,6 +584,14 @@ func describeNode(file string, doc map[string]any) *node {
 			if n.SNI == "" {
 				n.SNI = n.Handshake
 			}
+			n.RealityShortIDs = strList(r["short_id"])
+			n.RealityMaxTimeDiff = str(r["max_time_difference"])
+			if priv := str(r["private_key"]); priv != "" {
+				n.RealityPub, _ = realityPublicKey(priv)
+			}
+		}
+		if e := obj(tls["ech"]); e != nil && e["enabled"] == true {
+			n.ECHEnabled = true
 		}
 	}
 	if n.SelfSteal {
@@ -573,11 +614,63 @@ func describeNode(file string, doc map[string]any) *node {
 			n.Handshake = str(hs["server"])
 		}
 	}
+	// 建节点时填的扩展项（备注、外部地址、Reality 指纹、ECH、嗅探、绑定出站）。
+	meta := loadNodeMeta(file)
+	n.CustomRemark = meta.Remark
+	n.ExternalHost = meta.ExternalHost
+	n.ExternalPort = meta.ExternalPort
+	if meta.TransportHost != "" {
+		n.Host = meta.TransportHost
+	}
+	if meta.TransportHost != "" {
+		n.TransportHost = meta.TransportHost
+	} else {
+		n.TransportHost = n.Host
+	}
+	n.RealityFP = meta.RealityFP
+	n.DisableSNI = meta.DisableSNI
+	n.AllowInsecure = meta.AllowInsecure
+	if meta.ECH {
+		n.ECHEnabled = true
+	}
+	n.ECHConfigPEM = meta.ECHConfigPEM
+	n.Sniff = meta.Sniff
+	n.BoundOutbound = meta.BoundOutbound
 	n.Remark = nodeRemark(n)
 	return n
 }
 
+func realityFPOf(n *node) string {
+	if n != nil {
+		if fp := strings.ToLower(strings.TrimSpace(n.RealityFP)); fp != "" {
+			return fp
+		}
+	}
+	return "firefox"
+}
+
+func nodeServiceName(n *node) string {
+	if n != nil {
+		if s := strings.TrimSpace(n.TransportService); s != "" {
+			return s
+		}
+	}
+	return "grpc"
+}
+
+func nodeXHTTPMode(n *node) string {
+	if n != nil {
+		if s := strings.TrimSpace(n.TransportMode); s != "" {
+			return s
+		}
+	}
+	return "auto"
+}
+
 func nodeRemark(n *node) string {
+	if n.CustomRemark != "" {
+		return n.CustomRemark
+	}
 	switch {
 	case n.Reality:
 		return n.SNI
@@ -967,6 +1060,32 @@ type nodeCreateSpec struct {
 	FallbackPort   int             `json:"fallback_port"`    // Trojan fallback 端口
 	MTU            int             `json:"mtu"`              // WireGuard MTU，0 = 默认 1280
 
+	// v1.7.63 添加节点缺项补齐
+	Remark             string  `json:"remark"`                // 自定义备注（链接 / 卡片显示，空 = 默认）
+	ExternalHost       string  `json:"external_host"`         // 外部代理地址（链接 / 原生配置用）
+	ExternalPort       int     `json:"external_port"`         // 外部代理端口（0 = 与监听端口一致）
+	Path               string  `json:"path"`                  // 传输路径（ws / httpupgrade / http / xhttp）
+	Host               string  `json:"host"`                  // 传输 Host 头
+	XHTTPMode          string  `json:"xhttp_mode"`            // XHTTP mode：auto / packet-up / stream-up
+	ServiceName        string  `json:"service_name"`          // gRPC service_name
+	TFO                bool    `json:"tcp_fast_open"`         // tcp_fast_open 开关
+	ALPN               string  `json:"alpn"`                  // TLS ALPN（逗号分隔 / 预设）
+	TLSMin             string  `json:"tls_min"`               // TLS 最低版本 1.0-1.3
+	TLSMax             string  `json:"tls_max"`               // TLS 最高版本 1.0-1.3
+	DisableSNI         bool    `json:"disable_sni"`           // 链接带 disable_sni
+	AllowInsecure      bool    `json:"allow_insecure"`        // 链接带 allowInsecure/insecure
+	ECH                bool    `json:"ech"`                   // 开 ECH，自动生成密钥对
+	ECHConfigPEM       string  `json:"-"`                     // 内部：本次生成的 ECH CONFIGS PEM
+	ECHKeyPEM          string  `json:"-"`                     // 内部：本次生成的 ECH KEYS PEM
+	RealityFP          string  `json:"reality_fp"`            // Reality uTLS 指纹（默认 firefox）
+	RealityPrivateKey  string  `json:"reality_private_key"`   // Reality 私钥（空 = 自动生成）
+	RealityShortIDs    string  `json:"reality_short_ids"`     // Reality ShortID（多个逗号分隔，空 = 自动）
+	RealityMaxTimeDiff string  `json:"reality_max_time_diff"` // Reality max_time_difference（如 1m）
+	Sniff              bool    `json:"sniff"`                 // 开流量嗅探（route action sniff）
+	BoundOutbound      string  `json:"bound_outbound"`        // 创建后绑定出站（已有出站 tag 或 exit:<主机名>）
+	TrafficGB          float64 `json:"traffic_gb"`            // 主用户流量上限（GB，0 = 不限）
+	ExpireDays         int     `json:"expire_days"`           // 主用户到期天数（0 = 不限期）
+
 	// v1.7.38 Reality 偷自己：SNI 用自己域名（Domain 的证书），
 	// handshake 目标指本机 nginx 伪装站（127.0.0.1:8443 一带），
 	// 不再借第三方站点的脸。SelfStealService 是伪装站三选一
@@ -974,10 +1093,10 @@ type nodeCreateSpec struct {
 	SelfSteal        bool   `json:"self_steal"`
 	SelfStealService string `json:"self_steal_service"`
 
-	// 内部字段（不收界面 JSON）：SNI 分流时入站实际听回环，
-	// PublicPort 是链接对外端口（443）。
-	Listen     string `json:"-"`
-	PublicPort int    `json:"-"`
+	// 监听地址：界面可选 / 填（默认 ::）；偷自己 SNI 分流时也用它存回环地址。
+	Listen string `json:"listen"`
+	// 内部字段（不收界面 JSON）：SNI 分流时链接对外端口（443）。
+	PublicPort int `json:"-"`
 
 	// WireGuard 内部字段（createNode 分配好再传给 buildInboundDoc）：
 	// 网段、服务端私钥、主用户 peer。为空时 buildInboundDoc 自己生成
@@ -1014,6 +1133,43 @@ func realityHandshake(spec nodeCreateSpec, sni string) map[string]any {
 		"server":      sni,
 		"server_port": 443,
 	}
+}
+
+// newRealitySection 生成 Reality 的 tls 节：私钥可手填或自动生成，
+// ShortID 支持逗号分隔多个（留空自动），握手时间差容忍写 max_time_difference。
+func newRealitySection(spec nodeCreateSpec, sni string) (map[string]any, error) {
+	priv := strings.TrimSpace(spec.RealityPrivateKey)
+	if priv == "" {
+		p, _, err := newRealityKeyPair()
+		if err != nil {
+			return nil, err
+		}
+		priv = p
+	} else if !realityPrivateKeyOK(priv) {
+		return nil, fmt.Errorf("Reality 私钥无效（要 32 字节 base64url）")
+	}
+	shortIDs, err := parseRealityShortIDs(spec.RealityShortIDs)
+	if err != nil {
+		return nil, err
+	}
+	maxTD, err := validateMaxTimeDiff(spec.RealityMaxTimeDiff)
+	if err != nil {
+		return nil, err
+	}
+	r := map[string]any{
+		"enabled":     true,
+		"handshake":   realityHandshake(spec, sni),
+		"private_key": priv,
+		"short_id":    toAnySlice(shortIDs),
+	}
+	if maxTD != "" {
+		r["max_time_difference"] = maxTD
+	}
+	return map[string]any{
+		"enabled":     true,
+		"server_name": sni,
+		"reality":     r,
+	}, nil
 }
 
 // buildInboundDoc 按脚本的模板生成一份入站配置。
@@ -1055,12 +1211,59 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 	if spec.MTU != 0 && spec.Kind != wgKind {
 		return nil, nodeUser{}, fmt.Errorf("只有 WireGuard 能设 MTU")
 	}
+	// v1.7.63 添加节点缺项校验（都先用真 sing-box check 实测过字段合法性）。
+	if strings.TrimSpace(spec.Remark) != "" && len([]rune(strings.TrimSpace(spec.Remark))) > 64 {
+		return nil, nodeUser{}, fmt.Errorf("自定义备注最多 64 个字")
+	}
+	if !validListenHost(spec.Listen) {
+		return nil, nodeUser{}, fmt.Errorf("监听地址要是合法 IP（如 :: / 0.0.0.0 / 127.0.0.1 / 本机公网 IP）")
+	}
+	if strings.TrimSpace(spec.ExternalHost) != "" && !validExternalHost(spec.ExternalHost) {
+		return nil, nodeUser{}, fmt.Errorf("外部代理地址格式无效（填域名或 IP）")
+	}
+	if spec.ExternalPort != 0 && !validPort(spec.ExternalPort) {
+		return nil, nodeUser{}, fmt.Errorf("外部代理端口必须在 1-65535 之间")
+	}
+	if spec.TrafficGB < 0 {
+		return nil, nodeUser{}, fmt.Errorf("流量上限不能为负数")
+	}
+	if spec.ExpireDays < 0 {
+		return nil, nodeUser{}, fmt.Errorf("到期天数不能为负数")
+	}
+	realityKind := info.TLS == "reality"
+	if !realityKind {
+		if strings.TrimSpace(spec.RealityFP) != "" || strings.TrimSpace(spec.RealityPrivateKey) != "" ||
+			strings.TrimSpace(spec.RealityShortIDs) != "" || strings.TrimSpace(spec.RealityMaxTimeDiff) != "" {
+			return nil, nodeUser{}, fmt.Errorf("只有 Reality 入站能设 uTLS 指纹 / 密钥对 / ShortID / 握手时间差")
+		}
+	} else {
+		if _, err := normalizeRealityFP(spec.RealityFP); err != nil {
+			return nil, nodeUser{}, err
+		}
+		if spec.RealityPrivateKey != "" && !realityPrivateKeyOK(spec.RealityPrivateKey) {
+			return nil, nodeUser{}, fmt.Errorf("Reality 私钥无效（要 32 字节 base64url，可用「重新生成」或留空自动生成）")
+		}
+		if _, err := parseRealityShortIDs(spec.RealityShortIDs); err != nil {
+			return nil, nodeUser{}, err
+		}
+		if _, err := validateMaxTimeDiff(spec.RealityMaxTimeDiff); err != nil {
+			return nil, nodeUser{}, err
+		}
+		if spec.ECH || strings.TrimSpace(spec.ALPN) != "" || spec.TLSMin != "" || spec.TLSMax != "" {
+			return nil, nodeUser{}, fmt.Errorf("Reality 不使用证书，ALPN / TLS 版本 / ECH 不适用")
+		}
+	}
 	if spec.Kind == wgKind {
+		if spec.TFO {
+			return nil, nodeUser{}, fmt.Errorf("WireGuard 不支持 tcp_fast_open")
+		}
+		if l := strings.TrimSpace(spec.Listen); l != "" && l != "::" {
+			return nil, nodeUser{}, fmt.Errorf("WireGuard endpoint 不支持 listen 字段，固定监听 ::（仅支持外部代理地址 / 端口）")
+		}
 		return buildWGInboundDoc(spec, number, port)
 	}
 	uuid := newUUID()
 	password := randomAPIKey(24)
-	shortID := randomHex(6)
 	userName := fmt.Sprintf("%s%d", info.UserBase, number)
 	tag := fmt.Sprintf("%s-%d", info.TagBase, number)
 
@@ -1069,14 +1272,18 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		// 只给本机的 cloudflared 用，不对外暴露
 		listen = "127.0.0.1"
 	}
-	if spec.Listen != "" {
-		listen = spec.Listen
+	if strings.TrimSpace(spec.Listen) != "" {
+		listen = strings.TrimSpace(spec.Listen)
 	}
 	ib := map[string]any{
 		"type":        info.Proto,
 		"tag":         tag,
 		"listen":      listen,
 		"listen_port": port,
+	}
+	if spec.TFO {
+		// sing-box 1.14.9 实测全部非 WireGuard 入站都认这个顶层字段
+		ib["tcp_fast_open"] = true
 	}
 	user := nodeUser{Name: userName, UUID: uuid, Password: password}
 
@@ -1153,7 +1360,7 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 
 	switch spec.Kind {
 	case "vless-reality", "http-reality", "grpc-reality", "xhttp-reality":
-		priv, _, err := newRealityKeyPair()
+		rNode, err := newRealitySection(spec, sni)
 		if err != nil {
 			return nil, user, err
 		}
@@ -1162,31 +1369,34 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			user.Flow = createFlow
 		}
 		ib["users"] = []any{userMap(user)}
-		ib["tls"] = map[string]any{
-			"enabled":     true,
-			"server_name": sni,
-			"reality": map[string]any{
-				"enabled":     true,
-				"handshake":   realityHandshake(spec, sni),
-				"private_key": priv,
-				"short_id":    []any{shortID},
-			},
-		}
+		ib["tls"] = rNode
 		switch spec.Kind {
 		case "http-reality":
-			ib["transport"] = map[string]any{"type": "http"}
+			tr := map[string]any{"type": "http"}
+			if err := transportExtra(spec, "http", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 			ib["multiplex"] = map[string]any{
 				"enabled": true, "padding": true,
 				"brutal": map[string]any{"enabled": true, "up_mbps": 1000, "down_mbps": 1000},
 			}
 		case "grpc-reality":
-			ib["transport"] = map[string]any{"type": "grpc", "service_name": "grpc"}
+			tr := map[string]any{"type": "grpc", "service_name": "grpc"}
+			if err := transportExtra(spec, "grpc", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 			ib["multiplex"] = map[string]any{
 				"enabled": true, "padding": true,
 				"brutal": map[string]any{"enabled": true, "up_mbps": 200, "down_mbps": 200},
 			}
 		case "xhttp-reality":
-			ib["transport"] = map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
+			tr := map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
+			if err := transportExtra(spec, "xhttp", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 		}
 	case "hysteria2":
 		// v1.7.11：bbr_profile / 带宽 / 忽略客户端带宽可填，不填与旧版
@@ -1228,6 +1438,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		if sni != "" {
 			tlsHy2["server_name"] = sni
 		}
+		if err := applyTLSOptions(tlsHy2, spec, true); err != nil {
+			return nil, user, err
+		}
 		ib["tls"] = tlsHy2
 		if spec.Obfs != "" {
 			o, err := hy2ObfsConfig(spec.Obfs, "")
@@ -1256,6 +1469,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		if sni != "" {
 			tlsTuic["server_name"] = sni
 		}
+		if err := applyTLSOptions(tlsTuic, spec, true); err != nil {
+			return nil, user, err
+		}
 		ib["tls"] = tlsTuic
 	case "anytls":
 		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
@@ -1267,6 +1483,9 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		tlsAny := map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
 		if sni != "" {
 			tlsAny["server_name"] = sni
+		}
+		if err := applyTLSOptions(tlsAny, spec, false); err != nil {
+			return nil, user, err
 		}
 		ib["tls"] = tlsAny
 	case "socks5":
@@ -1283,92 +1502,134 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 		user = nodeUser{Name: userName, Username: su, Password: password}
 		ib["users"] = []any{map[string]any{"username": su, "password": password}}
 		if useTLS {
-			ib["tls"] = map[string]any{
+			tlsMap := map[string]any{
 				"enabled": true, "server_name": sni,
 				"certificate_path": certPath, "key_path": keyPath,
 			}
+			if err := applyTLSOptions(tlsMap, spec, false); err != nil {
+				return nil, user, err
+			}
+			ib["tls"] = tlsMap
 		}
 	case "vless-xhttp":
 		path := "/" + randomHex(6) + "-xhttp"
+		tr := map[string]any{"type": "xhttp", "path": path}
+		if err := transportExtra(spec, "xhttp", tr); err != nil {
+			return nil, user, err
+		}
 		ib["users"] = []any{userMap(user)}
-		ib["transport"] = map[string]any{"type": "xhttp", "path": path}
+		ib["transport"] = tr
 		if useTLS {
-			ib["tls"] = map[string]any{
+			tlsMap := map[string]any{
 				"enabled": true, "server_name": sni,
 				"certificate_path": certPath, "key_path": keyPath,
 			}
+			if err := applyTLSOptions(tlsMap, spec, false); err != nil {
+				return nil, user, err
+			}
+			ib["tls"] = tlsMap
 		}
 	case "xhttp-udp-tls":
 		path := "/" + randomHex(6) + "-xhttp"
+		tr := map[string]any{"type": "xhttp", "path": path}
+		if err := transportExtra(spec, "xhttp", tr); err != nil {
+			return nil, user, err
+		}
 		ib["users"] = []any{userMap(user)}
-		ib["tls"] = map[string]any{
+		tlsUDP := map[string]any{
 			"enabled": true, "certificate_path": certPath, "key_path": keyPath,
 			"alpn": []any{"h3"},
 		}
-		ib["transport"] = map[string]any{"type": "xhttp", "path": path}
+		if err := applyTLSOptions(tlsUDP, spec, true); err != nil {
+			return nil, user, err
+		}
+		ib["tls"] = tlsUDP
+		ib["transport"] = tr
 	case "vless-tcp-tls":
 		// v1.7.11：TCP+TLS 可选 xtls-rprx-vision；v1.7.27 起与 Reality+TCP 同走 resolveCreateFlow。
 		user.Flow = createFlow
 		ib["users"] = []any{userMap(user)}
-		ib["tls"] = map[string]any{
+		tlsMap := map[string]any{
 			"enabled": true, "server_name": sni,
 			"certificate_path": certPath, "key_path": keyPath,
 		}
+		if err := applyTLSOptions(tlsMap, spec, false); err != nil {
+			return nil, user, err
+		}
+		ib["tls"] = tlsMap
 	case "naiveproxy":
 		nuser := randomAPIKey(16)
 		user = nodeUser{Name: userName, Username: nuser, Password: nuser}
 		// v1.5.23：naive 用户结构只有 username + password，没有 name 字段，
 		// 写了会被 sing-box check 以 unknown field "name" 拒绝，入站建不出来。
 		ib["users"] = []any{map[string]any{"username": nuser, "password": nuser}}
-		ib["tls"] = map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
+		tlsNaive := map[string]any{"enabled": true, "certificate_path": certPath, "key_path": keyPath}
+		if sni != "" {
+			tlsNaive["server_name"] = sni
+		}
+		if err := applyTLSOptions(tlsNaive, spec, false); err != nil {
+			return nil, user, err
+		}
+		ib["tls"] = tlsNaive
 	case "vmess-ws", "vless-ws":
 		path := "/" + randomHex(6) + "-ws"
-		ib["users"] = []any{userMap(user)}
-		ib["transport"] = map[string]any{
+		tr := map[string]any{
 			"type": "ws", "path": path,
 			"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol",
 		}
+		if err := transportExtra(spec, "ws", tr); err != nil {
+			return nil, user, err
+		}
+		ib["users"] = []any{userMap(user)}
+		ib["transport"] = tr
 		if useTLS {
-			ib["tls"] = map[string]any{
+			tlsMap := map[string]any{
 				"enabled": true, "server_name": sni,
 				"certificate_path": certPath, "key_path": keyPath,
 			}
+			if err := applyTLSOptions(tlsMap, spec, false); err != nil {
+				return nil, user, err
+			}
+			ib["tls"] = tlsMap
 		}
 	case "trojan-reality", "trojan-http-reality", "trojan-grpc-reality", "trojan-xhttp-reality":
 		// Trojan + Reality：与 vless-reality 同款 reality 节，没有 flow。
 		// v1.7.11 补 http / grpc / xhttp 三档传输（v1.14.9 带补丁构建实测连通，
 		// 与 VLESS 对应组合同款 transport / multiplex 写法）。
-		priv, _, err := newRealityKeyPair()
+		rNode, err := newRealitySection(spec, sni)
 		if err != nil {
 			return nil, user, err
 		}
 		user = nodeUser{Name: userName, Password: password}
 		ib["users"] = []any{map[string]any{"name": user.Name, "password": password}}
-		ib["tls"] = map[string]any{
-			"enabled":     true,
-			"server_name": sni,
-			"reality": map[string]any{
-				"enabled":     true,
-				"handshake":   realityHandshake(spec, sni),
-				"private_key": priv,
-				"short_id":    []any{shortID},
-			},
-		}
+		ib["tls"] = rNode
 		switch spec.Kind {
 		case "trojan-http-reality":
-			ib["transport"] = map[string]any{"type": "http"}
+			tr := map[string]any{"type": "http"}
+			if err := transportExtra(spec, "http", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 			ib["multiplex"] = map[string]any{
 				"enabled": true, "padding": true,
 				"brutal": map[string]any{"enabled": true, "up_mbps": 1000, "down_mbps": 1000},
 			}
 		case "trojan-grpc-reality":
-			ib["transport"] = map[string]any{"type": "grpc", "service_name": "grpc"}
+			tr := map[string]any{"type": "grpc", "service_name": "grpc"}
+			if err := transportExtra(spec, "grpc", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 			ib["multiplex"] = map[string]any{
 				"enabled": true, "padding": true,
 				"brutal": map[string]any{"enabled": true, "up_mbps": 200, "down_mbps": 200},
 			}
 		case "trojan-xhttp-reality":
-			ib["transport"] = map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
+			tr := map[string]any{"type": "xhttp", "mode": "auto", "path": "/sssisuiu-xhttp"}
+			if err := transportExtra(spec, "xhttp", tr); err != nil {
+				return nil, user, err
+			}
+			ib["transport"] = tr
 		}
 	case "shadowsocks":
 		// 顶层 method + password 与 users[] 各一份、口令相同（实测 check 通过；
@@ -1496,30 +1757,63 @@ func buildStreamInbound(ib map[string]any, spec nodeCreateSpec, user *nodeUser, 
 	switch c.Transport {
 	case "tcp":
 		// 明文 TCP：没有 transport 节
+		if strings.TrimSpace(spec.Path) != "" || strings.TrimSpace(spec.Host) != "" ||
+			strings.TrimSpace(spec.XHTTPMode) != "" || strings.TrimSpace(spec.ServiceName) != "" {
+			return fmt.Errorf("TCP 传输不支持 path / host / mode / service_name")
+		}
 	case "ws":
 		path := "/" + randomHex(6) + "-ws"
-		ib["transport"] = map[string]any{
+		tr := map[string]any{
 			"type": "ws", "path": path,
 			"max_early_data": 2048, "early_data_header_name": "Sec-WebSocket-Protocol",
 		}
+		if err := transportExtra(spec, "ws", tr); err != nil {
+			return err
+		}
+		ib["transport"] = tr
 	case "http":
-		ib["transport"] = map[string]any{"type": "http"}
+		tr := map[string]any{"type": "http"}
+		if err := transportExtra(spec, "http", tr); err != nil {
+			return err
+		}
+		ib["transport"] = tr
 	case "grpc":
-		ib["transport"] = map[string]any{"type": "grpc", "service_name": "grpc"}
+		tr := map[string]any{"type": "grpc", "service_name": "grpc"}
+		if err := transportExtra(spec, "grpc", tr); err != nil {
+			return err
+		}
+		ib["transport"] = tr
 	case "quic":
+		if strings.TrimSpace(spec.Path) != "" || strings.TrimSpace(spec.Host) != "" ||
+			strings.TrimSpace(spec.XHTTPMode) != "" || strings.TrimSpace(spec.ServiceName) != "" {
+			return fmt.Errorf("QUIC 传输不支持 path / host / mode / service_name")
+		}
 		ib["transport"] = map[string]any{"type": "quic"}
 	case "httpupgrade":
-		ib["transport"] = map[string]any{"type": "httpupgrade", "path": "/" + randomHex(6) + "-hu"}
+		tr := map[string]any{"type": "httpupgrade", "path": "/" + randomHex(6) + "-hu"}
+		if err := transportExtra(spec, "httpupgrade", tr); err != nil {
+			return err
+		}
+		ib["transport"] = tr
 	case "xhttp":
-		ib["transport"] = map[string]any{"type": "xhttp", "path": "/" + randomHex(6) + "-xhttp"}
+		tr := map[string]any{"type": "xhttp", "path": "/" + randomHex(6) + "-xhttp"}
+		if err := transportExtra(spec, "xhttp", tr); err != nil {
+			return err
+		}
+		ib["transport"] = tr
 	default:
 		return fmt.Errorf("不支持的传输 %q", c.Transport)
 	}
 	if useTLS {
-		ib["tls"] = map[string]any{
+		tlsMap := map[string]any{
 			"enabled": true, "server_name": sni,
 			"certificate_path": certPath, "key_path": keyPath,
 		}
+		// quic 传输的 TLS 是 QUIC 强制 1.3（不能自定义 ALPN / 版本）
+		if err := applyTLSOptions(tlsMap, spec, c.Transport == "quic"); err != nil {
+			return err
+		}
+		ib["tls"] = tlsMap
 	}
 	return nil
 }
@@ -1766,6 +2060,28 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		}
 	}
 
+	// ECH：真正开 TLS 的入站才能开；建前先生成一对密钥，服务端写进 tls.ech，
+	// 客户端配置存进 node-meta 用于链接 ech= 参数。
+	if spec.ECH {
+		tlsOn := info.TLS == "self" || info.TLS == "domain" || info.TLS == "tls" || (info.TLS == "optional" && spec.AddTLS)
+		if !tlsOn || info.TLS == "reality" {
+			return nil, fmt.Errorf("只有启用 TLS（证书）的入站能开 ECH")
+		}
+		if strings.TrimSpace(spec.ECHKeyPEM) == "" {
+			pubName := strings.TrimSpace(spec.Domain)
+			if pubName == "" {
+				pubName = strings.TrimSpace(spec.SelfDomain)
+			}
+			if pubName == "" {
+				pubName = strings.TrimSpace(spec.SNI)
+			}
+			cfgPEM, keyPEM, eerr := generateECHForCreate(pubName)
+			if eerr != nil {
+				return nil, eerr
+			}
+			spec.ECHConfigPEM, spec.ECHKeyPEM = cfgPEM, keyPEM
+		}
+	}
 	doc, user, err := buildInboundDoc(spec, number, port)
 	if err != nil {
 		return nil, err
@@ -1779,9 +2095,14 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		return nil, err
 	}
 	syncEncMarker(file)
+	if err := saveNodeMeta(file, buildNodeMetaFromSpec(spec)); err != nil {
+		_ = os.Remove(filepath.Join(lp.ConfDir, file))
+		return nil, fmt.Errorf("保存节点扩展参数失败: %w", err)
+	}
 	cleanup := func() {
 		_ = os.Remove(filepath.Join(lp.ConfDir, file))
 		removeEncMarker(file)
+		_ = removeNodeMeta(file)
 		if spec.Kind == wgKind {
 			_ = purgeWGNode(fmt.Sprintf("%s-%d", info.TagBase, number))
 		}
@@ -1896,6 +2217,21 @@ func createNode(spec nodeCreateSpec) (retNode *node, retErr error) {
 		}
 		return started, nil
 	}
+	// v1.7.63：建节点时顺带填的主用户配额 / 到期，创建后写入现有机制。
+	if spec.TrafficGB > 0 || spec.ExpireDays > 0 {
+		if err := applyCreateQuota(user.Name, spec.TrafficGB, spec.ExpireDays); err != nil {
+			return n, fmt.Errorf("入站已创建（%s），但配额没写成：%v", n.File, err)
+		}
+	}
+	// 绑定出站：写入一条「整节点 inbound:[tag] → 出站」的分流规则（走现有规则存储）。
+	if strings.TrimSpace(spec.BoundOutbound) != "" {
+		if err := applyNodeBindRule(n.Tag, spec.BoundOutbound); err != nil {
+			return n, fmt.Errorf("入站已创建（%s），但绑定出站失败：%v", n.File, err)
+		}
+	} else if spec.Sniff {
+		// 嗅探规则写在 fanout-route.json 里，要重写一次配置。
+		_ = resyncFanoutAfterNodeChange()
+	}
 	return n, nil
 }
 
@@ -1936,7 +2272,17 @@ func fixSnellPSKInLink(line string) string {
 
 // buildNodeLinks 生成一个入站的分享链接（脚本的格式，含自签证书指纹）。
 // shadow 用于给用户生成链接时借用原链接的 Host/SNI（比如 CDN、隧道链接）。
+// 建节点时填的自定义备注、外部地址端口、TLS/Reality/ECH 链接开关统一在
+// applyNodeLinkMeta 里补上；基础模板不动。
 func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
+	if len(shadow) > 0 {
+		return shadow
+	}
+	lines := buildNodeLinksBase(n, user, shadow)
+	return applyNodeLinkMeta(lines, n)
+}
+
+func buildNodeLinksBase(n *node, user nodeUser, shadow []string) []string {
 	if len(shadow) > 0 {
 		return shadow
 	}
@@ -1951,11 +2297,18 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		if host == "" {
 			host = "<本机IP>"
 		}
+		if strings.TrimSpace(n.ExternalHost) != "" {
+			host = strings.TrimSpace(n.ExternalHost)
+		}
+		port := n.Port
+		if n.ExternalPort > 0 {
+			port = n.ExternalPort
+		}
 		mtu := n.WGMTU
 		if mtu == 0 {
 			mtu = wgDefaultMTU
 		}
-		return []string{wgLink(host, n.Port, mtu, peer, n.WGServerPub, nodeLinkRemark(n))}
+		return []string{wgLink(host, port, mtu, peer, n.WGServerPub, nodeLinkRemark(n))}
 	}
 	host := hostPublicIP()
 	if host == "" {
@@ -1966,9 +2319,15 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		// 地址/SNI/证书全对得上。
 		host = n.SNI
 	}
+	if strings.TrimSpace(n.ExternalHost) != "" {
+		host = strings.TrimSpace(n.ExternalHost)
+	}
 	port := n.Port
 	if n.PublicPort > 0 {
 		port = n.PublicPort
+	}
+	if n.ExternalPort > 0 {
+		port = n.ExternalPort
 	}
 	path := n.Path
 	if path == "" {
@@ -1978,13 +2337,13 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		path = "/" + path
 	}
 
-	// 自签证书要带指纹，客户端才肯连
+	// 自签证书要带指纹，客户端才肯连（v1.7.63 与 openssl 同款大写冒号 + %3A 编码）
 	fingerprint, insecure := "", false
 	if n.TLS && !n.Reality && n.CertPath != "" {
-		if self, sha, _, err := certInfo(n.CertPath); err == nil {
+		if self, _, _, err := certInfo(n.CertPath); err == nil {
 			insecure = self
-			if self && sha != "" {
-				fingerprint = strings.ReplaceAll(sha, ":", "%3A")
+			if self {
+				fingerprint = certFingerprints(n.CertPath).PinSHA256
 			}
 		}
 	}
@@ -2009,16 +2368,16 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 				sni = defaultRealitySNI()
 			}
 		}
-		q := "security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
+		q := "security=reality&sni=" + sni + "&fp=" + realityFPOf(n) + "&pbk=" + pub + "&sid=" + sid
 		switch n.Kind {
 		case "trojan-reality":
 			q += "&type=tcp"
 		case "trojan-http-reality":
 			q += "&type=http"
 		case "trojan-grpc-reality":
-			q += "&type=grpc&serviceName=grpc"
+			q += "&type=grpc&serviceName=" + nodeServiceName(n)
 		case "trojan-xhttp-reality":
-			q += "&type=xhttp&path=" + path + "&mode=auto"
+			q += "&type=xhttp&path=" + path + "&mode=" + nodeXHTTPMode(n)
 		}
 		return []string{fmt.Sprintf("trojan://%s@%s:%d?%s#%s", user.Password, bracketIPv6(host), port, q, eq)}
 	case "vless-reality", "http-reality", "grpc-reality", "xhttp-reality":
@@ -2032,20 +2391,21 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 				sni = defaultRealitySNI()
 			}
 		}
-		q := vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid
+		fp := realityFPOf(n)
+		q := vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=" + fp + "&pbk=" + pub + "&sid=" + sid
 		switch n.Kind {
 		case "vless-reality":
 			// v1.7.27：flow 跟主用户走（可选无）；与脚本模板同序。
-			q = vlessEncParam(n) + "&flow=" + user.Flow + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+			q = vlessEncParam(n) + "&flow=" + user.Flow + "&security=reality&sni=" + sni + "&fp=" + fp + "&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
 			if user.Flow == "" {
-				q = vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=firefox&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
+				q = vlessEncParam(n) + "&security=reality&sni=" + sni + "&fp=" + fp + "&pbk=" + pub + "&sid=" + sid + "&type=tcp&headerType=none"
 			}
 		case "http-reality":
 			q += "&type=http"
 		case "grpc-reality":
-			q += "&type=grpc&serviceName=grpc"
+			q += "&type=grpc&serviceName=" + nodeServiceName(n)
 		case "xhttp-reality":
-			q += "&type=xhttp&path=" + path + "&mode=auto"
+			q += "&type=xhttp&path=" + path + "&mode=" + nodeXHTTPMode(n)
 		}
 		return []string{fmt.Sprintf("vless://%s@%s:%d?%s#%s", user.UUID, bracketIPv6(host), port, q, eq)}
 	case "vless-tcp-tls":
@@ -2073,7 +2433,8 @@ func buildNodeLinks(n *node, user nodeUser, shadow []string) []string {
 		}
 		q := "congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		if insecure {
-			q = "insecure=1&sni=" + selfSNI + "&congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
+			// v1.7.63 补全 tuic 自签证书链接指纹（与 hysteria2 / anytls 一致）
+			q = "insecure=1&sni=" + selfSNI + "&pinSHA256=" + fingerprint + "&congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		} else if n.SNI != "" {
 			q = "sni=" + n.SNI + "&congestion_control=" + congestion + "&udp_relay_mode=native&alpn=h3"
 		}
@@ -2241,7 +2602,7 @@ func streamLink(n *node, user nodeUser, host string, port int, path, remark, eq 
 		case "http":
 			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=http#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, eq)}
 		case "grpc":
-			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=grpc&serviceName=grpc#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, eq)}
+			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=%s%s&type=grpc&serviceName=%s#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), sec, q, nodeServiceName(n), eq)}
 		case "quic":
 			return []string{fmt.Sprintf("vless://%s@%s:%d?%s&security=tls&sni=%s&type=quic#%s", user.UUID, bracketIPv6(host), port, vlessEncParam(n), linkSNI(n, host), eq)}
 		case "httpupgrade":
@@ -2259,16 +2620,20 @@ func streamLink(n *node, user nodeUser, host string, port int, path, remark, eq 
 		case "tcp":
 			vm["type"] = "none"
 		case "grpc":
-			vm["path"] = "grpc"
+			vm["path"] = nodeServiceName(n)
 		case "httpupgrade", "xhttp":
 			vm["path"] = path
 		}
 		if n.TLS {
-			vm["host"] = n.SNI
+			hostHdr := n.SNI
+			if strings.TrimSpace(n.TransportHost) != "" {
+				hostHdr = strings.TrimSpace(n.TransportHost)
+			}
+			vm["host"] = hostHdr
 			vm["tls"] = "tls"
 			vm["sni"] = n.SNI
 			vm["alpn"] = ""
-			vm["fp"] = "firefox"
+			vm["fp"] = realityFPOf(n)
 			vm["allowInsecure"] = false
 		}
 		return []string{vmessLink(vm)}
@@ -2291,7 +2656,7 @@ func streamLink(n *node, user nodeUser, host string, port int, path, remark, eq 
 		case "http":
 			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=http#%s", user.Password, bracketIPv6(host), port, sec, q, eq)}
 		case "grpc":
-			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=grpc&serviceName=grpc#%s", user.Password, bracketIPv6(host), port, sec, q, eq)}
+			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=%s%s&type=grpc&serviceName=%s#%s", user.Password, bracketIPv6(host), port, sec, q, nodeServiceName(n), eq)}
 		case "quic":
 			return []string{fmt.Sprintf("trojan://%s@%s:%d?security=tls&sni=%s&type=quic#%s", user.Password, bracketIPv6(host), port, linkSNI(n, host), eq)}
 		case "httpupgrade":
@@ -2305,6 +2670,9 @@ func streamLink(n *node, user nodeUser, host string, port int, path, remark, eq 
 
 // nodeLinkRemark 跟脚本一样带国旗：取不到国家时退回国旗以外的固定文案。
 func nodeLinkRemark(n *node) string {
+	if n.CustomRemark != "" {
+		return n.CustomRemark
+	}
 	emoji := nodeRemarkEmoji
 	switch n.Kind {
 	case "vless-reality":

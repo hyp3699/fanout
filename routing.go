@@ -566,6 +566,9 @@ type buildOptions struct {
 	// WarpBackend 是 warp-40000 自动补装的 WARP 身份（managed 时由 apply 填）。
 	// 有启用的规则指向 warp-40000 时，生成 endpoint + 本机 socks 入站 + 路由。
 	WarpBackend *warpIdentity
+	// NodeSniffTags 是建节点时开了「流量嗅探」的入站 tag：生成时在最前面写
+	// route action sniff（sing-box 1.14 的写法，入站顶层 sniff 字段已移除）。
+	NodeSniffTags []string
 }
 
 // buildRouteRules 由分流规则生成 route.rules 与 route.rule_set。
@@ -587,6 +590,13 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 	}
 	foreignOut := opts.Foreign.outboundTags()
 	var active []activeRule
+	// 节点级嗅探（建节点时勾的 sniff）：不依赖域名 / 规则集，直接按 inbound 写 sniff 动作。
+	var nodeSniff []any
+	for _, t := range opts.NodeSniffTags {
+		if opts.InboundTags[t] {
+			nodeSniff = append(nodeSniff, t)
+		}
+	}
 	sniffSeen := map[string]bool{}
 	var sniff []string
 	sniffTagSeen := map[string]bool{}
@@ -692,6 +702,9 @@ func buildRouteRules(rules []*RouteRule, live map[string]string, existing map[st
 	}
 
 	outRules = []any{}
+	if len(nodeSniff) > 0 {
+		outRules = append(outRules, map[string]any{"inbound": nodeSniff, "action": "sniff"})
+	}
 	// 域名匹配要靠嗅探拿到 SNI / Host。sing-box 1.11 起嗅探是路由动作，
 	// 对已经嗅探过的连接再嗅一次没有副作用，也不改目标地址，不影响第三方的规则。
 	if len(sniff) > 0 {

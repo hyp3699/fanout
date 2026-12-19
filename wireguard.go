@@ -438,6 +438,10 @@ func wgEndpointOutbound(n *node, userName string) map[string]any {
 	if mtu == 0 {
 		mtu = wgDefaultMTU
 	}
+	port := n.Port
+	if n.ExternalPort > 0 {
+		port = n.ExternalPort
+	}
 	return map[string]any{
 		"type":        "wireguard",
 		"tag":         n.Tag,
@@ -446,7 +450,7 @@ func wgEndpointOutbound(n *node, userName string) map[string]any {
 		"private_key": peer.PrivateKey,
 		"peers": []any{map[string]any{
 			"address":                       host,
-			"port":                          n.Port,
+			"port":                          port,
 			"public_key":                    n.WGServerPub,
 			"allowed_ips":                   []string{"0.0.0.0/0", "::/0"},
 			"persistent_keepalive_interval": wgKeepalive,
@@ -727,7 +731,17 @@ func describeWGNode(file string, doc map[string]any) *node {
 			n.Users = append(n.Users, nodeUser{Username: addr})
 		}
 	}
+	// v1.7.63：建节点元数据（自定义备注 / 外部地址端口 / 嗅探 / 绑定出站）
+	meta := loadNodeMeta(file)
+	n.CustomRemark = meta.Remark
+	n.ExternalHost = meta.ExternalHost
+	n.ExternalPort = meta.ExternalPort
+	n.Sniff = meta.Sniff
+	n.BoundOutbound = meta.BoundOutbound
 	n.Remark = n.WGSubnet
+	if n.CustomRemark != "" {
+		n.Remark = n.CustomRemark
+	}
 	return n
 }
 

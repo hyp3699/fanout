@@ -119,10 +119,14 @@ func buildFanoutFiles(rules []*RouteRule, existing []*adoptedInbound, tunnels []
 	if opts.InboundTags == nil {
 		opts.InboundTags = map[string]bool{}
 	}
+	// 节点元数据：建节点时勾的嗅探开关（只有还在配置目录里的入站才生成）。
+	metas := allNodeMetas()
 	for _, a := range existing {
 		opts.InboundUsers[a.Tag] = a.Users
-		if a.Type == "wireguard" {
-			opts.InboundTags[a.Tag] = true
+		// 整节点 inbound 匹配对所有现存入站都可用（节点绑定出站规则用）。
+		opts.InboundTags[a.Tag] = true
+		if m, ok := metas[a.File]; ok && m.Sniff {
+			opts.NodeSniffTags = append(opts.NodeSniffTags, a.Tag)
 		}
 		for _, u := range a.Users {
 			have[u] = true

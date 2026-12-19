@@ -107,24 +107,41 @@ func handleNodes(w http.ResponseWriter, r *http.Request) {
 	if nodes == nil {
 		nodes = []*node{}
 	}
-	// 证书域名给「需要证书」的入站类型用
+	// 证书域名给「需要证书」的入站类型用；自签证书（含指纹）给添加节点里
+	// 选中自签证书时直接展示 / 复制。
 	var certDomains []string
+	selfCerts := []nodeCertOptionItem{}
 	for _, c := range listCerts() {
 		if !c.SelfSign && c.Days > 0 {
 			certDomains = append(certDomains, c.Domain)
 		}
+		if c.SelfSign {
+			selfCerts = append(selfCerts, nodeCertOptionItem{Domain: c.Domain, Label: c.Domain + "（自签）", Days: c.Days, NotAfter: c.NotAfter,
+				SHA256: c.SHA256, SHA256Colon: c.SHA256Colon, PinSHA256: c.PinSHA256, SPKISHA256: c.SPKISHA256})
+		}
 	}
 	sort.Strings(certDomains)
+	var selfShared any
+	lp := panelPaths()
+	if pathExists(lp.SelfCert) {
+		days, notAfter := certDaysLeft(lp.SelfCert)
+		fp := certFingerprints(lp.SelfCert)
+		selfShared = nodeCertOptionItem{Domain: "self", Label: "自签证书（共享）", Days: days, NotAfter: notAfter,
+			SHA256: fp.SHA256, SHA256Colon: fp.SHA256Colon, PinSHA256: fp.PinSHA256, SPKISHA256: fp.SPKISHA256}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes":         nodes,
-		"kinds":         nodeKindOptions(),
-		"combos":        comboOptions(),
-		"reality_sites": realitySites,
-		"cert_domains":  certDomains,
-		"quick":         listQuickTunnels(),
-		"public_ip":     hostPublicIP(),
-		"ips":           certIPOptions(),
-		"vision_enc":    visionEncSupported(), // v1.7.28：本机内核支持 VLESS 加密 + Vision
+		"nodes":            nodes,
+		"kinds":            nodeKindOptions(),
+		"combos":           comboOptions(),
+		"reality_sites":    realitySites,
+		"cert_domains":     certDomains,
+		"self_certs":       selfCerts,
+		"self_shared":      selfShared,
+		"outbound_options": nodeBindOutboundOptions(),
+		"quick":            listQuickTunnels(),
+		"public_ip":        hostPublicIP(),
+		"ips":              certIPOptions(),
+		"vision_enc":       visionEncSupported(), // v1.7.28：本机内核支持 VLESS 加密 + Vision
 	})
 }
 
@@ -162,6 +179,31 @@ func handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleNodeRealityKeypair 给添加节点的 Reality 密钥对字段用：不带参数随机
+// 生成一对；带 private_key 时只推算公钥（手填私钥后自动补公钥）。
+func handleNodeRealityKeypair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET"})
+		return
+	}
+	if priv := strings.TrimSpace(r.URL.Query().Get("private_key")); priv != "" {
+		priv = strings.TrimRight(priv, "=")
+		if !realityPrivateKeyOK(priv) {
+			writeJSON(w, http.StatusOK, map[string]any{"error": "Reality 私钥无效（要 32 字节 base64url）"})
+			return
+		}
+		pub, _ := realityPublicKey(priv)
+		writeJSON(w, http.StatusOK, map[string]any{"private_key": priv, "public_key": pub})
+		return
+	}
+	priv, pub, err := newRealityKeyPair()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"private_key": priv, "public_key": pub})
 }
 
 // handleNodeConfig 只取配置文本（「查看配置」）。

@@ -569,6 +569,15 @@ const indexTemplate = `<!DOCTYPE html>
         </div>
         <div class="nccheck" id="ncEncWrap" hidden><label class="chk"><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
         <label class="field nclast"><span>端口（留空自动挑一个空闲端口）</span><input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
+        <label class="field"><span>自定义备注（留空用默认备注，如 🇭🇰hysteria2）</span><input id="ncRemark" type="text" spellcheck="false" maxlength="64" placeholder="留空用默认"></label>
+        <div class="ncgrid">
+          <label class="field" id="ncListenWrap"><span>监听地址</span><input id="ncListen" type="text" list="ncListenHints" spellcheck="false" autocapitalize="off" placeholder="::" value="::"></label>
+          <label class="field"><span>外部代理端口（选填，中转/CDN）</span><input id="ncExternalPort" type="text" inputmode="numeric" placeholder="同监听端口"></label>
+        </div>
+        <datalist id="ncListenHints">
+          <option value="::"></option><option value="0.0.0.0"></option><option value="127.0.0.1"></option>
+        </datalist>
+        <label class="field nclast"><span>外部代理地址（选填，填了链接/订阅用它）</span><input id="ncExternalHost" type="text" spellcheck="false" autocapitalize="off" placeholder="留空用本机公网 IP"></label>
       </div>
 
       <div class="fgrp nccard" id="ncSNIWrap">
@@ -599,6 +608,7 @@ const indexTemplate = `<!DOCTYPE html>
         <h3>证书</h3>
         <label class="field" id="ncDomainWrap"><span id="ncDomainLabel">证书域名</span><select id="ncDomain"></select></label>
         <label class="field nclast" id="ncSelfDomainWrap" hidden><span>自签证书域名</span><input id="ncSelfDomain" type="text" spellcheck="false" autocapitalize="off" placeholder="www.bing.com"></label>
+        <div class="certfp" id="ncCertFp" hidden></div>
       </div>
 
       <div id="ncHy2Wrap" hidden>
@@ -654,6 +664,54 @@ const indexTemplate = `<!DOCTYPE html>
         <label class="field"><span>MTU（留空默认 1280）</span><input id="ncMTU" type="text" inputmode="numeric" placeholder="1280"></label>
         <div class="hintline">UDP 监听，隧道网段自动分配（10.66.66.0/24 起，避开已有节点）；每个用户独立密钥对与隧道地址。WireGuard 没有用户名身份，限速、流量统计、到量停用都不支持；分流按整节点绑出口。</div>
       </div>
+
+      <details class="fgrp nccard ncdetails" id="ncDetailMore">
+        <summary class="ncsum">传输与安全细项 <span class="dim">路径 / Host / TLS / Reality</span></summary>
+        <div class="ncsub" id="ncTransportDetail">
+          <label class="field" id="ncPathWrap" hidden><span>传输路径（path）</span><input id="ncPath" type="text" spellcheck="false" autocapitalize="off" placeholder="留空自动生成"></label>
+          <label class="field" id="ncHostWrap" hidden><span>Host 头</span><input id="ncHost" type="text" spellcheck="false" autocapitalize="off" placeholder="留空不设"></label>
+          <label class="field" id="ncXHTTPModeWrap" hidden><span>XHTTP mode</span><select id="ncXHTTPMode">
+            <option value="">默认（auto）</option><option value="auto">auto</option><option value="packet-up">packet-up</option><option value="stream-up">stream-up</option>
+          </select></label>
+          <label class="field" id="ncServiceNameWrap" hidden><span>gRPC service_name（留空默认 grpc）</span><input id="ncServiceName" type="text" spellcheck="false" autocapitalize="off" placeholder="grpc"></label>
+          <label class="chk" id="ncTFOWrap" hidden><input type="checkbox" id="ncTFO"> tcp_fast_open（TCP 快速打开）</label>
+        </div>
+        <div class="ncsub" id="ncTLSOptions" hidden>
+          <label class="field"><span>ALPN</span><select id="ncALPN">
+            <option value="">默认</option><option value="h2,http/1.1">h2,http/1.1</option><option value="h3">h3</option><option value="http/1.1">http/1.1</option>
+          </select></label>
+          <div class="ncgrid">
+            <label class="field"><span>TLS 最低版本</span><select id="ncTLSMin"><option value="">默认</option><option value="1.2">1.2</option><option value="1.3">1.3</option></select></label>
+            <label class="field"><span>TLS 最高版本</span><select id="ncTLSMax"><option value="">默认</option><option value="1.2">1.2</option><option value="1.3">1.3</option></select></label>
+          </div>
+          <label class="chk"><input type="checkbox" id="ncDisableSNI"> 链接带 disable_sni（客户端不发送 SNI）</label>
+          <label class="chk"><input type="checkbox" id="ncAllowInsecure"> 链接带 allow_insecure（客户端跳过证书校验）</label>
+          <label class="chk"><input type="checkbox" id="ncECH"> 开启 ECH（Encrypted Client Hello，自动生成密钥对）</label>
+          <div class="hintline" id="ncECHHint" hidden>创建时自动用 sing-box 生成 ECH 密钥对写入入站配置，并把客户端 ECH 配置编进链接 ech= 参数。</div>
+        </div>
+        <div class="ncsub" id="ncRealityOptions" hidden>
+          <label class="field"><span>uTLS 指纹（fp）</span><select id="ncRealityFP">
+            <option value="firefox">firefox（默认）</option><option value="chrome">chrome</option><option value="safari">safari</option>
+            <option value="ios">ios</option><option value="android">android</option><option value="edge">edge</option><option value="random">random</option>
+          </select></label>
+          <label class="field"><span>Reality 私钥（留空自动生成）</span><input id="ncRealityPriv" type="text" spellcheck="false" autocapitalize="off" placeholder="留空自动生成"></label>
+          <label class="field"><span>Reality 公钥（由私钥自动推算）</span><input id="ncRealityPub" type="text" spellcheck="false" autocapitalize="off" readonly placeholder="自动推算"></label>
+          <div class="rowbtn" style="margin-bottom:10px"><button type="button" id="ncRealityRegen">重新生成密钥对</button></div>
+          <label class="field"><span>ShortID（多个用逗号分隔，留空自动）</span><input id="ncRealityShortIDs" type="text" spellcheck="false" autocapitalize="off" placeholder="a1b2c3d4,e5f60708"></label>
+          <label class="field nclast"><span>握手时间差容忍（max_time_difference）</span><input id="ncRealityMaxDiff" type="text" spellcheck="false" autocapitalize="off" placeholder="如 1m"></label>
+        </div>
+      </details>
+
+      <details class="fgrp nccard ncdetails" id="ncDetailAdv">
+        <summary class="ncsum">高级选项：出站 / 嗅探 / 限额 <span class="dim">可选</span></summary>
+        <label class="chk"><input type="checkbox" id="ncSniff"> 流量嗅探（按 sing-box 1.14 route action sniff 写入）</label>
+        <label class="field"><span>绑定出站（整节点 inbound:[tag] → 出站）</span><select id="ncBoundOutbound"><option value="">不绑定</option></select></label>
+        <div class="ncgrid">
+          <label class="field"><span>主用户流量上限（GB，留空不限）</span><input id="ncTrafficGB" type="text" inputmode="decimal" placeholder="不限"></label>
+          <label class="field"><span>主用户到期天数（留空不限期）</span><input id="ncExpireDays" type="text" inputmode="numeric" placeholder="不限期"></label>
+        </div>
+        <div class="hintline">限额与到期写入现有用户管理机制（/api/users/traffic、/api/users/limit）；绑定出站会生成一条可在分流页看到和修改的规则，删节点时自动清理。</div>
+      </details>
     </div>
     <div class="foot">
       <button id="ncCancel">取消</button>

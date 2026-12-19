@@ -135,6 +135,7 @@ func registerAdminAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/nodes", handleNodes)
 	mux.HandleFunc("/api/nodes/create", handleNodeCreate)
 	mux.HandleFunc("/api/nodes/detail", handleNodeDetail)
+	mux.HandleFunc("/api/nodes/reality-keypair", handleNodeRealityKeypair)
 	mux.HandleFunc("/api/nodes/config", handleNodeConfig)
 	mux.HandleFunc("/api/nodes/delete", handleNodeDelete)
 	mux.HandleFunc("/api/nodes/port", handleNodePort)

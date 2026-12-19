@@ -529,6 +529,33 @@ function nodeLimitText(n){
 function certKindLabel(k){
   return k === 'self' ? '自签' : k === 'domain' ? '域名' : k === 'ip' ? 'IP' : '';
 }
+// v1.7.63：自签证书双向指纹展示 / 导出（整证 SHA256 + SPKI Base64 SHA256）。
+// c 可以是 /api/certs 的证书、节点详情里的 cert_* 字段或添加节点里的自签证书选项。
+function certFpFields(c){
+  if(!c) return null;
+  const colon = c.sha256_colon || c.cert_sha256_colon || '';
+  const hex = c.sha256 || c.cert_sha256 || '';
+  const pin = c.pin_sha256 || c.cert_pin_sha256 || (colon ? colon.replace(/:/g, '%3A') : '');
+  const spki = c.spki_sha256 || c.cert_spki_sha256 || '';
+  if(!colon && !hex && !pin && !spki) return null;
+  return { colon: colon || hex, hex: hex || colon.replace(/:/g, '').toLowerCase(), pin, spki };
+}
+function certFpHtml(c, title){
+  const f = certFpFields(c);
+  if(!f || (!f.colon && !f.spki)) return '';
+  let h = '<div class="certfp"><div class="fplabel">' + esc(title || '自签证书 SHA256 指纹') + '</div>';
+  if(f.colon) h += '<div class="fpval">' + esc(f.colon) + '</div>';
+  h += '<div class="fpbtns">';
+  if(f.colon) h += '<button type="button" data-copy="' + esc(f.colon) + '">复制 SHA256</button>';
+  if(f.pin) h += '<button type="button" data-copy="' + esc(f.pin) + '">复制 pinSHA256</button>';
+  if(f.hex) h += '<button type="button" data-copy="' + esc(f.hex) + '">复制 fingerprint</button>';
+  if(f.spki) h += '<button type="button" title="certificate_public_key_sha256" data-copy="' + esc(f.spki) + '">复制 SPKI</button>';
+  h += '</div></div>';
+  return h;
+}
+function certFpHintHtml(text){
+  return '<div class="certfp"><div class="fphint">' + esc(text) + '</div></div>';
+}
 // 解绑按入站的 TLS 类型定（nodes.go nodeKindInfos 的 TLS 列）：
 // domain 类（vless-tcp-tls / xhttp-udp-tls / naiveproxy）TLS 是强制的、创建时就必须有域名证书，
 // 解绑会让入站没 TLS 可用，后端会拒绝，前端也不给解绑按钮。
@@ -994,6 +1021,7 @@ function nodeSheetHTML(n, config){
       + '<div class="hintline">' + (n.cert_domain
         ? '当前证书：' + esc(n.cert_domain) + '（' + certKindLabel(n.cert_kind) + '）' + nodeCertDaysText()
         : '未绑定证书') + '</div>'
+      + (n.cert_kind === 'self' ? certFpHtml(n, '当前自签证书 SHA256 指纹') : '')
       + '<div class="rowbtn" style="margin-top:8px">'
       + '<button class="primary" id="nCertChange">' + (n.cert_domain ? '更换证书' : '添加证书') + '</button>'
       + ((n.cert_domain && nodeCertCanUnbind(n)) ? '<button class="danger" id="nCertUnbind">解绑</button>' : '')
@@ -2305,9 +2333,43 @@ async function openNodeCreate(){
   $('#ncCongestion').value = 'bbr'; $('#ncFlow').value = ''; ncFlowCombo = '';
   $('#ncFallbackServer').value = ''; $('#ncFallbackPort').value = '';
   $('#ncMTU').value = '';
+  // v1.7.63：新增字段重置
+  if($('#ncRemark')) $('#ncRemark').value = '';
+  if($('#ncListen')) $('#ncListen').value = '::';
+  if($('#ncExternalHost')) $('#ncExternalHost').value = '';
+  if($('#ncExternalPort')) $('#ncExternalPort').value = '';
+  if($('#ncPath')) $('#ncPath').value = '';
+  if($('#ncHost')) $('#ncHost').value = '';
+  if($('#ncXHTTPMode')) $('#ncXHTTPMode').value = '';
+  if($('#ncServiceName')) $('#ncServiceName').value = '';
+  if($('#ncTFO')) $('#ncTFO').checked = false;
+  if($('#ncALPN')) $('#ncALPN').value = '';
+  if($('#ncTLSMin')) $('#ncTLSMin').value = '';
+  if($('#ncTLSMax')) $('#ncTLSMax').value = '';
+  if($('#ncDisableSNI')) $('#ncDisableSNI').checked = false;
+  if($('#ncAllowInsecure')) $('#ncAllowInsecure').checked = false;
+  if($('#ncECH')) $('#ncECH').checked = false;
+  if($('#ncECHHint')) $('#ncECHHint').hidden = true;
+  if($('#ncRealityFP')) $('#ncRealityFP').value = 'firefox';
+  if($('#ncRealityPriv')) $('#ncRealityPriv').value = '';
+  if($('#ncRealityPub')) $('#ncRealityPub').value = '';
+  if($('#ncRealityShortIDs')) $('#ncRealityShortIDs').value = '';
+  if($('#ncRealityMaxDiff')) $('#ncRealityMaxDiff').value = '';
+  if($('#ncSniff')) $('#ncSniff').checked = false;
+  if($('#ncTrafficGB')) $('#ncTrafficGB').value = '';
+  if($('#ncExpireDays')) $('#ncExpireDays').value = '';
+  if($('#ncDetailMore')) $('#ncDetailMore').open = false;
+  if($('#ncDetailAdv')) $('#ncDetailAdv').open = false;
+  if($('#ncListenHints')){
+    let lh = '<option value="::"></option><option value="0.0.0.0"></option><option value="127.0.0.1"></option>';
+    if(nodesState.public_ip) lh += '<option value="' + esc(nodesState.public_ip) + '"></option>';
+    $('#ncListenHints').innerHTML = lh;
+  }
+  fillBoundOutboundSelect();
   $('#ncSelfSteal').checked = false; syncNcSelfSteal();
   fillCertSelect('#ncDomain');
   fillCertSelect('#ncSSDomain');
+  if($('#ncSelfDomain')) $('#ncSelfDomain').value = 'www.bing.com';
   if(ssState && ssState.enabled){
     if(ssState.domain) $('#ncSSDomain').value = ssState.domain;
     if(ssState.service) $('#ncSSService').value = ssState.service;
@@ -2363,7 +2425,77 @@ function updateComboFields(){
   $('#ncDomainWrap').hidden = !(certKind === 'domain' || certKind === 'self');
   $('#ncDomainLabel').textContent = certKind === 'self' ? '证书' : '证书域名';
   syncNcFlow();
+  syncNcDetails();
   syncNcSelfDomain();
+}
+
+// v1.7.63：按当前协议/传输/安全显示传输细项、TLS 细项、Reality 细项。
+function syncNcDetails(){
+  const proto = $('#ncProto').value;
+  const tr = $('#ncTransport').value;
+  const sec = $('#ncSecurity').value;
+  const c = comboFind(proto, tr, sec) || {};
+  const supPath = ['ws', 'http', 'httpupgrade', 'xhttp', 'xhttp-udp'].includes(tr);
+  const isXHTTP = ['xhttp', 'xhttp-udp'].includes(tr);
+  const isGrpc = tr === 'grpc';
+  if($('#ncPathWrap')) $('#ncPathWrap').hidden = !supPath;
+  if($('#ncHostWrap')) $('#ncHostWrap').hidden = !supPath;
+  if($('#ncXHTTPModeWrap')) $('#ncXHTTPModeWrap').hidden = !isXHTTP;
+  if($('#ncServiceNameWrap')) $('#ncServiceNameWrap').hidden = !isGrpc;
+  // tcp_fast_open 只对走 TCP 的入站有意义（原生 UDP 协议 / QUIC 不显示）
+  if($('#ncTFOWrap')) $('#ncTFOWrap').hidden = ['wireguard', 'hysteria2', 'tuic'].includes(proto) || tr === 'quic';
+  if($('#ncListenWrap')) $('#ncListenWrap').hidden = proto === 'wireguard';
+  const quicForced = ['hysteria2', 'tuic'].includes(proto) || tr === 'quic' || tr === 'xhttp-udp';
+  const tlsVisible = $('#ncTLSWrap') && !$('#ncTLSWrap').hidden;
+  if($('#ncTLSOptions')) $('#ncTLSOptions').hidden = !(sec === 'tls' && tlsVisible && !quicForced);
+  if($('#ncRealityOptions')) $('#ncRealityOptions').hidden = !(sec === 'reality' && !!c.needs_sni);
+  const anyTr = !$('#ncPathWrap').hidden || !$('#ncHostWrap').hidden || !$('#ncXHTTPModeWrap').hidden ||
+    !$('#ncServiceNameWrap').hidden || !$('#ncTFOWrap').hidden;
+  if($('#ncTransportDetail')) $('#ncTransportDetail').hidden = !anyTr;
+  if($('#ncECHHint')) $('#ncECHHint').hidden = !($('#ncECH') && $('#ncECH').checked);
+}
+
+function fillBoundOutboundSelect(){
+  const el = $('#ncBoundOutbound');
+  if(!el) return;
+  const list = nodesState.outbound_options || [];
+  el.innerHTML = '<option value="">不绑定（走默认 / 现有分流）</option>' + list.map(o => {
+    const label = (o.type === 'exit' ? '' : (o.type === 'direct' ? '直连 · ' : '出站 · ')) + o.tag + (o.note ? '（' + o.note + '）' : '');
+    return '<option value="' + esc(o.tag) + '">' + esc(label) + '</option>';
+  }).join('');
+  el.value = '';
+}
+
+// 自签证书选中项 / 自签域名输入对应的指纹：已有证书直接展示指纹，
+// 新域名还没生成就提示创建时自动生成。
+function ncSelectedSelfCert(){
+  const val = ($('#ncDomain') && $('#ncDomain').value) || '';
+  if(val === 'self:shared') return nodesState.self_shared || null;
+  if(val.startsWith('self:')){
+    const dom = val.slice(5);
+    return (nodesState.self_certs || []).find(c => c && c.domain === dom) || null;
+  }
+  if(val === ''){
+    const dom = (($('#ncSelfDomain') && $('#ncSelfDomain').value) || '').trim();
+    if(!dom) return nodesState.self_shared || null;
+    return (nodesState.self_certs || []).find(c => c && c.domain === dom) || null;
+  }
+  return null;
+}
+function renderNcCertFp(){
+  const box = $('#ncCertFp');
+  if(!box) return;
+  if(ncCertKindShown !== 'self' || $('#ncTLSWrap') && $('#ncTLSWrap').hidden){ box.hidden = true; box.innerHTML = ''; return; }
+  const selVal = ($('#ncDomain') && $('#ncDomain').value) || '';
+  if(selVal !== '' && !selVal.startsWith('self:')){ box.hidden = true; box.innerHTML = ''; return; }
+  const cert = ncSelectedSelfCert();
+  if(cert && certFpFields(cert)){
+    box.innerHTML = certFpHtml(cert, '已选自签证书指纹') + '<div class="fphint" style="margin-top:6px">客户端验证：pinSHA256 / Clash fingerprint / sing-box certificate_public_key_sha256 都可直接复制。</div>';
+    box.hidden = false;
+    return;
+  }
+  box.innerHTML = certFpHintHtml('新域名尚未生成自签证书：创建时自动生成 10 年自签证书并写入链接指纹。');
+  box.hidden = false;
 }
 
 // v1.7.27：VLESS 流控只对 TCP + TLS / Reality 且没开 VLESS 加密时显示
@@ -2412,6 +2544,26 @@ function syncNcSelfDomain(){
     const inp = $('#ncSelfDomain');
     if(inp && !inp.value.trim()) inp.value = 'www.bing.com';
   }
+  renderNcCertFp();
+}
+
+// Reality 密钥对：重新生成一对；手填私钥后自动推算公钥。
+async function regenerateNcRealityKeypair(){
+  try{
+    const d = await api('/api/nodes/reality-keypair');
+    if(d.error) return toast(d.error, true);
+    if($('#ncRealityPriv')) $('#ncRealityPriv').value = d.private_key || '';
+    if($('#ncRealityPub')) $('#ncRealityPub').value = d.public_key || '';
+    toast('已生成新的 Reality 密钥对');
+  }catch(e){ toast('生成失败：' + String((e && e.message) || e), true); }
+}
+async function deriveNcRealityPub(){
+  const priv = ($('#ncRealityPriv') && $('#ncRealityPriv').value.trim()) || '';
+  if(!priv){ if($('#ncRealityPub')) $('#ncRealityPub').value = ''; return; }
+  try{
+    const d = await api('/api/nodes/reality-keypair?private_key=' + encodeURIComponent(priv));
+    if($('#ncRealityPub')) $('#ncRealityPub').value = d.error ? '' : (d.public_key || '');
+  }catch(e){ if($('#ncRealityPub')) $('#ncRealityPub').value = ''; }
 }
 
 // 偷自己勾上时 Reality 伪装域名 / 自定义域名两项隐藏且不提交（SNI 用自己域名）。
@@ -2430,7 +2582,14 @@ function fillCertSelect(sel, includeSelf){
   if(!el) return;
   const list = nodesState.cert_domains || [];
   let html = '';
-  if(includeSelf) html += '<option value="">自签证书（自动生成）</option>';
+  if(includeSelf){
+    html += '<option value="">自签证书（自动生成）</option>';
+    // v1.7.63：已有自签证书（共享 + 指定域名）也列出来，选中就能直接看指纹
+    if(nodesState.self_shared) html += '<option value="self:shared">自签证书（共享）</option>';
+    (nodesState.self_certs || []).forEach(c => {
+      if(c && c.domain) html += '<option value="self:' + esc(c.domain) + '">自签 · ' + esc(c.domain) + '</option>';
+    });
+  }
   html += list.length
     ? list.map(d => '<option>' + esc(d) + '</option>').join('')
     : '<option value="">（还没有域名证书，先去「Nginx与证书」申请）</option>';
@@ -2901,7 +3060,9 @@ function renderCerts(){
       + '<div class="sub">' + ((c.used_by || []).length
         ? '被 ' + esc(c.used_by.join('、')) + ' 使用'
         : '暂无入站/站点使用') + '</div>'
+      + (c.self_signed ? certFpHtml(c, '自签证书 SHA256 指纹') : '')
       + '<div class="acts"><button data-cact="renew"' + (c.renewable ? '' : ' disabled title="' + esc(c.renew_tip || '无法续期') + '"') + '>续期</button><button data-cact="path">复制路径</button>'
+      + (c.self_signed ? '<button data-cact="fp">复制指纹</button>' : '')
       + '<button class="danger" data-cact="del">删除</button></div></div>';
   }).join('') || '<div class="empty small">还没有证书。点「申请证书」用 Cloudflare DNS 申请，或申请 15 年 Origin CA。</div>';
 }
@@ -3171,6 +3332,13 @@ document.addEventListener('click', async e => {
     const card = btn.closest('[data-cert]');
     const c = (infraState.certs || []).find(x => x.domain === card.dataset.cert);
     if(c) copy(c.cert_path + '\n' + c.key_path);
+    return;
+  }
+  if(btn.dataset.cact === 'fp'){
+    const card = btn.closest('[data-cert]');
+    const c = (infraState.certs || []).find(x => x.domain === card.dataset.cert);
+    const f = certFpFields(c);
+    if(f && f.colon) copy(f.colon);
     return;
   }
   if(btn.dataset.cact === 'del'){
@@ -4371,17 +4539,65 @@ function initAdmin(){
   $('#ncSecurity').onchange = updateComboFields;
   $('#ncEnc').onchange = syncNcFlow;
   $('#ncDomain').onchange = syncNcSelfDomain;
+  $('#ncSelfDomain').onchange = syncNcSelfDomain;
+  $('#ncSelfDomain').oninput = syncNcSelfDomain;
+  $('#ncECH').onchange = syncNcDetails;
+  $('#ncRealityRegen').onclick = regenerateNcRealityKeypair;
+  $('#ncRealityPriv').onchange = deriveNcRealityPub;
   $('#ncHop').onchange = () => { $('#ncHopRange').hidden = !$('#ncHop').checked; };
   $('#ncCancel').onclick = () => closeModal('nodecreate');
   $('#ncGo').onclick = async () => {
+    const rawCertDomain = $('#ncDomain').value || '';
+    const certSelIsSelf = rawCertDomain.startsWith('self:');
+    const certDomain = certSelIsSelf ? '' : rawCertDomain;
+    let selfDomain = (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '');
+    if(certSelIsSelf) selfDomain = rawCertDomain === 'self:shared' ? '' : rawCertDomain.slice(5);
     const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
       security: $('#ncSecurity').value, port: Number($('#ncPort').value) || 0,
-      sni: ncSelfStealOn() ? '' : ($('#ncSNICustom').value.trim() || $('#ncSNI').value), domain: $('#ncDomain').value,
+      sni: ncSelfStealOn() ? '' : ($('#ncSNICustom').value.trim() || $('#ncSNI').value), domain: certDomain,
       handshake: $('#ncHandshake').value.trim(),
       // v1.5.19：VLESS 加密复选框（只在 VLESS 协议下显示）；自签证书域名
       // （只在选了自签证书时传，空着就用共享自签证书）。
       enc: $('#ncProto').value === 'vless' && !!($('#ncEnc') && $('#ncEnc').checked),
-      self_domain: (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '')};
+      self_domain: selfDomain};
+    // v1.7.63：自定义备注 / 监听地址 / 外部地址端口 / 传输与 TLS / Reality 细项 / 高级选项
+    body.remark = $('#ncRemark').value.trim();
+    body.listen = $('#ncListen').value.trim() || '::';
+    body.external_host = $('#ncExternalHost').value.trim();
+    body.external_port = Number($('#ncExternalPort').value) || 0;
+    if(!body.external_host && body.external_port) return toast('填了外部端口也要填外部地址', true);
+    {
+      const tr = $('#ncTransport').value;
+      const supPath = ['ws', 'http', 'httpupgrade', 'xhttp', 'xhttp-udp'].includes(tr);
+      if(supPath){ body.path = $('#ncPath').value.trim(); body.host = $('#ncHost').value.trim(); }
+      if(['xhttp', 'xhttp-udp'].includes(tr)) body.xhttp_mode = $('#ncXHTTPMode').value;
+      if(tr === 'grpc') body.service_name = $('#ncServiceName').value.trim();
+      if(!$('#ncTFOWrap').hidden && $('#ncTFO').checked) body.tcp_fast_open = true;
+    }
+    if(!$('#ncTLSOptions').hidden){
+      body.alpn = $('#ncALPN').value;
+      body.tls_min = $('#ncTLSMin').value;
+      body.tls_max = $('#ncTLSMax').value;
+      body.disable_sni = !!$('#ncDisableSNI').checked;
+      body.allow_insecure = !!$('#ncAllowInsecure').checked;
+      body.ech = !!$('#ncECH').checked;
+    }
+    if(!$('#ncRealityOptions').hidden){
+      body.reality_fp = $('#ncRealityFP').value || 'firefox';
+      body.reality_private_key = $('#ncRealityPriv').value.trim();
+      body.reality_short_ids = $('#ncRealityShortIDs').value.trim();
+      body.reality_max_time_diff = $('#ncRealityMaxDiff').value.trim();
+    }
+    body.sniff = !!$('#ncSniff').checked;
+    body.bound_outbound = $('#ncBoundOutbound').value || '';
+    {
+      const tgb = Number($('#ncTrafficGB').value) || 0;
+      if(tgb < 0) return toast('流量上限不能为负数', true);
+      if(tgb) body.traffic_gb = tgb;
+      const ed = Number($('#ncExpireDays').value) || 0;
+      if(!Number.isInteger(ed) || ed < 0) return toast('到期天数要填非负整数', true);
+      if(ed) body.expire_days = ed;
+    }
     if(ncSelfStealOn()){
       if(!$('#ncSSDomain').value) return toast('先选自己域名', true);
       if(ncSrvPicked().length > 1) return toast('偷自己一次只能建一台', true);
