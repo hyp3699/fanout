@@ -596,6 +596,8 @@ html:has(.modal.open:not(.underterm)),html:has(.modal.open:not(.underterm)) body
 #nodecreate .ncgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:10px;align-items:start;min-width:0}
 #nodecreate .ncgrid>.field,#nodecreate .ncgrid>div>.field,#nodecreate .ncgrid>div{margin-bottom:0;min-width:0}
 #nodecreate .nccheck{margin:2px 0 10px}
+#nodecreate .ncquick{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#nodecreate .ncquick button{min-height:30px;padding:3px 9px;font-size:11px;border-radius:7px;white-space:nowrap}
 #nodecreate .ncsub{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
 #nodecreate .ncsub:first-child,#nodecreate .ncsub.ncf{margin-top:0;padding-top:0;border-top:0}
 #nodecreate .chk{font-size:12px;line-height:1.5}

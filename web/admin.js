@@ -2360,11 +2360,7 @@ async function openNodeCreate(){
   if($('#ncExpireDays')) $('#ncExpireDays').value = '';
   if($('#ncDetailMore')) $('#ncDetailMore').open = false;
   if($('#ncDetailAdv')) $('#ncDetailAdv').open = false;
-  if($('#ncListenHints')){
-    let lh = '<option value="::"></option><option value="0.0.0.0"></option><option value="127.0.0.1"></option>';
-    if(nodesState.public_ip) lh += '<option value="' + esc(nodesState.public_ip) + '"></option>';
-    $('#ncListenHints').innerHTML = lh;
-  }
+  renderNcListenQuick();
   fillBoundOutboundSelect();
   $('#ncSelfSteal').checked = false; syncNcSelfSteal();
   fillCertSelect('#ncDomain');
@@ -2473,6 +2469,22 @@ function syncNcDetails(){
   if($('#ncECHHint')) $('#ncECHHint').hidden = !($('#ncECH') && $('#ncECH').checked);
 }
 
+// v1.7.64：监听地址快捷填充按钮（手机端 datalist 小箭头点不动，改成点一下直接填）。
+function renderNcListenQuick(){
+  const box = $('#ncListenQuick');
+  if(!box) return;
+  const vals = ['::', '0.0.0.0', '127.0.0.1'];
+  if(nodesState.public_ip && !vals.includes(nodesState.public_ip)) vals.push(nodesState.public_ip);
+  box.innerHTML = vals.map(v => '<button type="button" data-nclisten="' + esc(v) + '">' + esc(v) + '</button>').join('');
+  box.onclick = e => {
+    const t = e && e.target;
+    const b = t && t.closest ? t.closest('[data-nclisten]') : null;
+    if(!b) return;
+    const inp = $('#ncListen');
+    if(inp) inp.value = b.dataset.nclisten;
+  };
+}
+
 function fillBoundOutboundSelect(){
   const el = $('#ncBoundOutbound');
   if(!el) return;
@@ -2484,31 +2496,22 @@ function fillBoundOutboundSelect(){
   el.value = '';
 }
 
-// 自签证书选中项 / 自签域名输入对应的指纹：已有证书直接展示指纹，
-// 新域名还没生成就提示创建时自动生成。
+// 自签证书域名输入对应的指纹：填的域名已有自签证书就直接展示指纹，
+// 新域名还没生成就提示创建时自动生成；输入留空回退共享自签证书。
 function ncSelectedSelfCert(){
-  const val = ($('#ncDomain') && $('#ncDomain').value) || '';
-  if(val === 'self:shared') return nodesState.self_shared || null;
-  if(val.startsWith('self:')){
-    const dom = val.slice(5);
-    return (nodesState.self_certs || []).find(c => c && c.domain === dom) || null;
-  }
-  if(val === ''){
-    const dom = (($('#ncSelfDomain') && $('#ncSelfDomain').value) || '').trim();
-    if(!dom) return nodesState.self_shared || null;
-    return (nodesState.self_certs || []).find(c => c && c.domain === dom) || null;
-  }
-  return null;
+  if((($('#ncDomain') && $('#ncDomain').value) || '') !== '') return null;
+  const dom = (($('#ncSelfDomain') && $('#ncSelfDomain').value) || '').trim();
+  if(!dom) return nodesState.self_shared || null;
+  return (nodesState.self_certs || []).find(c => c && c.domain === dom) || null;
 }
 function renderNcCertFp(){
   const box = $('#ncCertFp');
   if(!box) return;
   if(ncCertKindShown !== 'self' || $('#ncTLSWrap') && $('#ncTLSWrap').hidden){ box.hidden = true; box.innerHTML = ''; return; }
-  const selVal = ($('#ncDomain') && $('#ncDomain').value) || '';
-  if(selVal !== '' && !selVal.startsWith('self:')){ box.hidden = true; box.innerHTML = ''; return; }
+  if((($('#ncDomain') && $('#ncDomain').value) || '') !== ''){ box.hidden = true; box.innerHTML = ''; return; }
   const cert = ncSelectedSelfCert();
   if(cert && certFpFields(cert)){
-    box.innerHTML = certFpHtml(cert, '已选自签证书指纹') + '<div class="fphint" style="margin-top:6px">客户端验证：pinSHA256 / Clash fingerprint / sing-box certificate_public_key_sha256 都可直接复制。</div>';
+    box.innerHTML = certFpHtml(cert, '自签证书指纹') + '<div class="fphint" style="margin-top:6px">客户端验证：pinSHA256 / Clash fingerprint / sing-box certificate_public_key_sha256 都可直接复制。</div>';
     box.hidden = false;
     return;
   }
@@ -2603,14 +2606,8 @@ function fillCertSelect(sel, includeSelf){
   if(!el) return;
   const list = nodesState.cert_domains || [];
   let html = '';
-  if(includeSelf){
-    html += '<option value="">自签证书（自动生成）</option>';
-    // v1.7.63：已有自签证书（共享 + 指定域名）也列出来，选中就能直接看指纹
-    if(nodesState.self_shared) html += '<option value="self:shared">自签证书（共享）</option>';
-    (nodesState.self_certs || []).forEach(c => {
-      if(c && c.domain) html += '<option value="self:' + esc(c.domain) + '">自签 · ' + esc(c.domain) + '</option>';
-    });
-  }
+  // v1.7.64：自签证书只留这一项，具体域名在下面的「自签证书域名」里填。
+  if(includeSelf) html += '<option value="">自签证书（自动生成）</option>';
   html += list.length
     ? list.map(d => '<option>' + esc(d) + '</option>').join('')
     : '<option value="">（还没有域名证书，先去「Nginx与证书」申请）</option>';
@@ -4568,11 +4565,8 @@ function initAdmin(){
   $('#ncHop').onchange = () => { $('#ncHopRange').hidden = !$('#ncHop').checked; };
   $('#ncCancel').onclick = () => closeModal('nodecreate');
   $('#ncGo').onclick = async () => {
-    const rawCertDomain = $('#ncDomain').value || '';
-    const certSelIsSelf = rawCertDomain.startsWith('self:');
-    const certDomain = certSelIsSelf ? '' : rawCertDomain;
-    let selfDomain = (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '');
-    if(certSelIsSelf) selfDomain = rawCertDomain === 'self:shared' ? '' : rawCertDomain.slice(5);
+    const certDomain = $('#ncDomain').value || '';
+    const selfDomain = (!$('#ncSelfDomainWrap').hidden ? $('#ncSelfDomain').value.trim() : '');
     const body = {protocol: $('#ncProto').value, transport: $('#ncTransport').value,
       security: $('#ncSecurity').value, port: Number($('#ncPort').value) || 0,
       sni: ncSelfStealOn() ? '' : ($('#ncSNICustom').value.trim() || $('#ncSNI').value), domain: certDomain,

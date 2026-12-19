@@ -568,16 +568,8 @@ const indexTemplate = `<!DOCTYPE html>
           <div id="ncSecuritySec"><label class="field"><span id="ncSecurityTitle">安全</span><span id="ncSecurityLabel" hidden></span><select id="ncSecurity"></select></label></div>
         </div>
         <div class="nccheck" id="ncEncWrap" hidden><label class="chk"><input type="checkbox" id="ncEnc"> 开启 VLESS 加密</label></div>
-        <label class="field nclast"><span>端口（留空自动挑一个空闲端口）</span><input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
-        <label class="field"><span>自定义备注（留空用默认备注，如 🇭🇰hysteria2）</span><input id="ncRemark" type="text" spellcheck="false" maxlength="64" placeholder="留空用默认"></label>
-        <div class="ncgrid">
-          <label class="field" id="ncListenWrap"><span>监听地址</span><input id="ncListen" type="text" list="ncListenHints" spellcheck="false" autocapitalize="off" placeholder="::" value="::"></label>
-          <label class="field"><span>外部代理端口（选填，中转/CDN）</span><input id="ncExternalPort" type="text" inputmode="numeric" placeholder="同监听端口"></label>
-        </div>
-        <datalist id="ncListenHints">
-          <option value="::"></option><option value="0.0.0.0"></option><option value="127.0.0.1"></option>
-        </datalist>
-        <label class="field nclast"><span>外部代理地址（选填，填了链接/订阅用它）</span><input id="ncExternalHost" type="text" spellcheck="false" autocapitalize="off" placeholder="留空用本机公网 IP"></label>
+        <label class="field"><span>端口（留空自动挑一个空闲端口）</span><input id="ncPort" type="text" inputmode="numeric" placeholder="自动"></label>
+        <label class="field nclast"><span>自定义备注（留空用默认备注，如 🇭🇰hysteria2）</span><input id="ncRemark" type="text" spellcheck="false" maxlength="64" placeholder="留空用默认"></label>
       </div>
 
       <div class="fgrp nccard" id="ncSNIWrap">
@@ -703,7 +695,16 @@ const indexTemplate = `<!DOCTYPE html>
       </details>
 
       <details class="fgrp nccard ncdetails" id="ncDetailAdv">
-        <summary class="ncsum">高级选项：出站 / 嗅探 / 限额 <span class="dim">可选</span></summary>
+        <summary class="ncsum">高级选项：网络 / 出站 / 限额 <span class="dim">可选</span></summary>
+        <div class="ncgrid">
+          <div class="field" id="ncListenWrap">
+            <span>监听地址</span>
+            <input id="ncListen" type="text" spellcheck="false" autocapitalize="off" placeholder="::" value="::">
+            <div class="ncquick" id="ncListenQuick"></div>
+          </div>
+          <label class="field"><span>外部代理端口（选填，中转/CDN）</span><input id="ncExternalPort" type="text" inputmode="numeric" placeholder="同监听端口"></label>
+        </div>
+        <label class="field" style="margin-top:10px"><span>外部代理地址（选填，填了链接/订阅用它）</span><input id="ncExternalHost" type="text" spellcheck="false" autocapitalize="off" placeholder="留空用本机公网 IP"></label>
         <label class="chk"><input type="checkbox" id="ncSniff"> 流量嗅探（按 sing-box 1.14 route action sniff 写入）</label>
         <label class="field"><span>绑定出站（整节点 inbound:[tag] → 出站）</span><select id="ncBoundOutbound"><option value="">不绑定</option></select></label>
         <div class="ncgrid" id="ncQuotaGrid">

@@ -4986,10 +4986,16 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
 // ---- v1.7.63：自签指纹展示 / 添加节点缺项 / 分组折叠卡片 ----
 {
   const webGoFp = fs.readFileSync('web.go', 'utf8');
-  for (const title of ['传输与安全细项', '高级选项：出站 / 嗅探 / 限额'])
+  for (const title of ['传输与安全细项', '高级选项：网络 / 出站 / 限额'])
     assert(webGoFp.includes(title), '添加入站有折叠分组卡片：' + title);
   assert(webGoFp.includes('<details class="fgrp nccard ncdetails" id="ncDetailMore">') &&
     webGoFp.includes('<details class="fgrp nccard ncdetails" id="ncDetailAdv">'), '细项与高级选项默认折叠（details）');
+  const advHtml = webGoFp.slice(webGoFp.indexOf('id="ncDetailAdv"'));
+  const advBlock = advHtml.slice(0, advHtml.indexOf('</details>'));
+  for (const id of ['ncListenWrap', 'ncListen', 'ncExternalPort', 'ncExternalHost', 'ncListenQuick'])
+    assert(advBlock.includes('id="' + id + '"'), '监听地址 / 外部代理端口 / 外部代理地址移进高级选项：' + id);
+  assert(!webGoFp.includes('ncListenHints') && !webGoFp.includes('<datalist'), '监听地址不再用 datalist');
+  assert(fs.readFileSync('web/admin.css', 'utf8').includes('#nodecreate .ncquick button'), '监听地址快捷按钮有样式');
   for (const id of ['ncRemark', 'ncListen', 'ncExternalHost', 'ncExternalPort', 'ncPath', 'ncHost',
     'ncXHTTPMode', 'ncServiceName', 'ncTFO', 'ncALPN', 'ncTLSMin', 'ncTLSMax', 'ncDisableSNI',
     'ncAllowInsecure', 'ncECH', 'ncRealityFP', 'ncRealityPriv', 'ncRealityPub', 'ncRealityRegen',
@@ -5047,25 +5053,34 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   assert(el('#ncBoundOutbound').innerHTML.includes('direct') && el('#ncBoundOutbound').innerHTML.includes('exit:jp.example.com'),
     '高级选项列出可绑定出站与代理出口');
   assert(el('#ncDetailMore').open === false && el('#ncDetailAdv').open === false, '细项与高级选项默认折叠');
+  assert(el('#ncListenQuick').innerHTML.includes('data-nclisten="::"') && el('#ncListenQuick').innerHTML.includes('data-nclisten="0.0.0.0"') && el('#ncListenQuick').innerHTML.includes('data-nclisten="127.0.0.1"') && el('#ncListenQuick').innerHTML.includes('data-nclisten="203.0.113.9"'),
+    '监听地址快捷按钮列出 :: / 0.0.0.0 / 127.0.0.1 / 本机公网 IP');
+  el('#ncListen').value = '';
+  el('#ncListenQuick').onclick({ target: { closest: () => ({ dataset: { nclisten: '127.0.0.1' } }) } });
+  assert(el('#ncListen').value === '127.0.0.1', '点监听地址快捷按钮直接填入输入框');
+  el('#ncListen').value = '::';
   el('#ncProto').value = 'tuic'; ctx.updateComboProto();
   el('#ncTransport').value = 'native'; ctx.updateComboTransport();
   el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
   assert(el('#ncTLSOptions').hidden === true, 'TUIC 原生 QUIC 不显示自定义 TLS 细项');
   assert(el('#ncDetailMore').hidden === true, 'TUIC 没有可展开的细项时整张折叠卡片藏起（不留空盒子）');
   assert(el('#ncQuotaGrid').hidden === false, 'TUIC 显示限额字段');
-  assert(el('#ncDomain').innerHTML.includes('self:shared') && el('#ncDomain').innerHTML.includes('self:self.example.com'),
-    '自签证书下拉列出共享与已有域名自签证书');
-  el('#ncDomain').value = 'self:shared'; ctx.syncNcSelfDomain();
-  assert(el('#ncCertFp').hidden === false && el('#ncCertFp').innerHTML.includes('11:22:33') && el('#ncCertFp').innerHTML.includes('复制 fingerprint'),
-    '选中共享自签证书直接展示指纹与复制按钮');
-  el('#ncDomain').value = 'self:self.example.com'; ctx.syncNcSelfDomain();
-  assert(el('#ncCertFp').innerHTML.includes('44:55:66') && el('#ncCertFp').innerHTML.includes('SPKI-DOM=='),
-    '选中已有域名自签证书展示对应指纹');
-  assert(el('#ncSelfDomainWrap').hidden === true, '选中已有自签证书时不显示新域名输入框');
-  el('#ncDomain').value = ''; el('#ncSelfDomain').value = 'brand-new.example.com'; ctx.syncNcSelfDomain();
+  const ncCertOpts = el('#ncDomain').innerHTML.match(/<option/g) || [];
+  assert(ncCertOpts.length === 2 && el('#ncDomain').innerHTML.includes('>自签证书（自动生成）</option>') && el('#ncDomain').innerHTML.includes('>node.example.com</option>'),
+    '自签类入站证书下拉只有自签证书（自动生成）一项自签选项 + 已有域名证书');
+  assert(!el('#ncDomain').innerHTML.includes('self:') && !el('#ncDomain').innerHTML.includes('自签证书（共享）') && !el('#ncDomain').innerHTML.includes('自签 · '),
+    '自签证书下拉不再列 self:shared / self:域名 项');
+  el('#ncDomain').value = ''; el('#ncSelfDomain').value = 'self.example.com'; ctx.syncNcSelfDomain();
+  assert(el('#ncSelfDomainWrap').hidden === false, '选自签证书（自动生成）时显示自签域名输入框');
+  assert(el('#ncCertFp').hidden === false && el('#ncCertFp').innerHTML.includes('44:55:66') && el('#ncCertFp').innerHTML.includes('SPKI-DOM==') && el('#ncCertFp').innerHTML.includes('复制 fingerprint'),
+    '填已有自签域名直接展示对应指纹与复制按钮');
+  el('#ncSelfDomain').value = 'brand-new.example.com'; ctx.syncNcSelfDomain();
   assert(el('#ncCertFp').innerHTML.includes('创建时自动生成 10 年自签证书并写入链接指纹'), '新自签域名提示创建时自动生成并写入指纹');
+  el('#ncSelfDomain').value = ''; ctx.renderNcCertFp();
+  assert(el('#ncCertFp').innerHTML.includes('11:22:33') && el('#ncCertFp').innerHTML.includes('复制 fingerprint'),
+    '自签域名留空时回退展示共享自签证书指纹');
   el('#ncDomain').value = 'node.example.com'; ctx.syncNcSelfDomain();
-  assert(el('#ncCertFp').hidden === true, '选了域名 CA 证书时不显示自签指纹');
+  assert(el('#ncCertFp').hidden === true && el('#ncSelfDomainWrap').hidden === true, '选了域名 CA 证书时不显示自签域名与指纹');
 
   // 传输 / TLS / Reality 细项动态显隐
   el('#ncProto').value = 'vless'; ctx.updateComboProto();
@@ -5168,21 +5183,21 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
     fpCreateBody.ech === true, 'TLS 细项 ALPN / 版本 / disable_sni / allow_insecure / ECH 进提交体');
   assert(fpCreateBody && fpCreateBody.path === undefined && fpCreateBody.reality_fp === undefined,
     'TCP TLS 不提交隐藏的传输/Reality 字段');
-  // 选中已有自签证书提交：self_domain 正确映射，不把 self:xxx 当域名
+  // 选自签证书（自动生成）+ 已有域名提交：self_domain 进提交体，domain 为空
   el('#ncProto').value = 'tuic'; ctx.updateComboProto();
   el('#ncTransport').value = 'native'; ctx.updateComboTransport();
   el('#ncSecurity').value = 'tls'; ctx.updateComboFields();
-  el('#ncDomain').value = 'self:self.example.com'; ctx.syncNcSelfDomain();
+  el('#ncDomain').value = ''; el('#ncSelfDomain').value = 'self.example.com'; ctx.syncNcSelfDomain();
   el('#ncSniff').checked = false; el('#ncBoundOutbound').value = ''; el('#ncTrafficGB').value = ''; el('#ncExpireDays').value = '';
   fpCreateBody = null;
   await el('#ncGo').onclick();
   assert(fpCreateBody && fpCreateBody.domain === '' && fpCreateBody.self_domain === 'self.example.com',
-    '选中已有域名自签证书提交为 self_domain');
-  el('#ncDomain').value = 'self:shared'; ctx.syncNcSelfDomain();
+    '选自签证书（自动生成）提交已有域名自签为 self_domain');
+  el('#ncDomain').value = 'node.example.com'; ctx.syncNcSelfDomain();
   fpCreateBody = null;
   await el('#ncGo').onclick();
-  assert(fpCreateBody && fpCreateBody.domain === '' && fpCreateBody.self_domain === '',
-    '选中共享自签证书提交为空 self_domain（复用共享证书）');
+  assert(fpCreateBody && fpCreateBody.domain === 'node.example.com' && fpCreateBody.self_domain === '',
+    '选域名证书提交 domain，不带 self_domain');
   // WireGuard：限额网格藏起、不提交限额与隐藏的监听地址
   el('#ncProto').value = 'wireguard'; ctx.updateComboProto();
   assert(el('#ncQuotaGrid').hidden === true && el('#ncListenWrap').hidden === true && el('#ncDetailMore').hidden === true,
