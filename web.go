@@ -365,9 +365,9 @@ const indexTemplate = `<!DOCTYPE html>
         <input id="rname" type="text" placeholder="比如：奈飞走日本"></label>
       <div class="f"><span class="lbl">用户（按入站里的用户名匹配，可多选）</span>
         <div class="inchk" id="rins"></div></div>
-      <div class="f" id="rwgwrap" hidden><span class="lbl">WireGuard 节点（整节点匹配，可多选）</span>
+      <div class="f" id="rwgwrap" hidden><span class="lbl">整节点匹配（入站，可多选）</span>
         <div class="inchk" id="rwg"></div>
-        <div class="hintline">WireGuard 没有用户名身份，只能整节点分流；与上面选的用户是「或」关系。</div></div>
+        <div class="hintline">整节点分流（如 WireGuard 没有用户名身份，或按整个入站匹配）；与上面选的用户是「或」关系。</div></div>
       <label class="f"><span>目标</span>
         <select id="rexit"></select></label>
       <label class="chk" style="margin-bottom:14px"><input type="checkbox" id="rall"> 全部流量都走这个目标</label>
@@ -708,7 +708,7 @@ const indexTemplate = `<!DOCTYPE html>
         <label class="chk"><input type="checkbox" id="ncSniff"> 流量嗅探（按 sing-box 1.14 route action sniff 写入）</label>
         <label class="field"><span>绑定出站（整节点 inbound:[tag] → 出站）</span><select id="ncBoundOutbound"><option value="">不绑定</option></select></label>
         <div class="ncgrid" id="ncQuotaGrid">
-          <label class="field"><span>主用户流量上限（GB，留空不限）</span><input id="ncTrafficGB" type="text" inputmode="decimal" placeholder="不限"></label>
+          <label class="field" id="ncTrafficWrap"><span>主用户流量上限（GB，留空不限）</span><input id="ncTrafficGB" type="text" inputmode="decimal" placeholder="不限"></label>
           <label class="field"><span>主用户到期天数（留空不限期）</span><input id="ncExpireDays" type="text" inputmode="numeric" placeholder="不限期"></label>
         </div>
         <div class="hintline">限额与到期写入现有用户管理机制（/api/users/traffic、/api/users/limit）；绑定出站会生成一条可在分流页看到和修改的规则，删节点时自动清理。</div>

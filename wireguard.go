@@ -417,7 +417,7 @@ PublicKey = %s
 Endpoint = %s:%d
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = %d
-`, peer.PrivateKey, peer.Address, mtu, serverPub, host, port, wgKeepalive)
+`, peer.PrivateKey, peer.Address, mtu, serverPub, bracketIPv6(host), port, wgKeepalive)
 }
 
 // wgEndpointOutbound 拼 JSON 订阅里的 wireguard endpoint 出站（客户端形态：
@@ -494,14 +494,18 @@ func wgPeersPublic(n *node) []wgPeerPublic {
 	if mtu == 0 {
 		mtu = wgDefaultMTU
 	}
+	port := n.Port
+	if n.ExternalPort > 0 {
+		port = n.ExternalPort
+	}
 	remark := nodeLinkRemark(n)
 	out := []wgPeerPublic{}
 	for _, p := range wgPeersOf(n.Tag) {
 		out = append(out, wgPeerPublic{
 			Name:    p.Name,
 			Address: p.Address + "/32",
-			Link:    wgLink(host, n.Port, mtu, p, n.WGServerPub, remark),
-			Conf:    wgConf(host, n.Port, mtu, p, n.WGServerPub),
+			Link:    wgLink(host, port, mtu, p, n.WGServerPub, remark),
+			Conf:    wgConf(host, port, mtu, p, n.WGServerPub),
 		})
 	}
 	return out

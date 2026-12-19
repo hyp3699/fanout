@@ -965,13 +965,16 @@ function nodeSheetHTML(n, config){
   // WireGuard 没有 auth_user：限速/流量统计/到量停用都不生效，
   // 入口禁用并说明，不假装能限（与 SS 单用户同款处理再进一步明示）。
   const isWG = n.kind === 'wireguard';
+  const singleLimitTitle = ' title="Snell / Shadowsocks 单用户：限速/流量不支持，到期时间可用（到期替换凭据，续期或取消到期后恢复）"';
+  const singleKind = ssSingle || n.kind === 'snell';
   const users = (n.users || []).map((u, i) => {
     const cred = u.uuid || u.username || u.password || '';
-    const lim = (u.name && !ssSingle && !isWG) ? userLimitText(u.name) : '';
+    const canOpenLimit = !!(u.name && !isWG);
+    const lim = canOpenLimit ? userLimitText(u.name) : '';
     return '<div class="drow"><span class="grow"><b>' + esc(u.name || ('用户' + (i + 1))) + '</b>'
       + '<div class="dim mono">' + esc(cred) + '</div>'
       + (lim ? '<div class="ulim">' + esc(lim) + '</div>' : '') + '</span>'
-      + ((u.name && !ssSingle && !isWG) ? '<button data-ulimit="' + esc(u.name) + '">限速/流量</button>' : '')
+      + (canOpenLimit ? '<button data-ulimit="' + esc(u.name) + '"' + (singleKind ? singleLimitTitle : '') + '>' + (singleKind ? '到期/限额' : '限速/流量') + '</button>' : '')
       + (isWG ? '<button disabled title="WireGuard 没有用户名身份（auth_user），限速与流量限制对它不生效">限速/流量不支持</button>' : '')
       + ((!isWG || u.name) ? '<button data-uuid-rotate="' + esc(u.name) + '">' + (isWG ? '换密钥' : '换 UUID') + '</button>' : '')
       + '</div>';
@@ -2450,6 +2453,12 @@ function syncNcDetails(){
   if($('#ncRealityOptions')) $('#ncRealityOptions').hidden = !(sec === 'reality' && !!c.needs_sni);
   // WireGuard 没有用户名身份，限额与到期对它无效
   if($('#ncQuotaGrid')) $('#ncQuotaGrid').hidden = proto === 'wireguard';
+  // Snell / Shadowsocks 单用户方法没有 users[]，按流量上限无法统计，只留到期天数
+  const ncSingleQuota = proto === 'snell' || (proto === 'shadowsocks' && ['none', '2022-blake3-chacha20-poly1305'].includes(sec));
+  if($('#ncTrafficWrap')) {
+    $('#ncTrafficWrap').hidden = ncSingleQuota;
+    if(ncSingleQuota && $('#ncTrafficGB')) $('#ncTrafficGB').value = '';
+  }
   const anyTr = !$('#ncPathWrap').hidden || !$('#ncHostWrap').hidden || !$('#ncXHTTPModeWrap').hidden ||
     !$('#ncServiceNameWrap').hidden || !$('#ncTFOWrap').hidden;
   if($('#ncTransportDetail')) $('#ncTransportDetail').hidden = !anyTr;
@@ -4606,7 +4615,8 @@ function initAdmin(){
     body.sniff = !!$('#ncSniff').checked;
     body.bound_outbound = $('#ncBoundOutbound').value || '';
     if(!$('#ncQuotaGrid').hidden){
-      const tgb = Number($('#ncTrafficGB').value) || 0;
+      const tw = $('#ncTrafficWrap');
+      const tgb = (tw && tw.hidden) ? 0 : (Number($('#ncTrafficGB').value) || 0);
       if(tgb < 0) return toast('流量上限不能为负数', true);
       if(tgb) body.traffic_gb = tgb;
       const ed = Number($('#ncExpireDays').value) || 0;

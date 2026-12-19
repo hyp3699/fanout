@@ -107,7 +107,7 @@ func inboundUserNames(ib map[string]any) []string {
 		if name == "" {
 			name = str(m["username"])
 		}
-		if name == "" || seen[name] || name == placeholderUser {
+		if name == "" || seen[name] || isPlaceholderUserName(name) {
 			continue
 		}
 		seen[name] = true

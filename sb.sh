@@ -2250,6 +2250,10 @@ service_candidates_for() {
 discover_services() {
     svcs=""
     add_svc() {
+        # 排除 docker.service：80 端口被容器占用时停掉 docker 会连带停掉整机所有容器
+        case "$1" in
+            docker|docker.service|docker.socket) return ;;
+        esac
         case " $svcs " in
             *" $1 "*) ;;
             *) svcs="${svcs:+$svcs }$1" ;;
@@ -2600,6 +2604,7 @@ main_restore() {
 main_restore
 FANOUT_RESTORE_80_EOF
     chmod +x "$restore_80"
+    trap 'trap - INT TERM; "$restore_80" >/dev/null 2>&1; exit 130' INT TERM
     local -a ip_sources=()
     local local_ipv4
     local local_ipv6
@@ -2627,6 +2632,7 @@ FANOUT_RESTORE_80_EOF
     done
     if [[ ${#ip_sources[@]} -eq 0 ]]; then
         red "没有检测到任何 IP！"
+        trap - INT TERM
         return 1
     fi
     echo
@@ -2647,10 +2653,12 @@ FANOUT_RESTORE_80_EOF
     reading "请选择要申请证书的 IP [1-${#ip_sources[@]}]: " ip_choice
     if ! [[ "$ip_choice" =~ ^[0-9]+$ ]]; then
         red "无效选择！"
+        trap - INT TERM
         return 1
     fi
     if (( ip_choice < 1 || ip_choice > ${#ip_sources[@]} )); then
         red "无效选择！"
+        trap - INT TERM
         return 1
     fi
     item="${ip_sources[$((ip_choice - 1))]}"
@@ -2677,6 +2685,7 @@ FANOUT_RESTORE_80_EOF
         # 即使失败，也尝试恢复原 80 端口服务并撤回临时防火墙规则
         "$restore_80" >/dev/null 2>&1
         red "${source}: ${ip} 证书申请失败！"
+        trap - INT TERM
         return 1
     fi
     "$restore_80" >/dev/null 2>&1
@@ -2690,10 +2699,12 @@ FANOUT_RESTORE_80_EOF
         --post-hook "$restore_80"
     then
         red "${source}: ${ip} 证书安装失败！"
+        trap - INT TERM
         return 1
     fi
     if [[ ! -f "${save_path}/fullchain.pem" || ! -f "${save_path}/privkey.pem" ]]; then
         red "${source}: ${ip} 证书文件生成失败！"
+        trap - INT TERM
         return 1
     fi
     chmod 600 "${save_path}/privkey.pem"
@@ -2706,6 +2717,7 @@ FANOUT_RESTORE_80_EOF
     green "证书: ${cert_file}"
     green "私钥: ${key_file}"
     "$acme_cmd" --upgrade --auto-upgrade >/dev/null 2>&1
+    trap - INT TERM
     return 0
 }
 # 80 端口申请模式
@@ -2814,6 +2826,10 @@ service_candidates_for() {
 discover_services() {
     svcs=""
     add_svc() {
+        # 排除 docker.service：80 端口被容器占用时停掉 docker 会连带停掉整机所有容器
+        case "$1" in
+            docker|docker.service|docker.socket) return ;;
+        esac
         case " $svcs " in
             *" $1 "*) ;;
             *) svcs="${svcs:+$svcs }$1" ;;
@@ -3164,6 +3180,7 @@ main_restore() {
 main_restore
 FANOUT_RESTORE_80_EOF
     chmod +x "$restore_80"
+    trap 'trap - INT TERM; "$restore_80" >/dev/null 2>&1; exit 130' INT TERM
     local acme_cmd="$HOME/.acme.sh/acme.sh"
     if [[ ! -f "$acme_cmd" ]]; then
         skyblue "正在安装 acme.sh..."
@@ -3188,6 +3205,7 @@ FANOUT_RESTORE_80_EOF
     fi
     if [[ ! -f "$acme_cmd" ]]; then
         red "错误：acme.sh 安装失败！"
+        trap - INT TERM
         return 1
     fi
     "$acme_cmd" \
@@ -3208,6 +3226,7 @@ FANOUT_RESTORE_80_EOF
         # 即使失败，也尝试恢复服务并撤回临时防火墙规则
         "$restore_80" >/dev/null 2>&1
         red "申请失败，请检查 80 端口或域名解析状态！"
+        trap - INT TERM
         return 1
     fi
     "$restore_80" >/dev/null 2>&1
@@ -3220,11 +3239,13 @@ FANOUT_RESTORE_80_EOF
         --post-hook "$restore_80"
     then
         red "证书安装失败！"
+        trap - INT TERM
         return 1
     fi
     if [[ ! -f "${save_path}/fullchain.pem" ||
           ! -f "${save_path}/privkey.pem" ]]; then
         red "证书文件生成失败！"
+        trap - INT TERM
         return 1
     fi
     chmod 600 "${save_path}/privkey.pem"
@@ -3238,6 +3259,7 @@ FANOUT_RESTORE_80_EOF
     "$acme_cmd" \
         --upgrade \
         --auto-upgrade >/dev/null 2>&1
+    trap - INT TERM
     return 0
 }
 #证书申请

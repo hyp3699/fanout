@@ -38,11 +38,14 @@ package main
 // 单用户方法（无 users 数组）不生效，设置入口禁用并报错，不存假限制。
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,10 +64,26 @@ type userLimitEntry struct {
 }
 
 // savedInboundUser 是从某个入站文件摘掉的一条用户凭据。
+// 单用户协议（Snell 顶层 psk / Shadowsocks 单用户方法顶层 password）
+// 没有 users[]，另存顶层凭据；naive / shadowtls 等最后一个用户摘掉后
+// users[] 为空会过不了 check 或变成无认证开放代理，此时临时补一个随机
+// 占位用户，原样记在 Placeholder，恢复时按它删掉。
 type savedInboundUser struct {
 	File         string         `json:"file"`
 	InboundIndex int            `json:"inbound_index"`
-	User         map[string]any `json:"user"`
+	User         map[string]any `json:"user,omitempty"`
+	// SingleKind 非空表示这是单用户入站：snell / shadowsocks。
+	SingleKind  string `json:"single_kind,omitempty"`
+	Psk         string `json:"psk,omitempty"`
+	Method      string `json:"method,omitempty"`
+	Password    string `json:"password,omitempty"`
+	HadPassword bool   `json:"had_password,omitempty"`
+	HadMethod   bool   `json:"had_method,omitempty"`
+	// Placeholder 是到期时临时插入的随机占位用户（原凭据无法连入）。
+	Placeholder map[string]any `json:"placeholder,omitempty"`
+	// TopPassword 是 ShadowTLS v2 顶层登录口令被轮换前的原值。
+	TopPassword string `json:"top_password,omitempty"`
+	TopChanged  bool   `json:"top_changed,omitempty"`
 }
 
 type userLimitStore struct {
@@ -285,7 +304,8 @@ func purgeNodeIPLimit(file string) {
 // ---- 到期停用 / 恢复 ----
 
 // confFilesWithUser 扫配置目录，返回含该用户的入站文件（与删用户同一口径：
-// 跳过面板托管文件与 cloudflared）。
+// 跳过面板托管文件与 cloudflared）。单用户协议（Snell / Shadowsocks 单用户方法）
+// 没有 users[]，按合成用户名也算命中。
 func confFilesWithUser(name string) []string {
 	lp := panelPaths()
 	entries, err := os.ReadDir(lp.ConfDir)
@@ -302,103 +322,398 @@ func confFilesWithUser(name string) []string {
 		if err != nil {
 			continue
 		}
+		hit := false
 		for _, ib := range inboundsOf(doc) {
-			found := false
+			if kind, synth, ok := singleUserSyntheticName(fname, ib); ok && kind != "" && synth == name {
+				hit = true
+				break
+			}
 			for _, u := range inboundUserMaps(ib) {
 				if userDisplayName(u) == name {
-					found = true
+					hit = true
 					break
 				}
 			}
-			if found {
-				out = append(out, fname)
+			if hit {
 				break
 			}
+		}
+		if hit {
+			out = append(out, fname)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
+// singleUserSyntheticName 返回单用户入站（Snell / Shadowsocks 单用户方法）的
+// 合成用户名（与 describeNode 同口径）。不是单用户入站返回 ok=false。
+func singleUserSyntheticName(fname string, ib map[string]any) (kind, name string, ok bool) {
+	if ib == nil {
+		return "", "", false
+	}
+	_, number, ok := splitNodeFile(fname)
+	if !ok {
+		return "", "", false
+	}
+	switch str(ib["type"]) {
+	case "snell":
+		return "snell", fmt.Sprintf("%s%d", nodeKindInfos["snell"].UserBase, number), true
+	case "shadowsocks":
+		if ssSingleUserMethod(str(ib["method"])) {
+			return "shadowsocks", fmt.Sprintf("%s%d", nodeKindInfos["shadowsocks"].UserBase, number), true
+		}
+	}
+	return "", "", false
+}
+
+// singleUserLimitBlockReason 判断用户名是不是某个 Snell / Shadowsocks 单用户
+// 方法节点的合成主用户（没有 users[]，也没有 auth_user，无法按用户统计流量/限速）。
+// 空表示不是。
+func singleUserLimitBlockReason(name string) string {
+	if name == "" {
+		return ""
+	}
+	for _, a := range scanAdopted(panelPaths().ConfDir) {
+		kind, synth, ok := singleUserSyntheticName(a.File, a.Raw)
+		if !ok || synth != name {
+			continue
+		}
+		if kind == "snell" {
+			return "Snell 只有一个共享密钥（没有用户数组），无法按用户统计流量、限速或做 IP 限制"
+		}
+		return "该 Shadowsocks 方法是单用户（没有用户数组），无法按用户统计流量、限速或做 IP 限制"
+	}
+	return ""
+}
+
+// randomPlaceholderName 生成随机且不可猜测的临时占位用户名（tttttt- 前缀
+// 会被 isPlaceholderUser 识别并从界面/用户列表隐藏）。
+func randomPlaceholderName() string {
+	return placeholderUser + "-" + randomHex(6)
+}
+
+// newExpiryPlaceholder 按被摘除用户的字段形状生成随机占位用户：
+// 用户名/名字随机、uuid 随机、password 随机（Shadowsocks 按方法生成合法密钥），
+// 其余字段原样保留。确保原凭据无法连入且 sing-box check 通过。
+func newExpiryPlaceholder(ib map[string]any, old map[string]any) map[string]any {
+	proto := str(ib["type"])
+	ph := map[string]any{}
+	for k, v := range old {
+		switch k {
+		case "name", "username":
+			ph[k] = randomPlaceholderName()
+		case "uuid":
+			ph[k] = newUUID()
+		case "password":
+			if proto == "shadowsocks" {
+				ph[k] = ssPasswordForMethod(str(ib["method"]))
+			} else {
+				ph[k] = randomAPIKey(24)
+			}
+		default:
+			ph[k] = v
+		}
+	}
+	switch proto {
+	case "naive", "http", "mixed", "socks":
+		delete(ph, "name")
+		if str(ph["username"]) == "" {
+			ph["username"] = randomPlaceholderName()
+		}
+		if str(ph["password"]) == "" {
+			ph["password"] = randomAPIKey(24)
+		}
+	case "shadowsocks":
+		if str(ph["name"]) == "" {
+			ph["name"] = randomPlaceholderName()
+		}
+		if str(ph["password"]) == "" {
+			ph["password"] = ssPasswordForMethod(str(ib["method"]))
+		}
+	case "shadowtls":
+		if str(ph["name"]) == "" {
+			ph["name"] = randomPlaceholderName()
+		}
+		if str(ph["password"]) == "" {
+			ph["password"] = randomAPIKey(24)
+		}
+	default:
+		if str(ph["name"]) == "" {
+			ph["name"] = randomPlaceholderName()
+		}
+		if str(ph["uuid"]) == "" && str(ph["password"]) == "" {
+			ph["password"] = randomAPIKey(24)
+		}
+	}
+	return ph
+}
+
+// randomSnellPSK 生成合法 Snell psk（32 字节随机，base64url，长度 43 在 12-255 内）。
+func randomSnellPSK() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func appendUniqueTag(tags []string, tag string) []string {
+	if tag == "" {
+		return tags
+	}
+	for _, t := range tags {
+		if t == tag {
+			return tags
+		}
+	}
+	return append(tags, tag)
+}
+
+func appendUniqueTags(dst []string, src ...string) []string {
+	for _, t := range src {
+		dst = appendUniqueTag(dst, t)
+	}
+	return dst
+}
+
+func samePlaceholderUser(a, b map[string]any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if an, bn := str(a["name"]), str(b["name"]); an != "" && bn != "" {
+		return an == bn
+	}
+	au, bu := str(a["username"]), str(b["username"])
+	return au != "" && au == bu
+}
+
 // disableExpiredUser 把用户从各入站摘掉，凭据并入 entry.Saved。
+// 单用户协议（Snell 顶层 psk / Shadowsocks 单用户方法顶层 password）备份并
+// 替换为随机不可猜测密钥；naive / shadowtls 等最后一个用户摘掉后 users 将
+// 为空时补随机占位用户（原凭据无法连入且 check 通过）。
 // persist 在收集完备份、改配置之前调用，确保备份先落盘。
-// 返回是否改了配置。
-func disableExpiredUser(name string, e *userLimitEntry, persist func() error) (bool, error) {
-	files := confFilesWithUser(name)
+// 返回是否改了配置，以及本次改动涉及的入站 tag（供 Clash API 立刻断开连接）。
+func disableExpiredUser(name string, e *userLimitEntry, persist func() error) (bool, []string, error) {
+	lp := panelPaths()
 	e.DisabledByExpire = true
-	if len(files) == 0 {
-		// 已不在普通入站（可能流量到量先停了）：不动别人的备份；
-		// 但 WireGuard peer 还要摘，否则过期用户走 WG 还能连。
-		return setWGUserDisabled(name, true)
+	entries, err := os.ReadDir(lp.ConfDir)
+	if err != nil {
+		wgChanged, werr := setWGUserDisabled(name, true)
+		var tags []string
+		if wgChanged {
+			tags = appendUniqueTags(tags, wgUserTags(name)...)
+		}
+		return wgChanged, tags, werr
 	}
-	if !e.WasSubscriber {
-		e.WasSubscriber = pathExists(filepath.Join(panelPaths().URLDir, name, name+"-uuid"))
-	}
-	// 先把要摘的凭据收进备份并落盘，再逐文件摘除：中途失败下一轮对账
-	// 还能接着摘，恢复时备份也齐全。
 	type pending struct {
 		file string
 		doc  map[string]any
 	}
+	findSaved := func(fname string, idx int, kind string) *savedInboundUser {
+		for i := range e.Saved {
+			s := &e.Saved[i]
+			if s.File != fname || s.InboundIndex != idx {
+				continue
+			}
+			if kind == "user" && s.SingleKind == "" && s.User != nil && userDisplayName(s.User) == name {
+				return s
+			}
+			if kind != "user" && s.SingleKind == kind {
+				return s
+			}
+		}
+		return nil
+	}
 	var pend []pending
-	for _, fname := range files {
+	var kickTags []string
+	for _, ent := range entries {
+		fname := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(fname, ".json") || isManagedFile(fname) || fname == "cloudflared.json" {
+			continue
+		}
 		doc, err := readNodeDoc(fname)
 		if err != nil {
 			continue
 		}
+		ibs := inboundsOf(doc)
 		changed := false
-		for idx, ib := range inboundsOf(doc) {
+		for idx, ib := range ibs {
+			proto := str(ib["type"])
+			// Snell：顶层共享 psk，没有 users[]
+			if proto == "snell" {
+				kind, synth, ok := singleUserSyntheticName(fname, ib)
+				if ok && kind == "snell" && synth == name {
+					old := str(ib["psk"])
+					if old == "" {
+						continue
+					}
+					ex := findSaved(fname, idx, "snell")
+					if ex == nil {
+						if !e.WasSubscriber {
+							e.WasSubscriber = pathExists(filepath.Join(lp.URLDir, name, name+"-uuid"))
+						}
+						e.Saved = append(e.Saved, savedInboundUser{File: fname, InboundIndex: idx, SingleKind: "snell", Psk: old})
+						ib["psk"] = randomSnellPSK()
+						changed = true
+						kickTags = appendUniqueTag(kickTags, str(ib["tag"]))
+					} else if old == ex.Psk {
+						// 上次保存失败/未生效：补写临时密钥
+						newPsk := randomSnellPSK()
+						for newPsk == ex.Psk {
+							newPsk = randomSnellPSK()
+						}
+						ib["psk"] = newPsk
+						changed = true
+						kickTags = appendUniqueTag(kickTags, str(ib["tag"]))
+					}
+					continue
+				}
+			}
+			// Shadowsocks 单用户方法：只有顶层 method + password
+			if proto == "shadowsocks" && ssSingleUserMethod(str(ib["method"])) {
+				kind, synth, ok := singleUserSyntheticName(fname, ib)
+				if ok && kind == "shadowsocks" && synth == name {
+					ex := findSaved(fname, idx, "shadowsocks")
+					if ex == nil {
+						if !e.WasSubscriber {
+							e.WasSubscriber = pathExists(filepath.Join(lp.URLDir, name, name+"-uuid"))
+						}
+						origPw, hadPw := ib["password"]
+						e.Saved = append(e.Saved, savedInboundUser{
+							File: fname, InboundIndex: idx, SingleKind: "shadowsocks",
+							Method: str(ib["method"]), HadMethod: true,
+							Password: str(origPw), HadPassword: hadPw,
+						})
+						ex = &e.Saved[len(e.Saved)-1]
+					}
+					curMethod := str(ib["method"])
+					curPw := str(ib["password"])
+					if curMethod == ex.Method && (!ex.HadPassword || curPw == ex.Password) {
+						if ex.Method == "none" {
+							// none 没有口令认证，换成另一种单用户方法 2022-blake3-chacha20-poly1305
+							// + 合法随机密钥等效停用（仍保持单用户形态，合成用户名不丢）
+							ib["method"] = "2022-blake3-chacha20-poly1305"
+							ib["password"] = ssPasswordForMethod("2022-blake3-chacha20-poly1305")
+						} else {
+							ib["password"] = ssPasswordForMethod(ex.Method)
+						}
+						changed = true
+						kickTags = appendUniqueTag(kickTags, str(ib["tag"]))
+					}
+					continue
+				}
+			}
+			// 普通 users[] 路径（含 naive / shadowtls 及 shadowtls 内层 SS）
 			users, _ := ib["users"].([]any)
-			if users == nil {
+			if len(users) == 0 {
 				continue
 			}
 			var kept []any
+			var removed []map[string]any
 			for _, u := range users {
 				o := obj(u)
-				if o != nil && userDisplayName(o) == name {
-					changed = true
-					dup := false
-					for _, s := range e.Saved {
-						if s.File == fname && s.InboundIndex == idx {
-							dup = true
-							break
-						}
-					}
-					if !dup {
-						e.Saved = append(e.Saved, savedInboundUser{File: fname, InboundIndex: idx, User: o})
-					}
+				if o != nil && !isPlaceholderUser(o) && userDisplayName(o) == name {
+					removed = append(removed, o)
 					continue
 				}
 				kept = append(kept, u)
 			}
-			if changed {
-				if kept == nil {
-					kept = []any{}
-				}
-				ib["users"] = kept
+			if len(removed) == 0 {
+				continue
 			}
+			if !e.WasSubscriber {
+				e.WasSubscriber = pathExists(filepath.Join(lp.URLDir, name, name+"-uuid"))
+			}
+			ex := findSaved(fname, idx, "user")
+			if ex == nil {
+				e.Saved = append(e.Saved, savedInboundUser{File: fname, InboundIndex: idx, User: removed[0]})
+				ex = &e.Saved[len(e.Saved)-1]
+			}
+			oldUser := removed[0]
+			// ShadowTLS v2 认证用顶层 password（v3 用 users[]）：原顶层口令
+			// 等于被摘用户口令、或 users 将为空时，临时轮换顶层口令。
+			if proto == "shadowtls" {
+				oldTop := str(ib["password"])
+				oldPw := str(oldUser["password"])
+				if ex.TopChanged {
+					if oldTop == ex.TopPassword {
+						newTop := randomAPIKey(24)
+						for newTop == ex.TopPassword {
+							newTop = randomAPIKey(24)
+						}
+						ib["password"] = newTop
+						changed = true
+					}
+				} else if oldTop != "" && (oldTop == oldPw || len(kept) == 0) {
+					ex.TopPassword = oldTop
+					ex.TopChanged = true
+					newTop := randomAPIKey(24)
+					for newTop == oldTop {
+						newTop = randomAPIKey(24)
+					}
+					ib["password"] = newTop
+					changed = true
+				}
+			}
+			// Shadowsocks 多用户（如 ShadowTLS 内层 aes-256-gcm）：users[] 为空时
+			// sing-box 会回落到顶层 password 单用户认证，这里补占位用户的同时把
+			// 顶层 password 也临时轮换掉（2022 多用户顶层是服务端密钥，不动）。
+			if proto == "shadowsocks" && ss2022KeyLen(str(ib["method"])) == 0 {
+				oldTop := str(ib["password"])
+				oldPw := str(oldUser["password"])
+				if ex.TopChanged {
+					if oldTop == ex.TopPassword {
+						newTop := randomAPIKey(24)
+						for newTop == ex.TopPassword {
+							newTop = randomAPIKey(24)
+						}
+						ib["password"] = newTop
+						changed = true
+					}
+				} else if oldTop != "" && (oldTop == oldPw || len(kept) == 0) {
+					ex.TopPassword = oldTop
+					ex.TopChanged = true
+					newTop := randomAPIKey(24)
+					for newTop == oldTop {
+						newTop = randomAPIKey(24)
+					}
+					ib["password"] = newTop
+					changed = true
+				}
+			}
+			if len(kept) == 0 {
+				// 最后一个真实用户被摘掉：补随机占位用户，避免 users: [] 过不了
+				// check（naive / shadowtls v3）或变成无认证开放代理（http/mixed/
+				// socks）或回落到旧顶层 password（shadowsocks）。
+				ph := newExpiryPlaceholder(ib, oldUser)
+				ex.Placeholder = ph
+				kept = []any{ph}
+			}
+			ib["users"] = kept
+			changed = true
+			kickTags = appendUniqueTag(kickTags, str(ib["tag"]))
 		}
 		if changed {
 			pend = append(pend, pending{file: fname, doc: doc})
 		}
 	}
-	if len(pend) == 0 {
-		return false, nil
-	}
-	if persist != nil {
+	if len(pend) > 0 && persist != nil {
 		if err := persist(); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	for _, p := range pend {
 		if err := saveNodeDoc(p.file, p.doc); err != nil {
-			return true, fmt.Errorf("%s 摘除到期用户 %s 失败: %w", p.file, name, err)
+			return true, kickTags, fmt.Errorf("%s 摘除到期用户 %s 失败: %w", p.file, name, err)
 		}
 	}
-	if _, err := setWGUserDisabled(name, true); err != nil {
-		return true, err
+	wgChanged, werr := setWGUserDisabled(name, true)
+	if wgChanged {
+		kickTags = appendUniqueTags(kickTags, wgUserTags(name)...)
 	}
-	return true, nil
+	if werr != nil {
+		return len(pend) > 0 || wgChanged, kickTags, werr
+	}
+	return len(pend) > 0 || wgChanged, kickTags, nil
 }
 
 // restoreExpiredUser 按备份把凭据放回各入站。返回是否改了配置。
@@ -432,19 +747,65 @@ func restoreExpiredUser(name string, e *userLimitEntry) (bool, error) {
 				continue
 			}
 			ib := ibs[s.InboundIndex]
-			users, _ := ib["users"].([]any)
-			present := false
-			for _, u := range users {
-				if o := obj(u); o != nil && userDisplayName(o) == name {
-					present = true
-					break
+			switch s.SingleKind {
+			case "snell":
+				if s.Psk != "" && str(ib["psk"]) != s.Psk {
+					ib["psk"] = s.Psk
+					fileChanged = true
+				}
+			case "shadowsocks":
+				if s.HadMethod && str(ib["method"]) != s.Method {
+					ib["method"] = s.Method
+					fileChanged = true
+				}
+				if s.HadPassword {
+					if _, ok := ib["password"]; !ok || str(ib["password"]) != s.Password {
+						ib["password"] = s.Password
+						fileChanged = true
+					}
+				} else if _, ok := ib["password"]; ok {
+					delete(ib, "password")
+					fileChanged = true
+				}
+			default:
+				users, _ := ib["users"].([]any)
+				if s.Placeholder != nil {
+					var kept []any
+					phRemoved := false
+					for _, u := range users {
+						if o := obj(u); o != nil && samePlaceholderUser(o, s.Placeholder) {
+							phRemoved = true
+							continue
+						}
+						kept = append(kept, u)
+					}
+					if phRemoved {
+						if kept == nil {
+							kept = []any{}
+						}
+						users = kept
+						fileChanged = true
+					}
+				}
+				present := false
+				for _, u := range users {
+					if o := obj(u); o != nil && !isPlaceholderUser(o) && userDisplayName(o) == name {
+						present = true
+						break
+					}
+				}
+				if !present && s.User != nil {
+					users = append(users, s.User)
+					ib["users"] = users
+					fileChanged = true
+				}
+				if s.TopChanged && s.TopPassword != "" {
+					if _, ok := ib["password"]; !ok || str(ib["password"]) != s.TopPassword {
+						ib["password"] = s.TopPassword
+						fileChanged = true
+					}
 				}
 			}
-			if present {
-				continue // 已被别的路径恢复（流量解除等）：不重复加
-			}
-			ib["users"] = append(users, s.User)
-			fileChanged = true
 		}
 		if !fileChanged {
 			continue
@@ -479,15 +840,23 @@ func reconcileUserLimits(now time.Time) error {
 	changedConf := false
 	dirty := false
 	var firstErr error
+	kicks := map[string][]string{}
+	var kickOrder []string
 	for name, e := range st.Users {
 		if e == nil {
 			continue
 		}
 		if entryExpired(e, now) {
 			wasDisabled := e.DisabledByExpire
-			changed, err := disableExpiredUser(name, e, func() error { return saveUserLimits(st) })
+			changed, tags, err := disableExpiredUser(name, e, func() error { return saveUserLimits(st) })
 			if changed {
 				changedConf = true
+			}
+			if len(tags) > 0 && changed {
+				if _, ok := kicks[name]; !ok {
+					kickOrder = append(kickOrder, name)
+				}
+				kicks[name] = appendUniqueTags(kicks[name], tags...)
 			}
 			if err != nil && firstErr == nil {
 				firstErr = err
@@ -509,6 +878,10 @@ func reconcileUserLimits(now time.Time) error {
 				e.IPLimit == 0 && len(e.Saved) == 0 {
 				delete(st.Users, name)
 			}
+			// 取消到期（清空日期）且不限 IP、没有残留：整条记录清掉，不留空壳。
+			if strings.TrimSpace(e.ExpireAt) == "" && e.IPLimit == 0 && !e.DisabledByExpire && len(e.Saved) == 0 {
+				delete(st.Users, name)
+			}
 		}
 	}
 	if dirty {
@@ -522,7 +895,88 @@ func reconcileUserLimits(now time.Time) error {
 			firstErr = err
 		}
 	}
+	// 到期即断：reload 后（连接可能仍留着）调 Clash API 断开该用户 / 对应入站
+	// 的现有活跃连接。放在 reload 之后、对账锁内完成，下一次对账不会重复踢。
+	for _, name := range kickOrder {
+		kickExpiredConnections(name, kicks[name])
+	}
 	return firstErr
+}
+
+// kickExpiredConnections 通过 Clash API 断开到期用户 / 对应入站（含单用户协议
+// 的整入站）的现有活跃连接。clash_api 没开时会补开（ensureClashAPI）。
+func kickExpiredConnections(name string, tags []string) {
+	if name == "" && len(tags) == 0 {
+		return
+	}
+	addr, secret, ok := clashAPIConf()
+	if !ok {
+		if err := ensureClashAPI(); err != nil {
+			log.Printf("到期断开连接：开启 clash_api 失败: %v", err)
+			return
+		}
+		addr, secret, ok = clashAPIConf()
+		if !ok {
+			return
+		}
+	}
+	base := "http://" + addr
+	req, err := http.NewRequest(http.MethodGet, base+"/connections", nil)
+	if err != nil {
+		return
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := clashHTTPClient.Do(req)
+	if err != nil {
+		return
+	}
+	blob, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	tagSet := map[string]bool{}
+	for _, t := range tags {
+		if t != "" {
+			tagSet[t] = true
+		}
+	}
+	var ids []string
+	for _, c := range parseClashConns(blob) {
+		if c.User != "" && name != "" {
+			// 规则已能认出是哪个用户：只踢到期用户，不连带同入站的其它用户
+			if c.User == name {
+				ids = append(ids, c.ID)
+			}
+			continue
+		}
+		if name != "" && c.User == name {
+			ids = append(ids, c.ID)
+			continue
+		}
+		if c.Node != "" && tagSet[c.Node] {
+			ids = append(ids, c.ID)
+		}
+	}
+	closed := 0
+	for _, id := range ids {
+		dr, err := http.NewRequest(http.MethodDelete, base+"/connections/"+url.PathEscape(id), nil)
+		if err != nil {
+			continue
+		}
+		if secret != "" {
+			dr.Header.Set("Authorization", "Bearer "+secret)
+		}
+		if r2, err := clashHTTPClient.Do(dr); err == nil {
+			r2.Body.Close()
+			closed++
+		}
+	}
+	if closed > 0 {
+		log.Printf("用户到期：断开 %s 的 %d 条活跃连接", name, closed)
+	}
 }
 
 // purgeUserLimit 删用户时清掉其到期/IP 记录（重建保留数据时不调）。
@@ -577,6 +1031,11 @@ func setUserLimit(name, expireAt string, ipLimit int) error {
 		// WG 没有 auth_user，IP 限制对只挂 WG 的用户永远不生效：
 		// 直接报错，不存一个假限制（界面同步禁用输入框）。
 		return fmt.Errorf("该用户只挂在 WireGuard 节点上，WireGuard 没有用户名身份，IP 限制不支持")
+	}
+	if ipLimit > 0 {
+		if reason := singleUserLimitBlockReason(name); reason != "" {
+			return fmt.Errorf("%s，IP 限制不支持", reason)
+		}
 	}
 	if ipLimit > 0 && !speedReady() {
 		return fmt.Errorf("当前 sing-box 内核不支持 IP 限制，请先换成带 bandwidth-limiter 的 -xhttp-limiter 版本")
@@ -761,7 +1220,7 @@ func parseClashConns(blob []byte) []clashConn {
 				user = rest[:j]
 			}
 		}
-		node := ""
+		node := c.Metadata.Type
 		if i := strings.Index(c.Metadata.Type, "/"); i >= 0 {
 			node = c.Metadata.Type[i+1:]
 		}

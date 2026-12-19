@@ -193,10 +193,11 @@ function renderRules(){
     const tip = !r.enabled ? '已停用' : (r.active ? '生效中' : (stateTip(r) || '不生效'));
     const miss = new Set(r.missing_users || []);
     const missTag = new Set(r.missing_inbound_tags || []);
+    const tagProto = new Map((view.inbounds || []).map(i => [i.tag, i.protocol]));
     const ins = (r.users || []).map(t => '<span class="chip static' + (miss.has(t) ? ' miss' : '') + '"'
       + (miss.has(t) ? ' title="配置目录里的入站已经没有这个用户"' : '') + '>' + esc(t) + '</span>').join('')
       + (r.inbound_tags || []).map(t => '<span class="chip static' + (missTag.has(t) ? ' miss' : '') + '"'
-        + (missTag.has(t) ? ' title="这个 WireGuard 节点已经删了"' : ' title="WireGuard 整节点"') + '>' + esc(t) + '</span>').join('');
+        + (missTag.has(t) ? ' title="这个节点已经删了"' : (tagProto.get(t) === 'wireguard' ? ' title="WireGuard 整节点"' : ' title="整节点分流"')) + '>' + esc(t) + '</span>').join('');
     const name = r.name || ('规则 #' + r.id);
     return '<div class="rule' + (r.enabled ? '' : ' off') + '">'
       + '<span class="dot ' + dot + '" title="' + esc(tip) + '"></span>'
@@ -275,13 +276,14 @@ function renderUsers(){
     const ins = u.missing
       ? '<span class="chip static miss" title="不在任何入站里（可能已到量停用）">不在入站</span>'
       : (u.inbounds || []).map(t => '<span class="chip static">' + esc(t) + '</span>').join('');
-    const sp = u.wg_only ? 'WireGuard 不支持' : (u.speed ? (u.speed.text + ' ' + (MODE[u.speed.mode] || '')) : '未设置');
+    const noLim = u.wg_only ? 'WireGuard 不支持' : (u.single_user ? 'Snell / SS 单用户不支持' : '');
+    const sp = noLim || (u.speed ? (u.speed.text + ' ' + (MODE[u.speed.mode] || '')) : '未设置');
     const tbad = u.missing;
     return '<div class="rule">'
       + '<span class="rname">' + esc(u.name) + '</span>'
       + '<span class="chips">' + ins + '</span>'
       + '<span class="rcond">已用 ' + esc(fmtBytes(u.total)) + (u.rules ? ' ｜ 分流 ' + u.rules + ' 条' : '') + '</span>'
-      + '<span class="uinfo' + (tbad ? ' bad' : '') + '">流量 ' + esc(u.wg_only ? 'WireGuard 不支持' : trafText(u)) + '</span>'
+      + '<span class="uinfo' + (tbad ? ' bad' : '') + '">流量 ' + esc(noLim || trafText(u)) + '</span>'
       + '<span class="uinfo">限速 ' + esc(sp) + '</span>'
       + (u.expired ? '<span class="uinfo bad">已过期（' + esc(u.expire_at) + '）</span>'
         : (u.expire_at ? '<span class="uinfo">到期 ' + esc(u.expire_at) + '（剩余 ' + u.days_left + ' 天）</span>' : ''))
@@ -307,9 +309,12 @@ function fillUser(){
   $('#utitle').textContent = '用户 ' + u.name;
   // WireGuard 没有 auth_user：只挂 WG 的用户限速/流量入口整体禁用并说明；
   // 混挂普通入站时限速只对普通入站那部分流量生效，WG 部分不限。
+  const singleUser = !!u.single_user;
   const wgNote = u.wg_only
     ? '该用户只挂在 WireGuard 节点上：WireGuard 没有用户名身份（auth_user），限速、流量统计、到量停用、IP 限制都不支持，下面限速/流量入口已禁用；到期时间对 WireGuard 生效（到期摘 peer）。'
-    : (u.has_wg ? '该用户也挂在 WireGuard 节点上：限速/流量/IP 限制只对普通入站的流量生效，WireGuard 部分不限、也不计入统计；到期停用对 WireGuard 生效。' : '');
+    : (singleUser
+      ? '这是 Snell / Shadowsocks 单用户方法节点的主用户：没有用户数组（auth_user），限速、流量统计、IP 限制都不支持，下面限速/流量/IP 入口已禁用；到期时间完整支持（到期替换共享密钥，续期或取消到期后自动恢复节点）。'
+      : (u.has_wg ? '该用户也挂在 WireGuard 节点上：限速/流量/IP 限制只对普通入站的流量生效，WireGuard 部分不限、也不计入统计；到期停用对 WireGuard 生效。' : ''));
   $('#uspeedcur').textContent = (wgNote ? wgNote + '　｜　' : '')
     + '当前限速：' + (u.speed ? u.speed.text + ' ' + (MODE[u.speed.mode] || '') : '未设置')
     + (u.rules ? '　｜　该用户有 ' + u.rules + ' 条分流规则，限速后照常生效' : '')
@@ -317,13 +322,14 @@ function fillUser(){
   $('#utrafcur').textContent = (users.traffic_ready ? '' : '未检测到流量统计服务（需要先用 sing-box-08.sh 安装）　｜　')
     + '流量限制：' + trafText(u) + '　｜　本周期已用 ' + fmtBytes(u.period_total) + '，累计 ' + fmtBytes(u.total);
   const wgOnly = !!u.wg_only;
-  // IP 上限对只挂 WG 的用户不生效（无 auth_user），输入框一并禁用；
-  // 到期框保留（到期摘 peer，对 WG 生效）。
+  const lockLimits = wgOnly || singleUser;
+  // IP 上限对只挂 WG 的用户 / Snell 单用户等不生效（无 auth_user），输入框一并禁用；
+  // 到期框保留（到期摘 peer / 替换共享密钥，对 WG 与单用户协议都生效）。
   ['#uspeed', '#umode', '#uspeedsave', '#ulimit', '#uperiod', '#utrafsave', '#uiplimit'].forEach(sel => {
-    const el = $(sel); if(el) el.disabled = wgOnly;
+    const el = $(sel); if(el) el.disabled = lockLimits;
   });
-  $('#uspeeddel').disabled = wgOnly || !u.speed;
-  $('#utrafdel').disabled = wgOnly || !u.traffic;
+  $('#uspeeddel').disabled = lockLimits || !u.speed;
+  $('#utrafdel').disabled = lockLimits || !u.traffic;
   $('#uexpcur').textContent = (u.expired
       ? '已过期（到期日 ' + u.expire_at + '），已停用；改到未来日期保存即恢复'
       : (u.expire_at ? '到期 ' + u.expire_at + '（剩余 ' + u.days_left + ' 天）' : '不限期'))
@@ -726,15 +732,16 @@ function openRule(id, exitHost){
         + '<input type="checkbox" disabled> <s>' + esc(t) + '</s></label>').join('')
     : '<span class="dim">配置目录里的入站还没有用户</span>';
 
-  // WireGuard 节点没有用户名身份，只能整节点选（inbound_tags）。
-  const wgNodes = (view.inbounds || []).filter(i => i.protocol === 'wireguard');
-  const wgSel = new Set(r ? (r.inbound_tags || []) : []);
-  const wgMissing = r ? (r.missing_inbound_tags || []) : [];
-  $('#rwgwrap').hidden = !(wgNodes.length || wgMissing.length);
-  $('#rwg').innerHTML = wgNodes.map(i => '<label class="chk"><input type="checkbox" value="' + esc(i.tag) + '"'
-      + (wgSel.has(i.tag) ? ' checked' : '') + '> ' + esc(i.tag)
-      + ' <span class="dim">:' + i.port + ' WireGuard</span></label>').join('')
-    + wgMissing.map(t => '<label class="chk" title="这个 WireGuard 节点已经删了，保存时会去掉">'
+  // 整节点匹配（inbound_tags）：列出所有可用入站（兼容既有 WireGuard 标签，
+  // 非 WG 入站也能整节点绑定出站，保存时不丢非 WG 的 inbound_tags）。
+  const allInbounds = (view.inbounds || []);
+  const tagSel = new Set(r ? (r.inbound_tags || []) : []);
+  const tagMissing = r ? (r.missing_inbound_tags || []) : [];
+  $('#rwgwrap').hidden = !(allInbounds.length || tagMissing.length);
+  $('#rwg').innerHTML = allInbounds.map(i => '<label class="chk"><input type="checkbox" value="' + esc(i.tag) + '"'
+      + (tagSel.has(i.tag) ? ' checked' : '') + '> ' + esc(i.tag)
+      + ' <span class="dim">:' + i.port + ' ' + esc(i.protocol || '') + '</span></label>').join('')
+    + tagMissing.map(t => '<label class="chk" title="这个节点已经删了，保存时会去掉">'
       + '<input type="checkbox" disabled> <s>' + esc(t) + '</s></label>').join('');
 
   // 目标：fanout 的出口，或配置目录里已有的出站 / 端点。value 带前缀区分两类

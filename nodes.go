@@ -821,7 +821,7 @@ func fillNodeRuntime(nodes []*node) {
 								cleaned = append(cleaned, u)
 								continue
 							}
-							if str(m["name"]) == placeholderUser {
+							if str(m["name"]) == placeholderUser || strings.HasPrefix(str(m["name"]), placeholderUser+"-") {
 								changed = true
 								if n.Protocol == "naive" {
 									pw := str(m["password"])
@@ -1267,6 +1267,13 @@ func buildInboundDoc(spec nodeCreateSpec, number, port int) (map[string]any, nod
 			return nil, nodeUser{}, fmt.Errorf("WireGuard endpoint 不支持 listen 字段，固定监听 ::（仅支持外部代理地址 / 端口）")
 		}
 		return buildWGInboundDoc(spec, number, port)
+	}
+	// Snell 与 Shadowsocks 单用户方法（none / 2022-blake3-chacha20-poly1305）
+	// 没有 users[]，分不清用户、无法按用户统计流量：流量上限不支持（到期时间仍支持，
+	// 到期时替换顶层共享密钥并在续期/取消后恢复）。
+	if spec.TrafficGB > 0 && (spec.Kind == "snell" ||
+		(spec.Kind == "shadowsocks" && ssSingleUserMethod(strings.TrimSpace(spec.Security)))) {
+		return nil, nodeUser{}, fmt.Errorf("Snell 和 Shadowsocks 单用户方法（none / 2022-blake3-chacha20-poly1305）没有用户数组，无法按用户统计流量，不支持流量上限（到期时间仍可用）")
 	}
 	uuid := newUUID()
 	password := randomAPIKey(24)
@@ -1829,10 +1836,16 @@ func buildStreamInbound(ib map[string]any, spec nodeCreateSpec, user *nodeUser, 
 // 网页上一律隐藏它。
 const placeholderUser = "tttttt"
 
+// isPlaceholderUserName 判断用户名是不是占位用户：老式是固定 "tttttt"，
+// 用户到期停用时补的随机占位用户是 "tttttt-<随机>"（见 randomPlaceholderName）。
+func isPlaceholderUserName(name string) bool {
+	return name == placeholderUser || strings.HasPrefix(name, placeholderUser+"-")
+}
+
 func isPlaceholderUser(m map[string]any) bool {
 	// name "tttttt" 是老式占位用户；naive 的用户结构没有 name 字段，
 	// 占位用户改用 username "tttttt" 标识（见 addPlaceholderUser）。
-	return str(m["name"]) == placeholderUser || str(m["username"]) == placeholderUser
+	return isPlaceholderUserName(str(m["name"])) || isPlaceholderUserName(str(m["username"]))
 }
 
 // addPlaceholderUser 照第一个用户的字段形状补一个占位用户，凭据全部新生成。

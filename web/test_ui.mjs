@@ -5220,3 +5220,76 @@ assert(el('#uspeedsave').disabled && el('#utrafsave').disabled && el('#uspeed').
   ctx.nodesState = savedNodesStateFp;
   Object.assign(ctx.srvData, savedSrvDataFp);
 }
+
+// ---- v1.7.67：非 WG 整节点 inbound_tags / 单用户到期与限额 ----
+{
+  // 规则编辑弹窗列出所有可用入站，已有非 WG inbound_tags 保留勾选
+  vm.runInContext(`view = {
+    exits: [{host: 'jp.example.com', label: '日本', status: 'up'}],
+    inbounds: [
+      {tag: 'vless-ws-1', protocol: 'vless', port: 23457, users: ['alice']},
+      {tag: 'wireguard-1', protocol: 'wireguard', port: 51820, users: []},
+    ],
+    rules: [
+      {id: 1, name: 'WG 走日本', enabled: true, active: true, all: true, users: [], inbound_tags: ['wireguard-1'], missing_inbound_tags: [], exit: 'jp.example.com', exit_host: 'jp.example.com', exit_label: '日本', exit_state: 'up'},
+      {id: 2, name: 'VLESS 整节点', enabled: true, active: true, all: false, domains: ['example.com'], users: [], inbound_tags: ['vless-ws-1'], missing_inbound_tags: [], exit: 'jp.example.com', exit_host: 'jp.example.com', exit_label: '日本', exit_state: 'up'},
+    ],
+    outbounds: [], rule_sets: [], public_ip: '5.6.7.8',
+  }; renderRules();`, ctx);
+  assert(ctx.document.querySelector('#rules').innerHTML.includes('vless-ws-1'), '规则列表显示非 WG 整节点芯片');
+  ctx.openRule(2);
+  assert(!el('#rwgwrap').hidden && el('#rwg').innerHTML.includes('value="vless-ws-1"') &&
+    el('#rwg').innerHTML.includes('value="wireguard-1"'), '规则编辑器列出全部入站（含非 WG）');
+  assert(el('#rwg').innerHTML.includes('value="vless-ws-1" checked'), '非 WG inbound_tags 保持勾选');
+  ctx.closeModal('rulebox');
+
+  // Snell / SS 单用户主用户：弹窗禁用限速/流量/IP，保留到期日期编辑
+  vm.runInContext(`users = {users: [
+    {name: 'snell-user1', inbounds: ['snell-1'], single_user: true, total: 0, period_total: 0, rules: 0},
+  ], traffic_ready: true, speed_ready: true}; curUser = 'snell-user1'; renderUsers(); fillUser();`, ctx);
+  assert(el('#users').innerHTML.includes('Snell / SS 单用户不支持'), '用户列表标注单用户不支持限速/流量');
+  assert(el('#uspeed').disabled && el('#ulimit').disabled && el('#uiplimit').disabled && el('#uspeedsave').disabled && el('#utrafsave').disabled,
+    '单用户弹窗禁用限速/流量/IP 输入');
+  assert(!el('#uexpsave').disabled && !el('#uexpire').disabled && el('#uspeedcur').textContent.includes('已禁用') &&
+    el('#uspeedcur').textContent.includes('到期时间'), '单用户弹窗保留到期日期编辑并说明');
+  await ctx.openUser('snell-user1');
+  el('#uexpire').value = '2027-03-01';
+
+  const ssSingleNode = {file: 'shadowsocks-1.json', kind: 'shadowsocks', number: 1, tag: 'shadowsocks-1', protocol: 'shadowsocks', method: 'none', port: 24441, listen: '::', users: [{name: 'shadowsocks-user1', password: 'pw'}], port_ok: {tcp: true, udp: false}, cdn_domains: [], quick: false};
+  const ssSheet = ctx.nodeSheetHTML(ssSingleNode, '{}');
+  assert(ssSheet.includes('data-ulimit="shadowsocks-user1"') && ssSheet.includes('到期/限额'),
+    'SS 单用户节点详情保留到期入口');
+  const snellNode = {file: 'snell-1.json', kind: 'snell', number: 1, tag: 'snell-1', protocol: 'snell', port: 24442, listen: '::', users: [{name: 'snell-user1', password: 'psk'}], port_ok: {tcp: true, udp: false}, cdn_domains: [], quick: false};
+  const snellSheet = ctx.nodeSheetHTML(snellNode, '{}');
+  assert(snellSheet.includes('data-ulimit="snell-user1"') && snellSheet.includes('到期/限额'),
+    'Snell 节点详情提供主用户到期入口');
+
+  // 创建节点：Snell / SS 单用户隐藏流量上限字段，保留到期天数
+  const realFetchQuota = ctx.fetch;
+  ctx.fetch = async (url, opt) => {
+    if (url === 'api/nodes/create' && opt && opt.body) {
+      fpQuotaBody = JSON.parse(opt.body);
+      return {ok: true, status: 200, json: async () => ({node: {file: 'snell-2.json', tag: 'snell-2', links: []}})};
+    }
+    if (url === 'api/nodes') {
+      return {ok: true, status: 200, json: async () => ({
+        nodes: [], kinds: [], reality_sites: ['www.iij.ad.jp'], cert_domains: [], quick: [],
+        public_ip: '203.0.113.9', vision_enc: false, combos: ctx.nodesState.combos || [],
+        self_shared: ctx.nodesState.self_shared, self_certs: ctx.nodesState.self_certs || [],
+        outbound_options: ctx.nodesState.outbound_options || [],
+      })};
+    }
+    return {ok: true, status: 200, json: async () => ({error: 'no'})};
+  };
+  let fpQuotaBody = null;
+  el('#ncProto').value = 'snell'; el('#ncTransport').value = 'native'; el('#ncSecurity').value = 'default';
+  ctx.updateComboProto();
+  assert(el('#ncTrafficWrap').hidden === true && el('#ncQuotaGrid').hidden === false && el('#ncExpireDays').hidden !== true,
+    'Snell 创建节点隐藏流量上限、保留到期天数');
+  el('#ncTrafficGB').value = '9'; el('#ncExpireDays').value = '7';
+  fpQuotaBody = null;
+  await el('#ncGo').onclick();
+  assert(fpQuotaBody && fpQuotaBody.traffic_gb === undefined && fpQuotaBody.expire_days === 7,
+    'Snell 提交体不含流量上限但含到期天数');
+  ctx.fetch = realFetchQuota;
+}

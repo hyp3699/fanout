@@ -82,7 +82,7 @@ func deleteNodeWith(file string, removeCDN bool, cr *cfCreds) error {
 		if n.Kind == wgKind {
 			break
 		}
-		if u.Name == "" || u.Name == placeholderUser || userUsedBy(others, u.Name) {
+		if u.Name == "" || isPlaceholderUserName(u.Name) || userUsedBy(others, u.Name) {
 			continue
 		}
 		_ = resetV2RayUserStats(u.Name)

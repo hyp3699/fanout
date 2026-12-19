@@ -82,12 +82,15 @@ type UserView struct {
 	// 混挂普通入站时为 false（限速只对普通入站那部分流量生效）。
 	WGOnly bool `json:"wg_only,omitempty"`
 	// HasWG 表示该用户挂在 WireGuard 节点上（混挂时界面提示 WG 部分不限速）。
-	HasWG     bool     `json:"has_wg,omitempty"`
-	ExpireAt  string   `json:"expire_at,omitempty"` // 到期日 YYYY-MM-DD，空 = 不限期
-	Expired   bool     `json:"expired,omitempty"`
-	DaysLeft  int      `json:"days_left"` // 剩余天数（含到期日），-1 = 不限期
-	IPLimit   int      `json:"ip_limit,omitempty"`
-	OnlineIPs []string `json:"online_ips,omitempty"` // 最近轮询看到的在线 IP
+	HasWG bool `json:"has_wg,omitempty"`
+	// SingleUser 表示这是 Snell / Shadowsocks 单用户方法节点的合成主用户：
+	// 没有 users[] / auth_user，限速/流量/IP 限制不支持，但到期时间完整支持。
+	SingleUser bool     `json:"single_user,omitempty"`
+	ExpireAt   string   `json:"expire_at,omitempty"` // 到期日 YYYY-MM-DD，空 = 不限期
+	Expired    bool     `json:"expired,omitempty"`
+	DaysLeft   int      `json:"days_left"` // 剩余天数（含到期日），-1 = 不限期
+	IPLimit    int      `json:"ip_limit,omitempty"`
+	OnlineIPs  []string `json:"online_ips,omitempty"` // 最近轮询看到的在线 IP
 }
 
 // UsersView 是 /api/users 的返回。
@@ -373,13 +376,31 @@ func listUsers() UsersView {
 
 	where := map[string][]string{}
 	var order []string
-	for _, a := range scanAdopted(singbox.ConfDir) {
+	adopted := scanAdopted(panelPaths().ConfDir)
+	singleWhere := map[string][]string{}
+	var singleNames []string
+	for _, a := range adopted {
 		for _, u := range a.Users {
 			if _, ok := where[u]; !ok {
 				order = append(order, u)
 			}
 			where[u] = append(where[u], a.Tag)
 		}
+		if _, synth, ok := singleUserSyntheticName(a.File, a.Raw); ok {
+			if singleWhere[synth] == nil {
+				singleNames = append(singleNames, synth)
+			}
+			singleWhere[synth] = append(singleWhere[synth], a.Tag)
+		}
+	}
+	singleUsers := map[string]bool{}
+	sort.Strings(singleNames)
+	for _, name := range singleNames {
+		singleUsers[name] = true
+		if _, ok := where[name]; !ok {
+			order = append(order, name)
+		}
+		where[name] = append(where[name], singleWhere[name]...)
 	}
 	// WireGuard peer 也列出来（scanAdopted 不给 WG 用户名，auth_user
 	// 匹配不到）：只挂 WG 的用户标 wg_only，界面禁用限速/流量入口。
@@ -438,7 +459,7 @@ func listUsers() UsersView {
 	rules := countUserRules()
 
 	for _, name := range append(order, extra...) {
-		v := UserView{Name: name, Inbounds: where[name], TrafficRules: rules[name]}
+		v := UserView{Name: name, Inbounds: where[name], TrafficRules: rules[name], SingleUser: singleUsers[name]}
 		if tags := wgWhere[name]; len(tags) > 0 {
 			v.HasWG = true
 			v.WGOnly = len(where[name]) == len(tags)
@@ -566,6 +587,9 @@ func setUserSpeed(name, input, mode string) error {
 			return err
 		}
 		speed = v
+		if reason := singleUserLimitBlockReason(name); reason != "" {
+			return fmt.Errorf("%s，无法限速（没有 auth_user），限速不支持（到期时间可用）", reason)
+		}
 		if !speedReady() {
 			return fmt.Errorf("当前 sing-box 内核不支持限速，请先换成带 bandwidth-limiter 的 -xhttp-limiter 版本")
 		}
@@ -658,6 +682,12 @@ func setUserTraffic(name, input, period string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || strings.ContainsAny(name, "/\\") {
 		return fmt.Errorf("用户名无效")
+	}
+	rawInput := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(input), " ", ""))
+	if rawInput != "" && rawInput != "0" {
+		if reason := singleUserLimitBlockReason(name); reason != "" {
+			return fmt.Errorf("%s，无法按用户统计流量，不支持流量上限（到期时间可用）", reason)
+		}
 	}
 	if !trafficReady() {
 		return fmt.Errorf("没有检测到流量统计服务 %s，流量限制需要先用 sb.sh 安装", umTrafficService)

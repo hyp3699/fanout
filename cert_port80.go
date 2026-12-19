@@ -318,6 +318,10 @@ service_candidates_for() {
 discover_services() {
     svcs=""
     add_svc() {
+        # 排除 docker.service：80 端口被容器占用时停掉 docker 会连带停掉整机所有容器
+        case "$1" in
+            docker|docker.service|docker.socket) return ;;
+        esac
         case " $svcs " in
             *" $1 "*) ;;
             *) svcs="${svcs:+$svcs }$1" ;;

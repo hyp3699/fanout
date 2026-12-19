@@ -812,14 +812,17 @@ func selfStealCleanupIfNoNodes() error {
 // migrateSelfStealStreamConf v1.7.39/40 写的分流配置用 ~^$ 匹配无 SNI，
 // nginx 匹配不到空值，按 IP 扫 443 会看到原有 https 站点。启动时就地改成 ""。
 func migrateSelfStealStreamConf() {
+	selfStealMu.Lock()
+	defer selfStealMu.Unlock()
+	// 读盘与计算 next 必须在锁内完成：否则 ensureDefaultNginxSNI 可能在本函数
+	// 读盘后、写回前写入新版 stream 配置（default map / HTTPSPort 等），随后本函数
+	// 用旧内容算出的 next 覆盖掉新写入的配置。
 	path := nginxStreamConfFile()
 	blob, err := os.ReadFile(path)
 	if err != nil || !bytes.Contains(blob, []byte("~^$ 127.0.0.1:")) {
 		return
 	}
 	next := bytes.Replace(blob, []byte("~^$ 127.0.0.1:"), []byte(`"" 127.0.0.1:`), 1)
-	selfStealMu.Lock()
-	defer selfStealMu.Unlock()
 	if _, err := applyNginxChanges([]nginxFileChange{{Path: path, Data: next, Mode: 0644}}); err != nil {
 		log.Printf("偷自己分流配置升级失败: %v", err)
 	}

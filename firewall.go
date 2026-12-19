@@ -1101,13 +1101,9 @@ func listeningUnallowed() ([]listeningPort, bool) {
 			if n.PublicPort > 0 {
 				fwPort = n.PublicPort
 			}
-			need := []string{"tcp"}
-			switch n.Kind {
-			case "hysteria2", "tuic":
-				need = []string{"udp"}
-			case "xhttp-udp-tls", "naiveproxy":
-				need = []string{"tcp", "udp"}
-			}
+			// 与建节点 / setNodePort / firewall allow 同口径：
+			// WireGuard 等 UDP、xhttp-udp-tls / naiveproxy 双协议。
+			need := kindNetProtos(n.Kind)
 			for _, pr := range need {
 				add(fwPort, pr, "sing-box", n.Tag)
 			}

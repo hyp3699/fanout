@@ -42,7 +42,7 @@ type RuleView struct {
 	ExitState string `json:"exit_state"`
 	// MissingUsers 是规则里引用了、但配置目录里的入站已经没有的用户名
 	MissingUsers []string `json:"missing_users,omitempty"`
-	// MissingInboundTags 是规则里引用了、但已经删掉的 WireGuard 节点 tag
+	// MissingInboundTags 是规则里引用了、但已经删掉的入站 tag（WireGuard 等整节点匹配）
 	MissingInboundTags []string `json:"missing_inbound_tags,omitempty"`
 	// MissingRuleSets 是规则里引用了、但配置目录里已经没有的已有规则集
 	MissingRuleSets []string `json:"missing_rule_sets,omitempty"`
@@ -161,10 +161,12 @@ func (m *Manager) ExitsOf() ExitsView {
 func ruleViews(rules []RouteRule, exits []Exit, byHost map[string]int, inbounds []Inbound,
 	outbounds []ForeignOutbound, ruleSets []ForeignRuleSet) []RuleView {
 	have := map[string]bool{}
-	wgTags := map[string]bool{}
+	allTags := map[string]bool{}
 	for _, ib := range inbounds {
-		if ib.Protocol == "wireguard" {
-			wgTags[ib.Tag] = true
+		// 整节点 inbound_tags 匹配对所有入站开放（WireGuard、VLESS 等都能整节点绑定出站），
+		// 规则视图必须认全部有效入站 tag，否则非 WG 规则会被误判缺失/不生效。
+		if ib.Tag != "" {
+			allTags[ib.Tag] = true
 		}
 		for _, u := range ib.Users {
 			have[u] = true
@@ -215,7 +217,7 @@ func ruleViews(rules []RouteRule, exits []Exit, byHost map[string]int, inbounds 
 			}
 		}
 		for _, t := range r.InboundTags {
-			if wgTags[t] {
+			if allTags[t] {
 				present++
 			} else {
 				rv.MissingInboundTags = append(rv.MissingInboundTags, t)

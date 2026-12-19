@@ -247,20 +247,21 @@ func handleFirewall(w http.ResponseWriter, r *http.Request) {
 					c.fail(http.StatusOK, "%s", err.Error())
 					return
 				}
-				proto := "tcp"
-				if n.Kind == "hysteria2" || n.Kind == "tuic" {
-					proto = "udp"
-				}
+				// 与 setNodePort / 建节点同口径：按 kindNetProtos 判定 TCP/UDP/双协议
+				// （WireGuard、Hysteria2、TUIC、QUIC 是 UDP；xhttp-udp-tls / naiveproxy 两个都放）。
+				protos := kindNetProtos(n.Kind)
 				// 放行对外端口：SNI 分流入站只听回环，放行 443 而不是后端端口。
 				fwPort := n.Port
 				if n.PublicPort > 0 {
 					fwPort = n.PublicPort
 				}
-				err = allowPort(fwPort, proto)
-				recordOp("放行端口", fmt.Sprintf("%d/%s", fwPort, proto), err)
-				if err != nil {
-					c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
-					return
+				for _, proto := range protos {
+					err = allowPort(fwPort, proto)
+					recordOp("放行端口", fmt.Sprintf("%d/%s", fwPort, proto), err)
+					if err != nil {
+						c.fail(http.StatusOK, "%s", safeErrText(err.Error()))
+						return
+					}
 				}
 				c.ok(map[string]any{"firewall": firewallSnapshot()})
 				return
