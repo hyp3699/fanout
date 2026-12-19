@@ -167,6 +167,11 @@ func main() {
 	log.Printf("管理界面只监听 %s，经 nginx HTTPS 反代访问（路径 %s/）", webCfg.listenAddrString(), currentBasePath())
 	log.Printf("SOCKS5 端口在 %d-%d 之间随机分配", randPortMin, randPortMax)
 
+	// 偷自己伪装站要在启动之初立刻拉起，不能排在 RefreshNodes /
+	// restoreState 这些耗时网络操作后面（否则面板更新重启后测速监听
+	// 要等网络超时才回来，伪装站一直 502）。独立 goroutine 立刻执行。
+	go ensureSelfStealRuntime()
+
 	// 节点列表、上次的隧道、健康检查全部在后台跑。
 	// Manager 的 Nodes/Tunnels 都带锁，restoreState 里读节点列表也走锁，
 	// 所以网页在恢复期间照常能开、能列出已恢复的出口。
@@ -212,10 +217,6 @@ func main() {
 		quickSyncWatchdog()
 		startUserLimitLoop()
 
-		// 偷自己伪装站选了测速站时，测速监听是面板进程自己起的，
-		// 重启后接回来（网盘是 systemd 单元，不用管）。
-		ensureSelfStealRuntime()
-
 		mgr.WatchHealth()
 	}()
 
@@ -223,6 +224,10 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-stop
+		// 退出第一时间释放测速站端口（127.0.0.1:<SpeedPort>），别等
+		// mgr.Shutdown()（最长 10 秒）——面板更新重启时新进程要马上
+		// 重新监听同一个端口。
+		stopSpeedtestServer()
 		log.Println("正在清理所有隧道...")
 		// 清理有上限：停服务时如果正好在 systemctl reload sing-box，systemd 会让那个
 		// reload 排在 fanout 停止之后，两边互等到 TimeoutStopSec 被 SIGKILL（更新时卡 30 秒）。

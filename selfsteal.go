@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -992,6 +993,11 @@ func writeSelfStealUnit(unit, content string) error {
 		return err
 	}
 	_, _ = adminExec("systemctl", "daemon-reload")
+	// 开机自启：VPS 重启后网盘也能自己起来。enable 失败不致命（有些
+	// 环境 systemd 目录不同/无权限），记日志继续，别把写完的单元废掉。
+	if out, err := adminExec("systemctl", "enable", unit); err != nil {
+		log.Printf("启用 %s 开机自启失败（忽略）: %s", unit, trimOut(out))
+	}
 	return nil
 }
 
@@ -1543,8 +1549,51 @@ func startSpeedtestServer(port int) error {
 	srv := &http.Server{Handler: speedtestMux(), ReadHeaderTimeout: 10 * time.Second}
 	speedSrv = srv
 	speedPortOn = port
-	go func() { _ = srv.Serve(ln) }()
+	go func() {
+		_ = srv.Serve(ln)
+		// Serve 意外退出（监听被关/出错）不能留下僵尸 speedSrv != nil，
+		// 否则 speedtestRunning() 和后续 start 都当它还在跑。
+		speedMu.Lock()
+		if speedSrv == srv {
+			speedSrv = nil
+			speedPortOn = 0
+		}
+		speedMu.Unlock()
+	}()
 	return nil
+}
+
+// 测速站监听重试参数：旧进程退出收尾、TIME_WAIT 或新老进程交接的
+// 空档里端口可能短暂被占，稍等重试即可拉起来。
+var (
+	speedtestRetryAttempts = 10
+	speedtestRetryInterval = 400 * time.Millisecond
+)
+
+// speedtestListenRetryable 判断监听失败是不是端口占用这类临时错误。
+func speedtestListenRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
+}
+
+// startSpeedtestServerRetry 拉起测速监听；端口被临时占用时短暂重试。
+func startSpeedtestServerRetry(port int) error {
+	var err error
+	for i := 0; i < speedtestRetryAttempts; i++ {
+		if err = startSpeedtestServer(port); err == nil {
+			return nil
+		}
+		if !speedtestListenRetryable(err) || i == speedtestRetryAttempts-1 {
+			return err
+		}
+		time.Sleep(speedtestRetryInterval)
+	}
+	return err
 }
 
 func stopSpeedtestServer() {
@@ -1574,8 +1623,22 @@ func ensureSelfStealRuntime() {
 		return
 	}
 	if st.Service == selfStealSpeedtest && st.SpeedPort > 0 {
-		if err := startSpeedtestServer(st.SpeedPort); err != nil {
+		if err := startSpeedtestServerRetry(st.SpeedPort); err != nil {
 			log.Printf("偷自己测速站监听失败: %v", err)
+		}
+	}
+	// 网盘由 systemd 托管：面板更新/重启后单元可能没在跑（旧版本装过
+	// 的单元也没开过开机自启），先主动 systemctl start 拉起，再做站点
+	// 自检与兜底修复，保证不用手动去服务器上拉服务。
+	if st.Service == selfStealFileBrowser || st.Service == selfStealCloudreve {
+		unit := selfStealFBUnit
+		if st.Service == selfStealCloudreve {
+			unit = selfStealCRUnit
+		}
+		if !selfStealUnitActive(unit) {
+			if err := selfStealUnitAction(unit, "start"); err != nil {
+				log.Printf("偷自己伪装站主动拉起 %s 失败: %v", unit, err)
+			}
 		}
 	}
 	if err := selfStealVerifySite(st, 6*time.Second); err == nil {
