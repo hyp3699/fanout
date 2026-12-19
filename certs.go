@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"log"
@@ -43,6 +44,12 @@ type certItem struct {
 	Renewable bool     `json:"renewable"`  // 能不能一键续期
 	RenewTip  string   `json:"renew_tip"`  // 不能续期时的原因
 	AutoRenew string   `json:"auto_renew"` // 自动续期状态："on" | "off" | "na"
+
+	// 手动续期方式（v1.7.62）：前端据此决定要不要选 Cloudflare 凭证、要不要提示临时占用 80 端口。
+	RenewKind      string `json:"renew_kind,omitempty"` // self / origin_ca / acme_standalone / acme_dns_cf / acme_webroot / acme_dns_other / acme_generic
+	RenewNeedsCred bool   `json:"renew_needs_cred"`     // 续期是否需要 Cloudflare 凭证
+	RenewNeeds80   bool   `json:"renew_needs_80"`       // 续期是否临时占用 80 端口（自动停服务、放行防火墙并恢复）
+	RenewHint      string `json:"renew_hint,omitempty"` // 可续期时的说明
 }
 
 // ensureSelfSignedCert 保证 /etc/sing-box/cert.pem 与 private.key 在。
@@ -163,10 +170,15 @@ func listCerts() []certItem {
 				item.IssuerOrg = info.issuerOrg
 				item.KeyEC = info.keyEC
 			}
-			kind, tip := certIssueKind(item)
-			if kind == "unknown" {
+			kind, _ := certIssueKind(item)
+			plan := certRenewPlanFor(item)
+			item.RenewKind = plan.Kind
+			item.RenewNeedsCred = plan.NeedsCred
+			item.RenewNeeds80 = plan.Needs80
+			item.RenewHint = plan.Hint
+			if plan.Kind == renewKindUnknown {
 				item.Renewable = false
-				item.RenewTip = tip
+				item.RenewTip = plan.Tip
 			} else {
 				item.Renewable = true
 			}
@@ -354,6 +366,67 @@ func certIssueKind(item certItem) (kind, tip string) {
 	return "unknown", "无法判断签发方式（不是自签、Origin CA，也不在 acme.sh 里）"
 }
 
+// 续期方式（certRenewPlan.Kind）。
+const (
+	renewKindSelf           = "self"
+	renewKindOriginCA       = "origin_ca"
+	renewKindAcmeStandalone = "acme_standalone"
+	renewKindAcmeDNSCF      = "acme_dns_cf"
+	renewKindAcmeDNSOther   = "acme_dns_other"
+	renewKindAcmeWebroot    = "acme_webroot"
+	renewKindAcmeGeneric    = "acme_generic"
+	renewKindUnknown        = "unknown"
+)
+
+const port80RenewHint = "续期会临时停用占用 80 端口的程序并临时放行防火墙 80/tcp，完成后自动恢复原服务并撤回临时规则"
+
+// certRenewPlan 是一张证书手动续期的方案：
+//   - 自签：重新生成，不需要凭证；
+//   - Origin CA / Cloudflare DNS-01（Le_Webroot=dns_cf）：需要 Cloudflare 凭证；
+//   - 80 端口 standalone 的域名证书与 IP 证书（Le_Webroot=no 或 IP）：不需要凭证，
+//     不传 --dns dns_cf，续期时临时释放 80 端口、临时放行防火墙并自动恢复；
+//   - webroot / 其他 DNS 服务商（dns_xxx）/ 其他 acme.sh 证书：不需要 CF 凭证，
+//     按 acme.sh 已保存的签发配置续期，不硬塞 --dns dns_cf。
+type certRenewPlan struct {
+	Kind      string
+	NeedsCred bool
+	Needs80   bool
+	Tip       string // 不可续期的原因
+	Hint      string // 可续期时的说明
+}
+
+func certRenewPlanFor(item certItem) certRenewPlan {
+	kind, tip := certIssueKind(item)
+	switch kind {
+	case "self":
+		return certRenewPlan{Kind: renewKindSelf, Hint: "重新生成一张 10 年自签证书"}
+	case "origin_ca":
+		return certRenewPlan{Kind: renewKindOriginCA, NeedsCred: true}
+	case "unknown":
+		return certRenewPlan{Kind: renewKindUnknown, Tip: tip}
+	case "acme":
+		if net.ParseIP(item.Domain) != nil {
+			return certRenewPlan{Kind: renewKindAcmeStandalone, Needs80: true, Hint: port80RenewHint}
+		}
+		conf := acmeDomainConfFor(item.Domain)
+		switch classifyAcmeConf(item.Domain, conf) {
+		case acmeModeStandalone:
+			return certRenewPlan{Kind: renewKindAcmeStandalone, Needs80: true, Hint: port80RenewHint}
+		case acmeModeDNSCF:
+			return certRenewPlan{Kind: renewKindAcmeDNSCF, NeedsCred: true}
+		case acmeModeWebroot:
+			return certRenewPlan{Kind: renewKindAcmeWebroot}
+		case acmeModeDNSOther:
+			return certRenewPlan{Kind: renewKindAcmeDNSOther}
+		default:
+			// acme.sh 配置目录在、证书私钥在，但读不出签发方式：按 acme.sh 已保存的配置续期，
+			// 不要求 Cloudflare 凭证，也不硬塞 --dns dns_cf。
+			return certRenewPlan{Kind: renewKindAcmeGeneric}
+		}
+	}
+	return certRenewPlan{Kind: renewKindUnknown, Tip: tip}
+}
+
 // acmeHomeFromPath 由 acme.sh 二进制路径推它的家目录。
 // acme.sh 永远装在 <家目录>/.acme.sh/acme.sh，所以家目录就是二进制上两级；
 // 路径不符合这个布局时退回 homeDir()（$HOME，空时 /root）。
@@ -425,6 +498,132 @@ func acmeCertDir(home, domain string) (dir string, ecc bool, ok bool) {
 func acmeKnowsDomain(domain string) bool {
 	_, _, ok := acmeCertDir(resolveAcmeHome(), domain)
 	return ok
+}
+
+// ---- acme.sh 域名配置解析（判断签发/验证方式）----
+//
+// acme.sh 把签发方式保存在 <acme home>/.acme.sh/<域名>[_ecc]/<域名>.conf：
+//   Le_Webroot='dns_cf'   Cloudflare DNS-01（需要 CF 凭证，续期传 --dns dns_cf）
+//   Le_Webroot='dns_xxx'  其他 DNS 服务商（不需要 CF 凭证，按配置续期）
+//   Le_Webroot='no'       --standalone（80 端口 HTTP-01，续期要临时释放并放行 80 端口）
+//   Le_Webroot='/path'    webroot 文件验证（不需要 CF 凭证，不占 80 端口）
+// Le_PreHook/Le_PostHook 在 acme.sh 里是 base64 存的（__ACME_BASE64__START_...__ACME_BASE64__END_）。
+
+type acmeDomainConf struct {
+	Webroot  string
+	HTTPPort string
+	PreHook  string
+	PostHook string
+}
+
+var (
+	reAcmeWebroot  = regexp.MustCompile(`(?m)^\s*Le_Webroot=(?:'([^']*)'|"([^"]*)"|([^\s#]+))`)
+	reAcmeHTTPPort = regexp.MustCompile(`(?m)^\s*Le_HTTPPort=(?:'([^']*)'|"([^"]*)"|([^\s#]+))`)
+	reAcmePreHook  = regexp.MustCompile(`(?m)^\s*Le_PreHook=(?:'([^']*)'|"([^"]*)"|([^\s#]+))`)
+	reAcmePostHook = regexp.MustCompile(`(?m)^\s*Le_PostHook=(?:'([^']*)'|"([^"]*)"|([^\s#]+))`)
+)
+
+func acmeConfValue(re *regexp.Regexp, text string) string {
+	m := re.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			return g
+		}
+	}
+	return ""
+}
+
+func decodeAcmeConfSecret(v string) string {
+	const start, end = "__ACME_BASE64__START_", "__ACME_BASE64__END_"
+	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, start) && strings.HasSuffix(v, end) {
+		inner := strings.TrimSuffix(strings.TrimPrefix(v, start), end)
+		if blob, err := base64.StdEncoding.DecodeString(inner); err == nil {
+			return string(blob)
+		}
+	}
+	return v
+}
+
+// acmeDomainConfFor 读 acme.sh 里该域名的配置；目录或配置文件不存在返回 nil。
+func acmeDomainConfFor(domain string) *acmeDomainConf {
+	home := resolveAcmeHome()
+	if strings.TrimSpace(home) == "" {
+		return nil
+	}
+	dir, _, ok := acmeCertDir(home, domain)
+	if !ok {
+		return nil
+	}
+	blob, err := os.ReadFile(filepath.Join(dir, domain+".conf"))
+	if err != nil {
+		return nil
+	}
+	text := string(blob)
+	return &acmeDomainConf{
+		Webroot:  acmeConfValue(reAcmeWebroot, text),
+		HTTPPort: acmeConfValue(reAcmeHTTPPort, text),
+		PreHook:  decodeAcmeConfSecret(acmeConfValue(reAcmePreHook, text)),
+		PostHook: decodeAcmeConfSecret(acmeConfValue(reAcmePostHook, text)),
+	}
+}
+
+type acmeValidationMode int
+
+const (
+	acmeModeUnknown acmeValidationMode = iota
+	acmeModeStandalone
+	acmeModeDNSCF
+	acmeModeDNSOther
+	acmeModeWebroot
+)
+
+// classifyAcmeConf 按 acme.sh 域名配置判断当初的验证方式。
+// IP 证书只能是 80 端口 standalone；Le_Webroot 多个值（逗号分隔）按最关键的归类。
+func classifyAcmeConf(domain string, conf *acmeDomainConf) acmeValidationMode {
+	if net.ParseIP(domain) != nil {
+		return acmeModeStandalone
+	}
+	if conf == nil {
+		return acmeModeUnknown
+	}
+	if strings.TrimSpace(conf.Webroot) != "" {
+		mode := acmeModeUnknown
+		for _, tok := range strings.Split(conf.Webroot, ",") {
+			v := strings.ToLower(strings.Trim(strings.TrimSpace(tok), `'"`))
+			switch {
+			case v == "":
+			case v == "dns_cf":
+				return acmeModeDNSCF
+			case strings.HasPrefix(v, "dns_"):
+				if mode == acmeModeUnknown {
+					mode = acmeModeDNSOther
+				}
+			case v == "no":
+				return acmeModeStandalone
+			case strings.Contains(v, "/"):
+				if mode == acmeModeUnknown {
+					mode = acmeModeWebroot
+				}
+			}
+		}
+		if mode != acmeModeUnknown {
+			return mode
+		}
+	}
+	// Le_Webroot 读不出来时：旧脚本写过的 release_80/restore_80 钩子，或显式指定过 80 端口，
+	// 都按 80 端口 standalone 处理。
+	lowPre, lowPost := strings.ToLower(conf.PreHook), strings.ToLower(conf.PostHook)
+	if strings.Contains(lowPre, "release_80") || strings.Contains(lowPost, "restore_80") {
+		return acmeModeStandalone
+	}
+	if strings.TrimSpace(conf.HTTPPort) == "80" {
+		return acmeModeStandalone
+	}
+	return acmeModeUnknown
 }
 
 // leIntermediateRe 是 Let's Encrypt 中间证书的通用形式：R/E/YE + 数字。
@@ -517,13 +716,39 @@ func renewOriginCACert(item *certItem, creds *cfCreds) error {
 	return nil
 }
 
+const certReloadCmd = "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true"
+
+// buildAcmeInstallArgs 构造 --installcert 参数。对 80 端口 standalone 证书，
+// --installcert 的 --pre-hook/--post-hook 会被 acme.sh 写进域名配置（base64 保存），
+// 后续 --cron 自动续期就会用新的 release_80.sh / restore_80.sh，顺带修掉旧的坏 hook。
+func buildAcmeInstallArgs(item *certItem, ecc bool, plan certRenewPlan, rel, res string) []string {
+	args := []string{"--installcert", "-d", item.Domain}
+	if ecc {
+		args = append(args, "--ecc")
+	}
+	args = append(args,
+		"--key-file", item.KeyPath,
+		"--fullchain-file", item.CertPath,
+		"--reloadcmd", certReloadCmd)
+	if plan.Needs80 {
+		args = append(args, "--pre-hook", rel, "--post-hook", res)
+	}
+	return args
+}
+
 // renewAcmeCert 用 acme.sh 立即续期（--renew --force），再 --installcert 装回原目录。
-// creds/credName 是 renewCert 事先定好的凭证（显式指定 > 域名默认），
+//   - Cloudflare DNS-01（acme_dns_cf）：用事先定好的 CF 凭证，传 --dns dns_cf；
+//   - 80 端口 standalone（IP 证书 / Le_Webroot=no 的域名证书）：不需要 CF 凭证，
+//     不传 --dns dns_cf；面板先释放 80 端口并记录原服务、临时放行防火墙，
+//     acme.sh 参数带上 standalone 与 pre/post hook；无论成功、失败、超时都兜底恢复原服务，
+//     恢复确认后再 --installcert 和重载服务；
+//   - webroot / 其他 DNS 服务商 / 其他 acme.sh 证书：不需要 CF 凭证，不传 --dns dns_cf，
+//     按 acme.sh 已保存的签发配置续期。
+//
 // 日志里写清用的凭证名字（只写名字，不写凭证值）。
-func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credName string) error {
+func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credName string, plan certRenewPlan) error {
 	var env []string
-	isIP := net.ParseIP(item.Domain) != nil
-	if !isIP {
+	if plan.Kind == renewKindAcmeDNSCF {
 		if creds == nil {
 			return fmt.Errorf("先选一个凭证")
 		}
@@ -533,6 +758,14 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 		} else {
 			env = append(env, "CF_Email="+creds.Email, "CF_Key="+creds.Key)
 		}
+	} else if plan.Needs80 {
+		log.WriteString("走 80 端口 standalone 续期（" + port80RenewHint + "）\n")
+	} else if plan.Kind == renewKindAcmeWebroot {
+		log.WriteString("按 acme.sh 已保存的 webroot 配置续期（不需要 Cloudflare 凭证）\n")
+	} else if plan.Kind == renewKindAcmeDNSOther {
+		log.WriteString("按 acme.sh 已保存的其他 DNS 配置续期（不需要 Cloudflare 凭证）\n")
+	} else {
+		log.WriteString("按 acme.sh 已保存的配置续期（不需要 Cloudflare 凭证）\n")
 	}
 	acmeScrubMu.Lock()
 	defer acmeScrubMu.Unlock()
@@ -551,34 +784,71 @@ func renewAcmeCert(item *certItem, log *strings.Builder, creds *cfCreds, credNam
 	if !ok {
 		ecc = item.KeyEC
 	}
+	// 给 acme.sh 显式传 HOME：它按 $HOME 找自己的配置目录，面板进程的 $HOME
+	// 指错时不传就还是错。runWithTimeout 里后面的同名环境变量会覆盖前面的。
+	acmeEnv := append(append([]string{}, env...), "HOME="+acmeHome)
+	rel, res := port80ReleasePath(), port80RestorePath()
+	var beforeServices []string
+	if plan.Needs80 {
+		if err := writePort80Scripts(log); err != nil {
+			return fmt.Errorf("写入 80 端口释放/恢复脚本失败: %w", err)
+		}
+		acmeEnv = append(acmeEnv, "FANOUT_80_STATE_DIR="+port80StateDir)
+		// 面板先释放一遍并记录原服务，保证 pre-hook 没跑 / 超时时也有状态可兜底恢复
+		port80Release(log)
+		beforeServices = readPort80Services()
+	}
 	args := []string{"--renew", "-d", item.Domain, "--force"}
 	if ecc {
 		args = append(args, "--ecc")
 	}
-	if !isIP {
+	switch plan.Kind {
+	case renewKindAcmeDNSCF:
 		args = append(args, "--dns", "dns_cf")
+	case renewKindAcmeStandalone:
+		// acme.sh --renew 按配置里的 Le_Webroot=no 重放 standalone；这里显式带上 80 端口与钩子，
+		// 同时下面的 --installcert --pre-hook/--post-hook 会把新钩子写回配置供 --cron 使用。
+		args = append(args, "--standalone", "--httpport", "80", "--pre-hook", rel, "--post-hook", res)
 	}
-	// 给 acme.sh 显式传 HOME：它按 $HOME 找自己的配置目录，面板进程的 $HOME
-	// 指错时不传就还是错。runWithTimeout 里后面的同名环境变量会覆盖前面的。
-	acmeEnv := append(append([]string{}, env...), "HOME="+acmeHome)
 	// 把实际跑的命令记进日志（只含域名与参数，凭证在环境变量里、不进日志），
 	// 以后续期失败能一眼看出 --ecc 带没带、--dns 带没带。
 	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(args, " ")) + "\n")
-	out, err := runWithTimeout(acmeEnv, 300*time.Second, acme, args...)
+	out, runErr := runWithTimeout(acmeEnv, acmeRenewTimeout, acme, args...)
 	log.WriteString(trimOut(out))
-	if err != nil {
-		return fmt.Errorf("acme.sh 续期失败: %s", tailLines(trimOut(out), 5))
+	var restoreErr error
+	if plan.Needs80 {
+		// 无论 acme.sh 成功、失败还是超时，退出前都要恢复原 80 端口服务并确认
+		restoreErr = restorePort80AndVerify(beforeServices, log)
 	}
-	installArgs := []string{"--installcert", "-d", item.Domain}
-	if ecc {
-		installArgs = append(installArgs, "--ecc")
+	if runErr != nil {
+		msg := "acme.sh 续期失败: " + tailLines(trimOut(out), 5)
+		if strings.Contains(runErr.Error(), "执行超时") {
+			msg = "acme.sh 续期超时"
+		}
+		if restoreErr != nil {
+			msg += "；" + restoreErr.Error()
+		}
+		// 续期失败也尽量用现有证书跑一次 --installcert 把新的 80 端口钩子写回 acme.sh 配置，
+		// 以后 --cron 自动续期也会用新脚本（失败只记日志，不影响已恢复的服务）。
+		if plan.Needs80 {
+			syncOut, syncErr := runWithTimeout(acmeEnv, acmeInstallTimeout, acme, buildAcmeInstallArgs(item, ecc, plan, rel, res)...)
+			if s := trimOut(syncOut); s != "" {
+				log.WriteString(s + "\n")
+			}
+			if syncErr == nil {
+				log.WriteString("已把新的 80 端口续期钩子写入 acme.sh 配置\n")
+			} else {
+				log.WriteString("同步 80 端口续期钩子失败（不影响已恢复的服务）\n")
+			}
+		}
+		return fmt.Errorf("%s", msg)
 	}
-	installArgs = append(installArgs,
-		"--key-file", item.KeyPath,
-		"--fullchain-file", item.CertPath,
-		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true")
+	if restoreErr != nil {
+		return fmt.Errorf("证书已续期，但%s", restoreErr.Error())
+	}
+	installArgs := buildAcmeInstallArgs(item, ecc, plan, rel, res)
 	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
-	out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
+	out, err = runWithTimeout(acmeEnv, acmeInstallTimeout, acme, installArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return fmt.Errorf("证书安装失败")
@@ -626,11 +896,20 @@ func renewCertWith(domain, credID string, once *cfCreds) (*certItem, string, str
 	if kind == "unknown" {
 		return nil, "", "", fmt.Errorf("无法续期：%s", tip)
 	}
+	plan := certRenewPlanFor(*item)
+	// 兼容旧证书：acme.sh 配置目录在但读不出签发方式时，调用方明确选了凭证（cred_id 或主面板
+	// 带来的一次性凭证）就按 Cloudflare DNS-01 续期；没选凭证则走 acme.sh 已保存的配置，
+	// 不强制要凭证，也不硬塞 --dns dns_cf。
+	if plan.Kind == renewKindAcmeGeneric && (strings.TrimSpace(credID) != "" || once != nil) {
+		plan.Kind = renewKindAcmeDNSCF
+		plan.NeedsCred = true
+	}
 	var log strings.Builder
-	// 自签不需要凭证；acme 与 Origin CA 先把凭证定下来
+	// 自签、80 端口 standalone、webroot / 其他 DNS 不需要凭证；
+	// 只有 Cloudflare DNS-01 与 Origin CA 才先把凭证定下来。
 	var creds *cfCreds
 	var credName, namedID string
-	if (kind == "acme" || kind == "origin_ca") && once != nil {
+	if plan.NeedsCred && once != nil {
 		creds, credName = once, "主面板凭证"
 		if kind == "acme" {
 			defer func() {
@@ -639,7 +918,7 @@ func renewCertWith(domain, credID string, once *cfCreds) (*certItem, string, str
 				acmeScrubMu.Unlock()
 			}()
 		}
-	} else if kind == "acme" || kind == "origin_ca" {
+	} else if plan.NeedsCred {
 		var err error
 		creds, credName, namedID, err = resolveRenewCreds(domain, credID)
 		if err != nil {
@@ -659,7 +938,7 @@ func renewCertWith(domain, credID string, once *cfCreds) (*certItem, string, str
 			}
 			log.WriteString("已重新签发 Cloudflare Origin CA 证书（15 年）\n")
 		case "acme":
-			if err := renewAcmeCert(item, &log, creds, credName); err != nil {
+			if err := renewAcmeCert(item, &log, creds, credName, plan); err != nil {
 				return err
 			}
 		}
@@ -905,7 +1184,7 @@ func issueCert(cr *cfCreds, spec certIssueSpec) (*certItem, string, error) {
 		installArgs := []string{"--installcert", "-d", domain, "--ecc",
 			"--key-file", filepath.Join(saveDir, "privkey.pem"),
 			"--fullchain-file", filepath.Join(saveDir, "fullchain.pem"),
-			"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1 || rc-service nginx reload >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1 || rc-service sing-box reload >/dev/null 2>&1; true"}
+			"--reloadcmd", certReloadCmd}
 		log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
 		out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
 		log.WriteString(trimOut(out))
@@ -1036,38 +1315,8 @@ func certPathsFor(domain string) (string, string) {
 // selfSignedCertPath 是网页建 TLS 入站时的默认证书。
 func selfSignedCertPath() (string, string, error) { return ensureSelfSignedCert() }
 
-// 与 sing-box-08.sh「申请 IP 证书」同一套做法：Let's Encrypt shortlived（6 天）+ 80 端口 standalone，
-// 申请前临时停掉占 80 的服务、结束后拉起；acme.sh 每天检查，剩 3 天就自动续。
-const release80Script = `#!/bin/bash
-if command -v ss >/dev/null 2>&1; then
-    occupant=$(ss -tulpn 'sport = :80' 2>/dev/null | grep -o 'users:(("[^"]*"' | cut -d'"' -f2 | head -n1)
-    if [[ -n "$occupant" ]] && systemctl is-active --quiet "$occupant" 2>/dev/null; then
-        systemctl stop "$occupant" >/dev/null 2>&1
-        echo "$occupant" > /root/last_80_occupant.txt
-        sleep 1
-    fi
-    for pid in $(ss -tulpn 'sport = :80' 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d'=' -f2 | sort -u); do
-        kill -0 "$pid" 2>/dev/null && kill -9 "$pid" >/dev/null 2>&1
-    done
-    sleep 1
-fi
-if command -v fuser >/dev/null 2>&1; then
-    fuser -k -9 80/tcp >/dev/null 2>&1
-    sleep 1
-fi
-`
-
-const restore80Script = `#!/bin/bash
-if [[ -f /root/last_80_occupant.txt ]]; then
-    occupant=$(cat /root/last_80_occupant.txt)
-    [[ -n "$occupant" ]] && systemctl start "$occupant" >/dev/null 2>&1
-    rm -f /root/last_80_occupant.txt
-fi
-for svc in nginx sing-box; do
-    systemctl is-enabled --quiet "$svc" 2>/dev/null && ! systemctl is-active --quiet "$svc" 2>/dev/null && systemctl start "$svc" >/dev/null 2>&1
-done
-exit 0
-`
+// 与 sing-box-08.sh「申请 IP 证书」同一套做法：Let's Encrypt shortlived（6 天）+ 80 端口 standalone。
+// 80 端口释放/恢复脚本（release_80.sh / restore_80.sh）与相关状态处理见 cert_port80.go。
 
 // issueSelfSignedCert 给指定域名造一张 10 年自签证书，存进 /root/cert/<域名>/。
 // 只给 hysteria2 / TUIC / AnyTLS 用（链接走 insecure + 指纹校验），
@@ -1127,18 +1376,21 @@ func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 		return nil, log.String(), err
 	}
 	acmeHome := acmeHomeFromPath(acme)
+	if err := writePort80Scripts(&log); err != nil {
+		return nil, log.String(), fmt.Errorf("写入 80 端口释放/恢复脚本失败: %w", err)
+	}
 	// 给 acme.sh 显式传 HOME（见 renewAcmeCert：面板进程的 $HOME 指错时，
 	// acme.sh 会去错的地方找配置；后面的同名环境变量会覆盖前面的）。
-	acmeEnv := []string{"HOME=" + acmeHome}
-	rel, res := "/root/release_80.sh", "/root/restore_80.sh"
-	if err := writeFileAtomic(rel, []byte(release80Script), 0755); err != nil {
-		return nil, log.String(), err
-	}
-	if err := writeFileAtomic(res, []byte(restore80Script), 0755); err != nil {
-		return nil, log.String(), err
-	}
+	// FANOUT_80_STATE_DIR 让 pre/post hook 与面板用同一状态目录。
+	acmeEnv := []string{"HOME=" + acmeHome, "FANOUT_80_STATE_DIR=" + port80StateDir}
+	rel, res := port80ReleasePath(), port80RestorePath()
+	// 先由面板自己释放 80 端口并记录原服务（含临时放行防火墙 80/tcp），
+	// 失败/超时也能用记录下来的服务兜底恢复。
+	port80Release(&log)
+	beforeServices := readPort80Services()
 	saveDir := filepath.Join(lp.CertDirs[0], ip)
 	if err := os.MkdirAll(saveDir, 0755); err != nil {
+		restorePort80AndVerify(beforeServices, &log)
 		return nil, log.String(), err
 	}
 	_, _ = runWithTimeout(acmeEnv, 60*time.Second, acme, "--set-default-ca", "--server", "letsencrypt")
@@ -1146,18 +1398,29 @@ func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 		"--server", "letsencrypt", "--cert-profile", "shortlived", "--days", "3", "--force",
 		"--pre-hook", rel, "--post-hook", res}
 	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(issueArgs, " ")) + "\n")
-	out, err := runWithTimeout(acmeEnv, 300*time.Second, acme, issueArgs...)
+	out, issueErr := runWithTimeout(acmeEnv, acmeRenewTimeout, acme, issueArgs...)
 	log.WriteString(trimOut(out))
-	if err != nil {
-		_, _ = adminExec("bash", res)
-		return nil, log.String(), fmt.Errorf("IP 证书申请失败（80 端口要能从外网访问）")
+	// 无论申请成功、失败还是超时，都先恢复原 80 端口服务并确认
+	restoreErr := restorePort80AndVerify(beforeServices, &log)
+	if issueErr != nil {
+		msg := "IP 证书申请失败（80 端口要能从外网访问）"
+		if strings.Contains(issueErr.Error(), "执行超时") {
+			msg = "IP 证书申请超时（80 端口要能从外网访问）"
+		}
+		if restoreErr != nil {
+			msg += "；" + restoreErr.Error()
+		}
+		return nil, log.String(), fmt.Errorf("%s", msg)
+	}
+	if restoreErr != nil {
+		return nil, log.String(), fmt.Errorf("证书已申请，但%s", restoreErr.Error())
 	}
 	installArgs := []string{"--installcert", "-d", ip, "--ecc",
 		"--key-file", filepath.Join(saveDir, "privkey.pem"),
 		"--fullchain-file", filepath.Join(saveDir, "fullchain.pem"),
-		"--reloadcmd", "systemctl reload nginx >/dev/null 2>&1; systemctl reload sing-box >/dev/null 2>&1; true"}
+		"--reloadcmd", certReloadCmd}
 	log.WriteString("acme.sh " + scrubNamedCredSecrets(acme+" "+strings.Join(installArgs, " ")) + "\n")
-	out, err = runWithTimeout(acmeEnv, 120*time.Second, acme, installArgs...)
+	out, err = runWithTimeout(acmeEnv, acmeInstallTimeout, acme, installArgs...)
 	log.WriteString(trimOut(out))
 	if err != nil {
 		return nil, log.String(), fmt.Errorf("证书安装失败")
@@ -1167,6 +1430,9 @@ func issueIPCert(spec certIssueSpec) (*certItem, string, error) {
 		return nil, log.String(), fmt.Errorf("证书文件没有生成")
 	}
 	_ = os.Chmod(filepath.Join(saveDir, "privkey.pem"), 0600)
+	if err := reloadCertServices(); err != nil {
+		log.WriteString("注意：重载服务失败（" + err.Error() + "），证书已更新，请手动重载 nginx 与 sing-box\n")
+	}
 	item := certByDomain(ip)
 	if item == nil {
 		item = &certItem{Domain: ip, Dir: saveDir,

@@ -246,6 +246,7 @@ func TestRenewUsesNamedCredAndRemembersDefault(t *testing.T) {
 }
 
 // ---- 续期不指定凭证时报错，不再回落任何兜底 ----
+// （只针对 Cloudflare DNS-01 证书：acme.sh 配置里 Le_Webroot='dns_cf'）
 
 func TestRenewWithoutCredErrors(t *testing.T) {
 	lp, _ := setupPanel(t)
@@ -254,6 +255,9 @@ func TestRenewWithoutCredErrors(t *testing.T) {
 	dir := writeTestCertDir(t, lp, domain, certPEM, keyPEM)
 	home := filepath.Dir(lp.AcmeSh)
 	if err := os.MkdirAll(filepath.Join(home, domain), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, domain, domain+".conf"), []byte("Le_Domain='"+domain+"'\nLe_Webroot='dns_cf'\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	newCert, newKey := makeCAIssuedCert(t, domain, "Test CA")

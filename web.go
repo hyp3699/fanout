@@ -1521,6 +1521,7 @@ const indexTemplate = `<!DOCTYPE html>
     </div>
     <div class="body">
       <div class="sub" id="rnDomain"></div>
+      <div id="rnCredBox">
       <div class="sub" id="rnCurrent" style="margin-top:10px">未选择默认凭证</div>
       <div id="rnList" style="margin-top:10px"></div>
       <div class="rowbtn" style="margin-top:10px"><button type="button" id="rnChangeBtn" hidden>更换凭证</button><button type="button" id="rnAddBtn" hidden>添加凭证</button></div>
@@ -1543,6 +1544,7 @@ const indexTemplate = `<!DOCTYPE html>
             <input id="rnKey" type="password" autocomplete="new-password" spellcheck="false"></label>
         </div>
         <div class="acts" style="margin-top:10px"><button type="button" class="primary" id="rnAddSave">保存凭证</button></div>
+      </div>
       </div>
     </div>
     <div class="foot">

@@ -1632,6 +1632,56 @@ await ctx.submitRenewAdd();
 assert(el('#cfbox').innerHTML.includes('新凭证'), '续期弹窗里添加的凭证会出现在设置凭证区');
 ctx.fetch = realFetch;
 
+// ---- v1.7.62：80 端口域名证书 / IP 证书 / 自签证书续期不需要选 CF 凭证 ----
+const savedCertsForRenew = ctx.infraState.certs;
+const savedCfCredsForRenew = ctx.infraState.cfCreds;
+const savedCfCredsRespForRenew = responses['api/cf/creds'];
+ctx.infraState.certs = [
+  { domain: '80.example.com', renewable: true, renew_kind: 'acme_standalone', renew_needs_cred: false, renew_needs_80: true, renew_hint: '续期会临时停用占用 80 端口的程序并临时放行防火墙 80/tcp，完成后自动恢复原服务并撤回临时规则' },
+  { domain: '203.0.113.9', renewable: true, renew_kind: 'acme_standalone', renew_needs_cred: false, renew_needs_80: true, renew_hint: '续期会临时停用占用 80 端口的程序并临时放行防火墙 80/tcp，完成后自动恢复原服务并撤回临时规则' },
+  { domain: 'self.example.com', renewable: true, renew_kind: 'self', renew_needs_cred: false, renew_needs_80: false, renew_hint: '重新生成一张 10 年自签证书' },
+  { domain: 'cf.example.com', renewable: true, renew_kind: 'acme_dns_cf', renew_needs_cred: true, renew_needs_80: false },
+];
+const noCredPrevFetch = ctx.fetch;
+const noCredBodies = [];
+ctx.fetch = async (url, opts) => {
+  if (url === 'api/certs/renew' && opts && opts.body) noCredBodies.push(JSON.parse(opts.body));
+  const r = await noCredPrevFetch(url, opts);
+  return { ok: true, status: 200, json: () => r.json() };
+};
+responses['api/certs/renew'] = { error: '测试用：不触发 loadInfra' };
+await ctx.openRenewModal('80.example.com');
+assert(el('#rnDomain').textContent.includes('无需 Cloudflare 凭证'), '80 端口域名证书续期弹窗说明无需 CF 凭证');
+assert(el('#rnDomain').textContent.includes('80 端口') && el('#rnDomain').textContent.includes('自动恢复'), '80 端口域名证书续期弹窗提示临时占用 80 端口并自动恢复');
+assert(el('#rnCredBox').hidden === true, '80 端口域名证书续期弹窗隐藏凭证选择区');
+assert(el('#rnGo').disabled === false, '80 端口域名证书无需选凭证即可点续期');
+const renew80P = ctx.submitRenew();
+ctx.cfDone(true);
+await renew80P;
+assert(noCredBodies.length === 1 && noCredBodies[0].domain === '80.example.com' && !('cred_id' in noCredBodies[0]), '80 端口域名证书续期提交不带 cred_id');
+await ctx.openRenewModal('203.0.113.9');
+assert(el('#rnDomain').textContent.includes('无需 Cloudflare 凭证') && el('#rnDomain').textContent.includes('80 端口'), 'IP 证书续期弹窗说明无需 CF 凭证并提示 80 端口');
+assert(el('#rnCredBox').hidden === true, 'IP 证书续期弹窗隐藏凭证选择区');
+const renewIPp = ctx.submitRenew();
+ctx.cfDone(true);
+await renewIPp;
+assert(noCredBodies.some(b => b.domain === '203.0.113.9' && !('cred_id' in b)), 'IP 证书续期提交不带 cred_id');
+await ctx.openRenewModal('self.example.com');
+assert(el('#rnDomain').textContent.includes('无需 Cloudflare 凭证') && el('#rnDomain').textContent.includes('自签'), '自签证书续期弹窗说明无需 CF 凭证并重新生成');
+assert(el('#rnCredBox').hidden === true, '自签证书续期弹窗隐藏凭证选择区');
+// CF DNS-01 证书仍然要选凭证
+responses['api/cf/creds'] = { creds: [{ id: 'aaaabbbbccccdddd', name: '主站', kind: 'token', hint: 'Token abcd…wxyz' }], defaults: {} };
+await ctx.openRenewModal('cf.example.com');
+assert(el('#rnCredBox').hidden === false, 'CF DNS 证书续期弹窗仍显示凭证选择区');
+assert(!el('#rnDomain').textContent.includes('无需 Cloudflare 凭证'), 'CF DNS 证书续期弹窗不提示无需凭证');
+assert(el('#rnList').innerHTML.includes('主站'), 'CF DNS 证书续期弹窗列出命名凭证');
+assert(webGo.includes('id="rnCredBox"'), '续期弹窗 HTML 有凭证区容器 rnCredBox');
+ctx.fetch = noCredPrevFetch;
+ctx.infraState.certs = savedCertsForRenew;
+ctx.infraState.cfCreds = savedCfCredsForRenew;
+responses['api/cf/creds'] = savedCfCredsRespForRenew;
+responses['api/certs/renew'] = { cert: { not_after: '2027-01-01' } };
+
 // ---- 申请证书：选 IP 证书时域名相关字段隐藏，切回域名证书时恢复 ----
 el('#ciAuth').value = 'ip';
 el('#ciMode').value = 'sub';

@@ -2992,11 +2992,46 @@ let rnDomain = '';
 let rnPickOpen = false;
 let rnCreds = [];
 let rnSelectedId = '';
+let rnNeedsCred = true;
+let rnNeeds80 = false;
 // rnDefaultId：该域名已存的默认凭证 id（以前明确选过才有）；没有就是 ''，
 // 摘要行只对它标“当前默认”，新选的只标“已选凭证”，不混淆。
+// v1.7.62：80 端口申请的域名证书 / IP 证书、自签、webroot / 其他 acme 证书不需要 CF 凭证；
+// 后端 renew_needs_cred=false 时弹窗不显示凭证区，直接可点续期（80 端口的会提示临时占用 80 端口并自动恢复）。
+function certRenewNeedsCred(c){
+  if(!c) return true;
+  if(typeof c.renew_needs_cred === 'boolean') return c.renew_needs_cred;
+  if(c.renew_kind === 'self' || c.renew_kind === 'acme_standalone' || c.renew_kind === 'acme_webroot' || c.renew_kind === 'acme_dns_other' || c.renew_kind === 'acme_generic') return false;
+  return true;
+}
 async function openRenewModal(domain){
   rnDomain = domain;
   rnPickOpen = false;
+  const cert = (infraState.certs || []).find(c => c.domain === domain) || {};
+  rnNeedsCred = certRenewNeedsCred(cert);
+  rnNeeds80 = !!cert.renew_needs_80;
+  const box = $('#rnCredBox');
+  if(!rnNeedsCred){
+    let msg = '给证书 ' + domain + ' 续期，无需 Cloudflare 凭证。';
+    if(rnNeeds80) msg += (cert.renew_hint || '续期会临时占用 80 端口：自动停掉占用 80 端口的程序、临时放行防火墙 80/tcp，完成后自动恢复原服务和防火墙。');
+    else if(cert.renew_kind === 'self') msg += '将重新生成一张 10 年自签证书。';
+    else msg += '将按 acme.sh 已保存的签发配置续期。';
+    msg += ' 续期后会重载 nginx 与 sing-box 让新证书生效。';
+    $('#rnDomain').textContent = msg;
+    if(box) box.hidden = true;
+    $('#rnCurrent').hidden = true;
+    $('#rnList').hidden = true;
+    $('#rnList').innerHTML = '';
+    $('#rnChangeBtn').hidden = true;
+    $('#rnAddBtn').hidden = true;
+    $('#rnAdd').hidden = true;
+    $('#rnGo').disabled = false;
+    $('#rnGo').textContent = '开始续期';
+    openModal('certrenew');
+    return;
+  }
+  if(box) box.hidden = false;
+  $('#rnCurrent').hidden = false;
   $('#rnDomain').textContent = '给证书 ' + domain + ' 续期。选一个凭证，选后该域名以后默认用它；续期后会重载 nginx 与 sing-box 让新证书生效。';
   $('#rnAdd').hidden = true;
   $('#rnName').value = ''; $('#rnToken').value = ''; $('#rnEmail').value = ''; $('#rnKey').value = '';
@@ -3057,16 +3092,21 @@ function renderRnCurrent(){
 }
 async function submitRenew(){
   const btn = $('#rnGo');
-  const sel = document.querySelector('#rnList input[name="rnCred"]:checked');
-  // 没有任何凭证可选：走内嵌新增表单
-  if(!sel){
-    if(!$('#rnAdd').hidden) return submitRenewAdd();
-    return toast('先选一个凭证', true);
-  }
-  if(!(await confirmBox('立即续期证书 ' + rnDomain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。'))) return;
-  btn.disabled = true; btn.textContent = '续期中…';
   const body = {domain: rnDomain};
-  if(sel.value) body.cred_id = sel.value;
+  if(rnNeedsCred){
+    const sel = document.querySelector('#rnList input[name="rnCred"]:checked');
+    // 没有任何凭证可选：走内嵌新增表单
+    if(!sel){
+      if(!$('#rnAdd').hidden) return submitRenewAdd();
+      return toast('先选一个凭证', true);
+    }
+    if(sel.value) body.cred_id = sel.value;
+  }
+  const msg = rnNeeds80
+    ? '立即续期证书 ' + rnDomain + '？\n续期期间会临时停用占用 80 端口的程序并临时放行防火墙 80/tcp，完成后自动恢复原服务并撤回临时规则；随后重载 nginx 与 sing-box 让新证书生效。'
+    : '立即续期证书 ' + rnDomain + '？\n续期后会重载 nginx 与 sing-box 让新证书生效。';
+  if(!(await confirmBox(msg))) return;
+  btn.disabled = true; btn.textContent = '续期中…';
   const d = await postJSON('/api/certs/renew', body);
   btn.disabled = false; btn.textContent = '开始续期';
   if(d.error) return toast(d.error, true);
